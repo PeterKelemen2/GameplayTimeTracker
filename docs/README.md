@@ -26,8 +26,18 @@ Windows-only WPF app. The rewrite replaces it with two products:
 
 ## Status
 
-Design phase. No code exists on this branch yet. You can still get the old C# code from the `v2.0.0` tag and from
-the `rework`, `dev` and `master` branches.
+Design phase. No code exists on this branch yet.
+
+## Branches and tags
+
+| Ref                            | Contents                                                        |
+|--------------------------------|-----------------------------------------------------------------|
+| `rewrite`                      | This rewrite. It becomes `main` and the default branch at 3.0.0. |
+| `legacy/v2`                    | The C# / WPF code at v2.0.0 (formerly `rework`). Current default branch. |
+| `legacy/v1`                    | The C# / WPF code at v1.3.5 (formerly `master`)                  |
+| tags `v1.0.0` – `v2.0.0`       | Exact code of each old release                                  |
+| tag `archive/dev-rewrite-attempt` | Abandoned .NET rewrite attempt (formerly the `dev` branch)   |
+| tag `archive/test-branch`      | Experiments on top of v1.3.5 (formerly `test_branch`)           |
 
 ## Document conventions
 

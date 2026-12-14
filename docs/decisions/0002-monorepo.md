@@ -16,8 +16,8 @@ The old WPF code is not reused.
 
 - Use one repository with a Cargo workspace (`crates/`, `apps/desktop/src-tauri`) and a pnpm workspace (`apps/`,
   `packages/`).
-- The `rewrite` branch starts from `rework` with the C# project deleted. The old code stays available through the
-  `v2.0.0` tag and the existing branches.
+- The `rewrite` branch starts from the v2.0.0 code (then called `rework`, now `legacy/v2`) with the C# project
+  deleted. The old code stays available through the `v2.0.0` tag and the `legacy/v1` and `legacy/v2` branches.
 
 ## Consequences
 
