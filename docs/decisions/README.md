@@ -1,0 +1,19 @@
+# Architecture decision records
+
+Each ADR records one decision: its context, the decision itself, and its consequences. ADRs are immutable once they
+are accepted. To change a decision, add a new ADR that supersedes the old one, and set the old one's status to
+`Superseded by NNNN`.
+
+| #    | Title                                                         | Status   |
+|------|---------------------------------------------------------------|----------|
+| 0001 | [Desktop business logic runs in-process](0001-in-process-desktop-core.md) | Accepted |
+| 0002 | [Monorepo; the C# code is removed from the rewrite branch](0002-monorepo.md) | Accepted |
+| 0003 | [Cloud server allows plain HTTP, with warnings](0003-plain-http-allowed.md) | Accepted |
+| 0004 | [v2 playtime is imported as a per-game offset](0004-legacy-playtime-as-offset.md) | Superseded by 0009 |
+| 0005 | [The SteamGridDB ID anchors game identity](0005-sgdb-game-identity.md) | Accepted |
+| 0006 | [Save backups are content-addressed snapshots](0006-content-addressed-backups.md) | Accepted |
+| 0007 | [Polling tracker; sessions stored as timestamps](0007-polling-tracker-timestamp-sessions.md) | Accepted |
+| 0008 | [One local user per install](0008-single-local-user.md) | Accepted |
+| 0009 | [Legacy import: v2.0.0 only; the last session becomes a session](0009-legacy-import-v2-only-with-last-session.md) | Accepted |
+
+Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

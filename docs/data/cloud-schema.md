@@ -1,0 +1,342 @@
+# Cloud schema (Postgres)
+
+This schema is based on the original plan. The tables after it list each change and the reason for it.
+
+- All IDs are UUIDv7 and all times are `timestamptz`.
+- "Ownership-scoped" tables have a `user_id` column, and every query on them filters by it
+  ([cloud.md § Roles and permissions](../architecture/cloud.md#roles-and-permissions)).
+
+```dbml
+Table users {
+  id uuid [primary key]
+  email varchar [unique, not null, note: 'stored lower-cased']
+  username varchar [unique, not null]
+  password_hash varchar [not null, note: 'Argon2id PHC string']
+  display_name varchar
+  profile_picture_blob_id uuid [null]
+  profile_picture_updated_at timestamptz [null]
+  default_visibility varchar [not null, default: 'public', note: 'public | private']
+  private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
+  storage_quota_bytes bigint [null, note: 'NULL = unlimited']
+  must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+Table roles {
+  id uuid [primary key]
+  name varchar [unique, not null]
+  description varchar
+}
+
+Table permissions {
+  id uuid [primary key]
+  name varchar [unique, not null]
+  description varchar
+}
+
+Table user_roles {
+  user_id uuid [not null]
+  role_id uuid [not null]
+
+  indexes {
+    (user_id, role_id) [pk]
+  }
+}
+
+Table role_permissions {
+  role_id uuid [not null]
+  permission_id uuid [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table invites {
+  id uuid [primary key]
+  token_hash varchar [unique, not null]
+  created_by_user_id uuid [not null]
+  role_id uuid [not null]
+  expires_at timestamptz [not null]
+  used_by_user_id uuid [null]
+  used_at timestamptz [null]
+  created_at timestamptz [not null]
+}
+
+Table devices {
+  id uuid [primary key]
+  user_id uuid [not null]
+  name varchar [not null]
+  platform varchar [null, note: 'windows | linux']
+  client_version varchar [null]
+  can_upload boolean [not null, default: true]
+  can_download boolean [not null, default: true]
+  last_seen timestamptz
+  revoked_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table auth_sessions {
+  id uuid [primary key]
+  user_id uuid [not null]
+  device_id uuid [null, note: 'NULL for web sessions']
+  session_type varchar [not null, note: 'web | device']
+  token_hash varchar [null, note: 'web: cookie token; device: current access token']
+  access_expires_at timestamptz [null]
+  refresh_token_hash varchar [null, note: 'device only; rotated on every use']
+  expires_at timestamptz [not null]
+  last_used_at timestamptz
+  last_ip inet
+  user_agent varchar
+  revoked_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table oauth_authorization_codes {
+  code_hash varchar [primary key]
+  user_id uuid [not null]
+  device_name varchar [not null]
+  redirect_uri varchar [not null]
+  code_challenge varchar [not null, note: 'S256 only']
+  expires_at timestamptz [not null, note: '60 s']
+  used_at timestamptz [null]
+  created_at timestamptz [not null]
+}
+
+Table server_settings {
+  key varchar [primary key]
+  value jsonb [not null]
+  updated_at timestamptz
+}
+
+Table games {
+  id uuid [primary key]
+  name varchar [not null]
+  release_year int
+  merged_into_game_id uuid [null, note: 'set by admin merge; row kept as a redirect']
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+Table game_external_ids {
+  id uuid [primary key]
+  game_id uuid [not null]
+  provider varchar [not null, note: 'sgdb (authoritative); steam, gog… later']
+  external_id varchar [not null]
+
+  indexes {
+    (provider, external_id) [unique]
+  }
+}
+
+Table user_games {
+  id uuid [primary key]
+  user_id uuid [not null]
+  game_id uuid [null, note: 'NULL = unidentified']
+  display_name varchar [not null]
+  auto_keep_last int [null]
+  auto_keep_days int [null, default: 30]
+  auto_keep_rule varchar [not null, default: 'or']
+  manual_keep_last int [null]
+  manual_keep_days int [null]
+  manual_keep_rule varchar [not null, default: 'or']
+  deleted_at timestamptz [null]
+  created_at timestamptz [not null]
+  updated_at timestamptz
+
+  indexes {
+    (user_id, game_id) [unique, note: 'partial: WHERE game_id IS NOT NULL AND deleted_at IS NULL']
+  }
+}
+
+Table device_game_mappings {
+  id uuid [primary key]
+  device_id uuid [not null]
+  local_game_id uuid [not null]
+  user_game_id uuid [not null]
+  imported_seconds bigint [not null, default: 0]
+  created_at timestamptz [not null]
+
+  indexes {
+    (device_id, local_game_id) [unique]
+  }
+}
+
+Table blobs {
+  id uuid [primary key]
+  user_id uuid [not null]
+  sha256 char(64) [not null]
+  size bigint [not null]
+  storage_key uuid [unique, not null, note: 'server-generated; file name on disk']
+  created_at timestamptz [not null]
+
+  indexes {
+    (user_id, sha256) [unique]
+  }
+}
+
+Table save_snapshots {
+  id uuid [primary key]
+  user_id uuid [not null]
+  user_game_id uuid [not null]
+  device_id uuid [null, note: 'NULL if created from the web UI']
+  client_snapshot_id uuid [null]
+  trigger varchar [not null, note: 'auto | manual | pre_restore | cloud_restore']
+  file_count int [not null]
+  total_size bigint [not null]
+  client_created_at timestamptz [not null]
+  deleted_at timestamptz [null, note: 'trash']
+  created_at timestamptz [not null]
+
+  indexes {
+    (device_id, client_snapshot_id) [unique]
+    (user_game_id, client_created_at)
+  }
+}
+
+Table save_snapshot_entries {
+  snapshot_id uuid [not null]
+  path varchar [not null]
+  blob_id uuid [not null]
+  mtime timestamptz [not null]
+
+  indexes {
+    (snapshot_id, path) [pk]
+    blob_id
+  }
+}
+
+Table upload_sessions {
+  id uuid [primary key]
+  user_id uuid [not null]
+  device_id uuid [null, note: 'NULL for web uploads (avatar)']
+  expected_size bigint [not null]
+  expected_sha256 char(64) [not null]
+  received_size bigint [not null, default: 0]
+  status varchar [not null, note: 'open | completed | failed | expired']
+  blob_id uuid [null, note: 'set on completion']
+  expires_at timestamptz [not null]
+  created_at timestamptz [not null]
+}
+
+Table game_sessions {
+  id uuid [primary key]
+  user_id uuid [not null]
+  user_game_id uuid [not null]
+  device_id uuid
+  local_session_id uuid [null, note: 'idempotency key from the desktop']
+  started_at timestamptz [not null]
+  ended_at timestamptz [not null]
+  source varchar [not null, default: 'tracked', note: 'tracked | manual | imported']
+  visibility varchar [not null, default: 'private']
+  created_at timestamptz [not null]
+
+  indexes {
+    (device_id, local_session_id) [unique]
+    (user_game_id, started_at)
+    (user_id, started_at)
+  }
+}
+
+Table live_sessions {
+  device_id uuid [not null]
+  user_game_id uuid [not null]
+  user_id uuid [not null]
+  started_at timestamptz [not null]
+  last_heartbeat_at timestamptz [not null]
+  visibility varchar [not null]
+
+  indexes {
+    (device_id, user_game_id) [pk]
+  }
+}
+
+Table sgdb_cache {
+  cache_key varchar [primary key]
+  response jsonb [not null]
+  fetched_at timestamptz [not null]
+}
+
+Table audit_log {
+  id uuid [primary key]
+  actor_user_id uuid [null]
+  action varchar [not null, note: 'user.create, role.grant, device.revoke, catalog.merge, …']
+  target_type varchar
+  target_id uuid
+  ip inet
+  created_at timestamptz [not null]
+}
+
+Ref: user_roles.user_id > users.id
+Ref: user_roles.role_id > roles.id
+Ref: role_permissions.role_id > roles.id
+Ref: role_permissions.permission_id > permissions.id
+Ref: invites.created_by_user_id > users.id
+Ref: invites.role_id > roles.id
+
+Ref: devices.user_id > users.id
+Ref: auth_sessions.user_id > users.id
+Ref: auth_sessions.device_id > devices.id
+Ref: oauth_authorization_codes.user_id > users.id
+
+Ref: game_external_ids.game_id > games.id
+Ref: games.merged_into_game_id > games.id
+Ref: user_games.user_id > users.id
+Ref: user_games.game_id > games.id
+Ref: device_game_mappings.device_id > devices.id
+Ref: device_game_mappings.user_game_id > user_games.id
+
+Ref: blobs.user_id > users.id
+Ref: users.profile_picture_blob_id - blobs.id
+Ref: save_snapshots.user_id > users.id
+Ref: save_snapshots.user_game_id > user_games.id
+Ref: save_snapshots.device_id > devices.id
+Ref: save_snapshot_entries.snapshot_id > save_snapshots.id
+Ref: save_snapshot_entries.blob_id > blobs.id
+Ref: upload_sessions.user_id > users.id
+Ref: upload_sessions.device_id > devices.id
+Ref: upload_sessions.blob_id > blobs.id
+
+Ref: game_sessions.user_id > users.id
+Ref: game_sessions.user_game_id > user_games.id
+Ref: game_sessions.device_id > devices.id
+Ref: live_sessions.device_id > devices.id
+Ref: live_sessions.user_game_id > user_games.id
+Ref: live_sessions.user_id > users.id
+Ref: audit_log.actor_user_id > users.id
+```
+
+## Changes from the original plan
+
+| Table / column                                     | Change   | Reason                                                                                                 |
+|----------------------------------------------------|----------|--------------------------------------------------------------------------------------------------------|
+| `stored_files`, `file_versions`                    | replaced | Content-addressed snapshots ([ADR 0006]): `blobs` + `save_snapshots` + `save_snapshot_entries`. A snapshot is a version, and versioning and soft-delete work at snapshot level. |
+| `users.profile_picture_file_id` → `profile_picture_blob_id` | changed | Avatars are blobs too. The timestamp drives two-way sync.                                       |
+| `users.default_visibility`, `private_mode_until`   | added    | Spotify-like private session; the server is authoritative                                              |
+| `users.storage_quota_bytes`                        | added    | Optional admin quota                                                                                   |
+| `devices.public_key`                               | removed  | PKCE plus opaque rotating tokens need no device key. Bring it back if device-bound tokens (DPoP) are added later. |
+| `devices.can_upload`, `can_download`, `platform`, `client_version` | added | Per-device permissions; support and diagnostics                                     |
+| `auth_sessions.token_hash`, `access_expires_at`, `last_used_at`, `last_ip`, `user_agent` | added | One table for web and device sessions. Lets users see "where am I logged in". |
+| `oauth_authorization_codes`                        | new      | Short-lived PKCE codes                                                                                 |
+| `invites`, `server_settings`, `audit_log`          | new      | Registration modes, admin-editable settings, record of admin actions                                    |
+| `games.merged_into_game_id`                        | added    | Admin merge keeps old IDs resolvable                                                                   |
+| `user_games.auto_keep_*`, `manual_keep_*`, `deleted_at`; unique `(user_id, game_id)` | added | Cloud retention, with the same policy shape as the desktop; one `user_game` per identified game per user |
+| `users.must_change_password`                       | added    | Admins reset passwords by hand (no email); the user must pick a new one at next login |
+| `device_game_mappings.imported_seconds`            | added    | Legacy v2 playtime per device ([ADR 0009])                                                             |
+| `upload_sessions.expected_sha256` not null, `received_size`, `blob_id` | changed | The hash is needed for deduplication and verification; tracks resume offset          |
+| `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
+| `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
+| `sgdb_cache`                                       | new      | SGDB proxy cache                                                                                       |
+
+## Token format
+
+Web, access and refresh tokens use the format `<session_id>.<256-bit random secret, base64url>`, and only
+`sha256(secret)` is stored.
+
+The session ID prefix makes refresh-token reuse easy to detect. If a valid `session_id` arrives with a secret that
+does not match the current `refresh_token_hash`, an old token is being replayed, and the server revokes the session.
+
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
+[ADR 0006]: ../decisions/0006-content-addressed-backups.md

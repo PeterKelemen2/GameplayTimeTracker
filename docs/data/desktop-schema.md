@@ -1,0 +1,267 @@
+# Desktop schema (SQLite)
+
+This schema is based on the original plan. The tables after it list each change and the reason for it.
+
+Storage conventions are in [overview.md § Cross-cutting conventions](../architecture/overview.md#cross-cutting-conventions):
+
+- UUIDv7 IDs, stored as `BLOB(16)`
+- timestamps as `INTEGER` UTC epoch milliseconds
+- booleans as `INTEGER` 0/1
+
+The connection runs with `PRAGMA journal_mode = WAL`, `foreign_keys = ON` and `busy_timeout = 5000`.
+
+```dbml
+Table local_users {
+  id uuid [primary key]
+  username varchar [unique, null]
+  avatar_path varchar [null, note: 'relative to images/']
+  avatar_updated_at timestamp [null]
+  is_deleted boolean [not null, default: false]
+  active_theme_profile_id uuid [null]
+  last_startup_at timestamp
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table cloud_accounts {
+  id uuid [primary key]
+  local_user_id uuid [not null]
+  server_url varchar [not null, note: 'normalized: scheme + host + port + base path, no trailing slash']
+  remote_user_id uuid [not null]
+  remote_device_id uuid [not null]
+  display_name varchar [not null]
+  status varchar [not null, default: 'active', note: 'active | needs_reauth | disconnected']
+  plain_http_acknowledged boolean [not null, default: false]
+  last_connected_at timestamp
+  last_synced_at timestamp
+  created_at timestamp [not null]
+  updated_at timestamp
+
+  indexes {
+    (local_user_id, server_url) [unique]
+    (server_url, remote_user_id) [unique]
+  }
+}
+
+Table game {
+  id uuid [primary key]
+  sgdb_id int [null, unique]
+  name varchar [not null]
+  icon_path varchar [note: 'relative to images/']
+  hero_path varchar [note: 'relative to images/']
+  imported_seconds int [not null, default: 0, note: 'legacy v2 playtime with no sessions behind it']
+  is_deleted boolean [not null, default: false]
+  added_by_id uuid [not null]
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table game_session {
+  id uuid [primary key]
+  game_id uuid [not null]
+  local_user_id uuid [not null]
+  started_at timestamp [not null]
+  ended_at timestamp [note: 'NULL while running']
+  last_activity_at timestamp [note: 'heartbeat; used for crash recovery']
+  source varchar [not null, default: 'tracked', note: 'tracked | manual | imported']
+  visibility varchar [not null, default: 'public', note: 'snapshot of the privacy mode at session start']
+  created_at timestamp [not null]
+  updated_at timestamp
+
+  indexes {
+    (local_user_id, started_at)
+    (game_id, started_at)
+    ended_at [note: 'partial: WHERE ended_at IS NULL, for crash recovery']
+  }
+}
+
+Table theme_profile {
+  id uuid [primary key]
+  local_user_id uuid [not null]
+  name varchar [not null]
+  is_builtin boolean [not null, default: false]
+  settings text [not null, note: 'versioned JSON, see desktop.md § Themes']
+  created_at timestamp [not null]
+  updated_at timestamp
+
+  indexes {
+    (local_user_id, name) [unique]
+  }
+}
+
+Table application_settings {
+  key varchar [primary key]
+  value text [not null, note: 'JSON']
+  updated_at timestamp
+}
+
+Table user_settings {
+  local_user_id uuid [not null]
+  key varchar [not null]
+  value text [not null, note: 'JSON']
+  updated_at timestamp
+
+  indexes {
+    (local_user_id, key) [pk]
+  }
+}
+
+Table game_launch_config {
+  id uuid [primary key]
+  game_id uuid [not null]
+  name varchar [not null]
+  kind varchar [not null, default: 'executable', note: 'executable | uri']
+  target varchar [not null, note: 'executable path or URI']
+  launch_arguments text
+  working_directory varchar
+  is_default boolean [not null, default: false]
+  created_at timestamp [not null]
+  updated_at timestamp
+
+  indexes {
+    game_id [unique, note: 'partial: WHERE is_default = 1']
+  }
+}
+
+Table game_processes {
+  id uuid [primary key]
+  game_id uuid [not null]
+  match_kind varchar [not null, default: 'exe_name', note: 'exe_name | exe_path | cmdline_contains']
+  value varchar [not null]
+
+  indexes {
+    (game_id, match_kind, value) [unique]
+  }
+}
+
+Table game_backup_config {
+  game_id uuid [primary key]
+  save_path varchar [not null]
+  include_globs text [null, note: 'JSON array']
+  exclude_globs text [null, note: 'JSON array']
+  auto_enabled boolean [not null, default: false]
+  min_session_minutes int [not null, default: 60]
+  auto_keep_last int [null, note: 'newest N; NULL = no count limit']
+  auto_keep_days int [null, default: 30, note: 'newer than X days; NULL = no age limit']
+  auto_keep_rule varchar [not null, default: 'or', note: 'and | or']
+  manual_keep_last int [null]
+  manual_keep_days int [null]
+  manual_keep_rule varchar [not null, default: 'or', note: 'and | or; manual policy also covers pre_restore and cloud_restore']
+  cloud_sync boolean [not null, default: false]
+  updated_at timestamp
+}
+
+Table backup_blob {
+  sha256 char(64) [primary key]
+  size int [not null]
+  created_at timestamp [not null]
+}
+
+Table backup_snapshot {
+  id uuid [primary key]
+  game_id uuid [not null]
+  session_id uuid [null, note: 'the session that triggered an auto backup']
+  trigger varchar [not null, note: 'auto | manual | pre_restore | cloud_restore']
+  note varchar [null]
+  file_count int [not null]
+  total_size int [not null]
+  created_at timestamp [not null]
+  cloud_synced_at timestamp [null]
+
+  indexes {
+    (game_id, created_at)
+  }
+}
+
+Table backup_snapshot_file {
+  snapshot_id uuid [not null]
+  relative_path varchar [not null, note: '/-separated, validated']
+  sha256 char(64) [not null]
+  size int [not null]
+  mtime timestamp [not null]
+
+  indexes {
+    (snapshot_id, relative_path) [pk]
+    sha256
+  }
+}
+
+Table game_cloud_mapping {
+  cloud_account_id uuid [not null]
+  game_id uuid [not null]
+  remote_user_game_id uuid [not null]
+  mapped_at timestamp [not null]
+
+  indexes {
+    (cloud_account_id, game_id) [pk]
+  }
+}
+
+Table sync_outbox {
+  id uuid [primary key]
+  cloud_account_id uuid [not null]
+  kind varchar [not null, note: 'session.upsert | session.delete | snapshot.upload | game.resolve | profile.update | privacy.update']
+  entity_id uuid [not null]
+  payload text [null, note: 'JSON; for snapshot.upload holds upload progress']
+  attempts int [not null, default: 0]
+  next_attempt_at timestamp [not null]
+  last_error text [null]
+  created_at timestamp [not null]
+
+  indexes {
+    (cloud_account_id, next_attempt_at)
+    (cloud_account_id, kind, entity_id) [unique, note: 'coalesce duplicate work']
+  }
+}
+
+Ref: cloud_accounts.local_user_id > local_users.id
+Ref: game.added_by_id > local_users.id
+Ref: game_session.game_id > game.id
+Ref: game_session.local_user_id > local_users.id
+Ref: theme_profile.local_user_id > local_users.id
+Ref: local_users.active_theme_profile_id > theme_profile.id
+Ref: user_settings.local_user_id > local_users.id
+Ref: game_launch_config.game_id > game.id
+Ref: game_processes.game_id > game.id
+Ref: game_backup_config.game_id - game.id
+Ref: backup_snapshot.game_id > game.id
+Ref: backup_snapshot.session_id > game_session.id
+Ref: backup_snapshot_file.snapshot_id > backup_snapshot.id
+Ref: backup_snapshot_file.sha256 > backup_blob.sha256
+Ref: game_cloud_mapping.cloud_account_id > cloud_accounts.id
+Ref: game_cloud_mapping.game_id > game.id
+Ref: sync_outbox.cloud_account_id > cloud_accounts.id
+```
+
+## Changes from the original plan
+
+| Table / column                                   | Change    | Reason                                                                                  |
+|--------------------------------------------------|-----------|-----------------------------------------------------------------------------------------|
+| `local_users.avatar_path`, `avatar_updated_at`   | added     | Profile picture syncs both ways with the cloud (last write wins)                        |
+| `cloud_accounts.remote_device_id`                | added     | The server identifies this install by device; needed to revoke it                       |
+| `cloud_accounts.is_active` → `status`            | replaced  | Three states are needed: active, needs re-auth after a revoked token, disconnected      |
+| `cloud_accounts.plain_http_acknowledged`         | added     | The user confirms the plain-HTTP warning once per server ([ADR 0003])                   |
+| `game.imported_seconds`                          | added     | v2 playtime with no sessions behind it ([ADR 0009])                                     |
+| `game_session.source`                            | added     | Manual sessions replace hand-editing of total playtime; `imported` marks the v2 last session |
+| `game_session.visibility`                        | added     | The privacy mode is fixed at session start; sync sends it along                        |
+| `theme_profile.is_builtin`                       | added     | Built-in themes are read-only and re-seeded on upgrade                                  |
+| `game_launch_config.kind`, `executable_path` → `target` | changed | Supports URI launches (`steam://…`) next to executables                         |
+| `game_launch_config.is_default`                  | added     | The Play button needs a default; a partial unique index allows one per game             |
+| `game_processes.process_name` → `match_kind` + `value` | changed | Linux and Proton need path and cmdline matching, not only the exe name           |
+| `game_backup_config`                             | new       | Per-game save path and triggers, as in v2's remote backup settings. Separate auto and manual retention: newest N and/or newer than X days |
+| `backup_blob`, `backup_snapshot`, `backup_snapshot_file` | new | Content-addressed local backups ([ADR 0006])                                       |
+| `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
+| `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
+
+## Notes
+
+- **Circular reference.** `local_users.active_theme_profile_id` and `theme_profile.local_user_id` refer to each
+  other. Insert the user first with a `NULL` theme, seed the built-in themes, then set the active theme.
+- **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
+  and history survive an accidental delete. Purging is a separate action that the user must confirm.
+- **Hash cache for backups.** The previous snapshot's `(relative_path, size, mtime) → sha256` rows act as the hash
+  cache. No separate table is needed.
+
+[ADR 0003]: ../decisions/0003-plain-http-allowed.md
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
+[ADR 0006]: ../decisions/0006-content-addressed-backups.md

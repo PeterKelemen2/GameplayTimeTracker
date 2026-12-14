@@ -1,0 +1,131 @@
+# Architecture overview
+
+## System context
+
+```mermaid
+flowchart LR
+    subgraph PC["User's PC (Windows / Linux)"]
+        subgraph Desktop["GTT Desktop (one Tauri process)"]
+            UI["Vue 3 UI (webview)"]
+            Core["desktop-core (Rust)<br/>tracker, sessions, launcher,<br/>assets, backups, sync"]
+            UI <-->|"commands / events<br/>(tauri-specta)"| Core
+        end
+        SQLite[("SQLite")]
+        Files[("images/ and backups/")]
+        Procs["OS process list"]
+        Core --> SQLite
+        Core --> Files
+        Core -->|polls| Procs
+    end
+
+    subgraph Cloud["GTT Cloud (Docker, self-hosted)"]
+        Server["cloud-server (Rust, axum)<br/>serves the web UI"]
+        Postgres[("Postgres")]
+        Blobs[("blob storage volume")]
+        Server --> Postgres
+        Server --> Blobs
+    end
+
+    Browser["Browser"] -->|"web UI (Vue 3)"| Server
+    Core -->|"HTTPS or HTTP"| Server
+    Server -->|"SGDB proxy"| SGDB["steamgriddb.com"]
+```
+
+The desktop app does not need the cloud. All cloud features are additive: the desktop app connects to one or more
+cloud accounts, and the cloud stores copies of data that the desktop owns.
+
+## Components
+
+| Component        | Kind                     | Responsibility                                                               |
+|------------------|--------------------------|------------------------------------------------------------------------------|
+| `desktop-core`   | Rust library crate       | All desktop business logic. No dependency on Tauri ([ADR 0001]).             |
+| `desktop` shell  | Tauri 2 app crate        | Wires `desktop-core` to Tauri: commands, events, tray, autostart, updater.   |
+| `desktop` UI     | Vue 3 + TS SPA           | Presentation only. Holds no business state that the core does not also own.  |
+| `cloud-server`   | Rust binary crate (axum) | Auth, RBAC, storage, sync API, presence, SGDB proxy, serves the web UI.      |
+| `cloud-web`      | Vue 3 + TS SPA           | Web UI for users and admins.                                                 |
+| `protocol`       | Rust library crate       | Request and response types shared by `desktop-core` and `cloud-server`.      |
+| `sgdb`           | Rust library crate       | SteamGridDB client, used directly by desktop and by the cloud proxy.         |
+| `@gtt/ui`        | Vue package              | Shared router, SVG icons, theme engine, base components.                     |
+
+## Repository layout
+
+The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspace at the same root.
+
+```
+.
+├── apps/
+│   ├── desktop/              Vue UI for the desktop app
+│   │   └── src-tauri/        Tauri shell crate (thin)
+│   └── cloud-web/            Vue UI for the cloud server
+├── crates/
+│   ├── desktop-core/
+│   ├── cloud-server/
+│   ├── protocol/
+│   └── sgdb/
+├── packages/
+│   └── ui/                   @gtt/ui
+├── docker/                   Dockerfile, compose example
+├── docs/
+├── Cargo.toml                [workspace]
+├── pnpm-workspace.yaml
+└── package.json              root scripts: lint, fmt, typecheck, test
+```
+
+## Stack
+
+| Concern             | Choice                                         | Notes                                                       |
+|---------------------|------------------------------------------------|-------------------------------------------------------------|
+| Language (backend)  | Rust (stable), tokio                           |                                                             |
+| Desktop shell       | Tauri 2                                        | Plugins: single-instance, autostart, dialog, opener, updater |
+| HTTP server         | axum + tower / tower-http                      |                                                             |
+| Database access     | sqlx                                           | SQLite on desktop, Postgres on cloud. Migrations embedded.  |
+| Process listing     | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)            |
+| Images              | `image` crate, `pelite` for PE icon extraction  |                                                             |
+| Secrets on desktop  | `keyring` crate (OS credential store)          | Falls back to a 0600 file with a warning                    |
+| Password hashing    | Argon2id                                       | Cloud only                                                  |
+| TS bindings         | `specta` + `tauri-specta`                      | Generated, never hand-written                               |
+| Frontend            | Vue 3, TypeScript, Vite                        | Custom router, own SVG icons ([frontend.md](frontend.md))   |
+| Lint / format (TS)  | oxlint, oxfmt                                  |                                                             |
+| Lint / format (Rust)| clippy (`-D warnings`), rustfmt                |                                                             |
+| Tests               | `cargo test`, vitest                           |                                                             |
+| Package manager     | pnpm                                           |                                                             |
+
+## Cross-cutting conventions
+
+### Identifiers
+
+- Every primary key is a UUIDv7. UUIDv7 sorts by time, which keeps B-tree inserts local.
+- SQLite stores UUIDs as `BLOB(16)`. Postgres uses the native `uuid` type.
+- IDs are created in Rust, not by the database. Code can then build related rows before it inserts any of them.
+
+### Time
+
+- All stored timestamps are UTC.
+  - SQLite: `INTEGER`, Unix epoch milliseconds.
+  - Postgres: `timestamptz`.
+- The UI converts to local time only to display it, or to put a session into calendar days for stats.
+- Durations are computed from timestamps (`ended_at - started_at`). The app never counts ticks
+  ([ADR 0007]).
+
+### Errors
+
+- Each crate defines its errors with `thiserror`. Binaries use `anyhow` only at the top level.
+- The Tauri and HTTP boundaries map errors to a stable shape: `{ code: "game.not_found", message, details? }`.
+  The UI branches on `code` and never parses `message`.
+
+### Logging
+
+- Use `tracing` everywhere.
+  - Desktop logs go to a rolling file in the app log directory.
+  - Cloud logs go to stdout as JSON.
+- Never log secrets, tokens, passwords or file contents. Log save-file paths at `debug` only.
+
+### Versioning
+
+- Desktop and cloud have separate semver versions.
+- The cloud API is versioned by path (`/api/v1`). `GET /api/v1/server-info` returns the lowest desktop version the
+  server supports, and the desktop refuses to sync with a server that is too new or too old for it.
+
+[ADR 0001]: ../decisions/0001-in-process-desktop-core.md
+[ADR 0002]: ../decisions/0002-monorepo.md
+[ADR 0007]: ../decisions/0007-polling-tracker-timestamp-sessions.md

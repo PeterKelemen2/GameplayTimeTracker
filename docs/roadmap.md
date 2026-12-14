@@ -1,0 +1,96 @@
+# Roadmap
+
+The milestones are listed in build order. Each one ends in something that runs. The desktop app reaches a
+public release (M4) before any cloud work starts.
+
+## M0: Scaffold
+
+- Create the Cargo and pnpm workspaces, laid out as in [overview.md](architecture/overview.md#repository-layout).
+- Add an empty Tauri app that builds on Windows and Linux.
+- Add an empty axum server that serves an empty Vue app.
+- Set up CI:
+  - `cargo fmt --check`, `clippy -D warnings`, `cargo test`
+  - oxlint, oxfmt check, `vue-tsc`, vitest
+  - Tauri build matrix (Windows, Linux)
+  - path filters, so a change only builds what it affects
+- Build the `@gtt/ui` router and theme engine, with tests.
+
+## M1: Tracking core
+
+- `desktop-core`: SQLite, migrations, settings registry, `Core` handle.
+- Games CRUD from an executable path, launch configs and process matchers.
+- The tracker with the `ProcessSource` trait, the session state machine, heartbeats, crash recovery and sleep
+  detection. Cover it with scripted-process tests.
+- UI: library view (one layout), add-game flow, live clock driven by events, tray, single instance.
+
+**Gate before M2: Proton and Wine investigation.** Do not start M2 until this is done.
+
+- Test the tracker on Linux with real Proton and Wine titles: Steam with Proton, Heroic and Lutris.
+- Record what `exe`, `argv[0]` and the command line look like for each one.
+- Decide the default matcher for games added from a Wine prefix, and record the result in an ADR.
+
+## M2: Parity with v2, part 1
+
+- Launcher: executables, URIs, `.lnk` and `.url` on Windows, `.desktop` on Linux.
+- Assets: exe icon extraction, hero generation, direct SGDB with the API key in the OS keyring.
+- Themes: built-in themes, editor generated from the token list, shadows, radius and motion options,
+  import and export.
+- All three layouts. Autostart.
+
+## M3: Parity with v2, part 2
+
+- Stats: daily chart with midnight splitting, totals.
+- Manual sessions.
+- JSON export and import, and the database backup on exit.
+- v2.0.0 importer, including the imported last session, tested against fixtures.
+
+## M4: Local backups, then the first public release (desktop 3.0.0)
+
+- Content-addressed snapshots: auto, manual and pre-restore. Restore and blob garbage collection.
+- Retention policies for auto and manual snapshots: newest N and/or newer than X days.
+- **Unsigned** installers (MSI or NSIS for Windows; AppImage and deb for Linux), and the Tauri updater. The Tauri
+  updater still signs its update packages with its own key, which costs nothing. The release notes explain the
+  SmartScreen warning on Windows.
+- The `v2.0.0` release notes link to the new app and to the import guide.
+
+## M5: Cloud foundation
+
+- Postgres, migrations, users, Argon2id, bootstrap admin, registration modes, roles and permissions.
+- Web sessions and CSRF. Web UI login, profile and admin user management, including the manual password reset.
+- Docker image and the example compose file. Operator guide covering TLS, proxies and backups.
+
+## M6: Pairing and session sync
+
+- `/oauth/authorize` and `/oauth/token` with PKCE and loopback redirect. Devices, token rotation, revocation.
+- Desktop: cloud accounts and the sync outbox.
+- Game mapping, with the Identify game dialog.
+- Session sync with history backfill.
+- Web UI: games, sessions, stats, devices.
+
+## M7: Save sync
+
+- Resumable uploads, `blobs:check`, snapshot commit, retention and trash on the server.
+- Desktop snapshot upload and restore from the cloud.
+- Web UI: browse snapshots, download as zip.
+- Admin save access behind the confirmation string, with audit logging.
+- The "restore saves from an existing game?" step in the add-game flow.
+
+## M8: Social and polish
+
+- Presence, the SSE feed, public profiles, shared stats for identified games.
+- Rankings: per game and overall, weekly and all-time.
+- Private session from the web UI and the tray.
+- Profile pictures with two-way sync.
+- SGDB proxy with cache and rate limits.
+- Admin catalog merge, quotas and audit log view.
+
+## Backlog
+
+These items are not scheduled. Each one needs its own design round before it is put into a milestone.
+
+- **1.x data converter.** Do this only if users ask for it. It would be a static public web page that converts a 1.x
+  `data.json` to the v2.0.0 format, so the desktop app never needs 1.x code.
+- **S3-compatible blob storage** (MinIO, R2) behind the `BlobStore` trait. The local volume is enough for v1.
+- **Federation and multiple servers.** Connecting one desktop install to several servers at the same time, and
+  sharing catalog data between servers. The schema allows several `cloud_accounts`, but nothing is designed beyond
+  that.
