@@ -314,7 +314,7 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::Core;
-    use crate::db::testing::{insert_game, soft_delete_game};
+    use crate::db::testing::insert_game;
     use crate::events::CoreEvent;
 
     async fn core() -> Core {
@@ -420,7 +420,7 @@ mod tests {
     async fn start_is_refused_for_a_deleted_or_missing_game() {
         let core = core().await;
         let game = insert_game(&core, "Deleted").await;
-        soft_delete_game(&core, game).await;
+        core.games().delete(game).await.expect("delete game");
         let error = core
             .sessions()
             .start_tracked(game, 0, 10_000)
@@ -508,7 +508,7 @@ mod tests {
             .start_tracked(game, 0, 10_000)
             .await
             .expect("start");
-        soft_delete_game(&core, game).await;
+        core.games().delete(game).await.expect("delete game");
         core.sessions()
             .close(session.id, 12_000)
             .await

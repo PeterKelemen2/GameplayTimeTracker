@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use crate::db;
 use crate::error::CoreResult;
 use crate::events::EventBus;
+use crate::games::Games;
 use crate::ids::LocalUserId;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -41,9 +42,6 @@ pub struct Core {
 
 /// Extension points, for the work that comes next in M1:
 ///
-/// - **games** (games, launch configs, process matchers): add a `games: Games` field built like
-///   [`Sessions`] from the pool, the local user id and the event bus, and a `Core::games()`
-///   accessor. It emits `games-changed` after each write.
 /// - **tracker**: start it at the end of [`Core::start`], after crash recovery, from
 ///   `sessions()`, `settings()` and `events()`. Keep its handle here and stop it in
 ///   [`Core::shutdown`] before the pool closes, so that it can close its running sessions.
@@ -54,6 +52,7 @@ struct Inner {
     events: EventBus,
     settings: Settings,
     sessions: Sessions,
+    games: Games,
 }
 
 impl Core {
@@ -88,6 +87,7 @@ impl Core {
         // Before anything else can start a session.
         sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
+        let games = Games::new(pool.clone(), local_user_id, events.clone());
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -96,6 +96,7 @@ impl Core {
                 events,
                 settings,
                 sessions,
+                games,
             }),
         })
     }
@@ -121,6 +122,11 @@ impl Core {
     #[must_use]
     pub fn sessions(&self) -> &Sessions {
         &self.inner.sessions
+    }
+
+    #[must_use]
+    pub fn games(&self) -> &Games {
+        &self.inner.games
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

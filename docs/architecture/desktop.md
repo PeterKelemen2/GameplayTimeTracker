@@ -210,7 +210,7 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 
 | `kind`       | Behavior                                                                                          |
 |--------------|---------------------------------------------------------------------------------------------------|
-| `executable` | Spawns `executable_path` with the parsed `launch_arguments` in `working_directory`. The child is detached, so closing GTT does not kill the game. |
+| `executable` | Spawns `target` with the parsed `launch_arguments` in `working_directory`. The child is detached, so closing GTT does not kill the game. |
 | `uri`        | Opens a URI through the OS (`steam://rungameid/…`, `heroic://…`). Tracking then depends only on matchers. |
 
 - **URI schemes.** The OS hands a URI to whatever program registered its scheme, and some built-in handlers are

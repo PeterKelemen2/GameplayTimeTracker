@@ -1,4 +1,6 @@
-//! Test helpers that write rows directly, for tables whose service does not exist yet.
+//! Test helpers that write rows directly, for tests that need a game row without a file behind it:
+//! the schema tests, which must bypass the service, and the sessions tests. A test of games itself
+//! adds them with `core.games().create_from_path`.
 
 use crate::Core;
 use crate::ids::GameId;
@@ -14,13 +16,4 @@ pub(crate) async fn insert_game(core: &Core, name: &str) -> GameId {
         .await
         .expect("insert game");
     id
-}
-
-/// Marks a game deleted, as the games service will.
-pub(crate) async fn soft_delete_game(core: &Core, id: GameId) {
-    sqlx::query("UPDATE game SET is_deleted = 1 WHERE id = ?1")
-        .bind(id)
-        .execute(core.pool())
-        .await
-        .expect("delete game");
 }

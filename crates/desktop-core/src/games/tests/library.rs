@@ -1,0 +1,623 @@
+//! Tests of `Games`: create from a path, list, get, update, delete and `active_matchers`.
+
+use super::*;
+
+fn rename(name: &str) -> GamePatch {
+    GamePatch {
+        name: Some(name.to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn create_from_path_builds_the_game_its_default_config_and_a_matcher() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = exe(&dir, "Hollow Knight.exe");
+    let mut rx = core.events().subscribe();
+
+    let game = core.games().create_from_path(&path).await.expect("create");
+
+    assert_eq!(game.name, "Hollow Knight");
+    assert_eq!(game.total_seconds, 0);
+    assert_eq!(game.last_played_at, None);
+    assert_eq!(game.launch_configs.len(), 1);
+    let config = &game.launch_configs[0];
+    assert_eq!(config.game_id, game.id);
+    assert_eq!(config.name, "Default");
+    assert_eq!(config.kind, LaunchKind::Executable);
+    assert_eq!(config.target, path);
+    assert_eq!(config.launch_arguments, None);
+    assert_eq!(
+        config.working_directory.as_deref(),
+        dir.path().to_str(),
+        "the working directory is the file's folder"
+    );
+    assert!(config.is_default);
+    assert_eq!(game.matchers.len(), 1);
+    let matcher = &game.matchers[0];
+    assert_eq!(matcher.game_id, game.id);
+    assert_eq!(matcher.kind, MatcherKind::ExeName);
+    assert_eq!(matcher.value, "Hollow Knight.exe", "the extension is kept");
+    assert_eq!(drain(&mut rx), changed(&[game.id]));
+
+    // What was returned is what is stored.
+    assert_eq!(core.games().get(game.id).await.expect("get"), game);
+
+    // The game belongs to the local user, and the row has its timestamps.
+    let (added_by, created_at, updated_at): (crate::ids::LocalUserId, i64, Option<i64>) =
+        sqlx::query_as("SELECT added_by_id, created_at, updated_at FROM game WHERE id = ?1")
+            .bind(game.id)
+            .fetch_one(core.pool())
+            .await
+            .expect("row");
+    assert_eq!(added_by, core.local_user_id());
+    assert_eq!(created_at, game.created_at);
+    assert_eq!(updated_at, Some(created_at));
+    assert!(created_at > 0);
+}
+
+#[tokio::test]
+async fn the_name_is_the_trimmed_file_stem() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Only the last extension goes; spaces around the stem go too.
+    let game = core
+        .games()
+        .create_from_path(&exe(&dir, "Game.v2.exe"))
+        .await
+        .expect("create");
+    assert_eq!(game.name, "Game.v2");
+    let game = core
+        .games()
+        .create_from_path(&exe(&dir, "Padded  .exe"))
+        .await
+        .expect("create");
+    assert_eq!(game.name, "Padded");
+    assert_eq!(game.matchers[0].value, "Padded  .exe");
+}
+
+#[tokio::test]
+async fn a_file_name_that_cannot_match_its_process_is_refused() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Surrounding spaces would be trimmed from the matcher, which then never matches.
+    let error = core
+        .games()
+        .create_from_path(&exe(&dir, " Lead.exe"))
+        .await
+        .expect_err("a leading space");
+    assert_eq!(error.code(), "validation.invalid");
+    assert_eq!(field_of(&error).as_deref(), Some("path"));
+    // Linux allows a backslash in a file name; a matcher cannot have one.
+    #[cfg(unix)]
+    {
+        let error = core
+            .games()
+            .create_from_path(&exe(&dir, r"back\slash.exe"))
+            .await
+            .expect_err("a backslash");
+        assert_eq!(field_of(&error).as_deref(), Some("path"));
+    }
+    assert_eq!(count(&core, "game").await, 0);
+}
+
+#[tokio::test]
+async fn a_long_file_name_gives_a_name_of_200_characters() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = core
+        .games()
+        .create_from_path(&exe(&dir, &format!("{}.exe", "x".repeat(240))))
+        .await
+        .expect("create");
+    assert_eq!(game.name, "x".repeat(200));
+    assert_eq!(game.matchers[0].value.len(), 244);
+}
+
+#[tokio::test]
+async fn create_from_path_refuses_paths_that_are_no_game_file() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().join("folder.exe");
+    std::fs::create_dir(&folder).expect("mkdir");
+    let missing = path_text(&dir.path().join("missing.exe"));
+    let folder = path_text(&folder);
+    let dir_path = path_text(dir.path());
+    let mut rx = core.events().subscribe();
+
+    for (path, why) in [
+        ("", "empty"),
+        ("game.exe", "relative"),
+        ("./game.exe", "relative with a dot"),
+        (missing.as_str(), "missing"),
+        (dir_path.as_str(), "a folder"),
+        (folder.as_str(), "a folder with an .exe name"),
+        ("/etc/passwd\0.exe", "a NUL character"),
+    ] {
+        let error = core.games().create_from_path(path).await.expect_err(why);
+        assert_eq!(error.code(), "validation.invalid", "{why}");
+        assert_eq!(field_of(&error).as_deref(), Some("path"), "{why}");
+    }
+    // A file below a file is "does not exist", not an internal error.
+    let file = exe(&dir, "a.exe");
+    let error = core
+        .games()
+        .create_from_path(&format!("{file}/b.exe"))
+        .await
+        .expect_err("below a file");
+    assert_eq!(error.code(), "validation.invalid");
+
+    assert!(core.games().list().await.expect("list").is_empty());
+    assert_eq!(count(&core, "game").await, 0);
+    assert_eq!(drain(&mut rx), Vec::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_a_file_is_followed_and_a_link_to_a_folder_is_refused() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = exe(&dir, "real.exe");
+    let file_link = dir.path().join("link-to-file.exe");
+    std::os::unix::fs::symlink(&real, &file_link).expect("symlink");
+    let folder = dir.path().join("games");
+    std::fs::create_dir(&folder).expect("mkdir");
+    let folder_link = dir.path().join("link-to-folder.exe");
+    std::os::unix::fs::symlink(&folder, &folder_link).expect("symlink");
+    let dangling = dir.path().join("dangling.exe");
+    std::os::unix::fs::symlink(dir.path().join("gone"), &dangling).expect("symlink");
+
+    let game = core
+        .games()
+        .create_from_path(&path_text(&file_link))
+        .await
+        .expect("a link to a file");
+    // The link is stored as given, not resolved.
+    assert_eq!(game.launch_configs[0].target, path_text(&file_link));
+    assert_eq!(game.matchers[0].value, "link-to-file.exe");
+
+    for link in [&folder_link, &dangling] {
+        let error = core
+            .games()
+            .create_from_path(&path_text(link))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.code(), "validation.invalid", "{link:?}");
+        assert_eq!(field_of(&error).as_deref(), Some("path"));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn on_linux_a_file_needs_an_execute_bit_or_the_exe_extension() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    for name in ["readme.txt", "game", "game.exe.bak", "game.lnk"] {
+        let error = core
+            .games()
+            .create_from_path(&plain_file(&dir, name))
+            .await
+            .expect_err(name);
+        assert_eq!(error.code(), "validation.invalid", "{name}");
+        assert_eq!(field_of(&error).as_deref(), Some("path"), "{name}");
+    }
+    assert!(core.games().list().await.expect("list").is_empty());
+
+    // A Wine or Proton game has no execute bit; any case of ".exe" passes.
+    for name in ["wine.exe", "Proton.EXE", "Mixed.Exe"] {
+        core.games()
+            .create_from_path(&plain_file(&dir, name))
+            .await
+            .expect(name);
+    }
+    // A native game has an execute bit and any name.
+    let native = core
+        .games()
+        .create_from_path(&exe(&dir, "Game.x86_64"))
+        .await
+        .expect("native");
+    assert_eq!(native.name, "Game");
+    assert_eq!(native.matchers[0].value, "Game.x86_64");
+    let script = core
+        .games()
+        .create_from_path(&exe(&dir, "start"))
+        .await
+        .expect("no extension");
+    assert_eq!(script.name, "start");
+}
+
+#[tokio::test]
+async fn a_second_game_with_the_same_target_is_a_conflict() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = exe(&dir, "Game.exe");
+    let first = core.games().create_from_path(&path).await.expect("first");
+    let mut rx = core.events().subscribe();
+
+    let error = core
+        .games()
+        .create_from_path(&path)
+        .await
+        .expect_err("duplicate");
+    assert_eq!(error.code(), "game.conflict");
+    assert_eq!(id_of(&error), Some(first.id.to_string()));
+    assert!(error.to_string().contains("Game"), "{error}");
+    assert_eq!(count(&core, "game").await, 1);
+    assert_eq!(drain(&mut rx), Vec::new());
+
+    // A different file in the same folder is a different game.
+    core.games()
+        .create_from_path(&exe(&dir, "Other.exe"))
+        .await
+        .expect("other file");
+
+    // A soft-deleted game does not block its file.
+    core.games().delete(first.id).await.expect("delete");
+    let again = core.games().create_from_path(&path).await.expect("again");
+    assert_ne!(again.id, first.id);
+}
+
+#[tokio::test]
+async fn only_executable_configs_count_for_the_duplicate_check() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let other = add_game(&core, &dir, "Other").await;
+    let path = exe(&dir, "x.exe");
+    // The service would refuse a `uri` config with a path as its target, so the row is written
+    // directly.
+    let mut conn = core.pool().acquire().await.expect("connection");
+    launch_configs::insert(&mut conn, other.id, &new_uri("Odd", &path), false)
+        .await
+        .expect("insert");
+    drop(conn);
+    core.games().create_from_path(&path).await.expect("create");
+}
+
+#[tokio::test]
+async fn a_failed_create_leaves_nothing_behind() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = exe(&dir, "Game.exe");
+    // The last of the three inserts fails, after the first two succeeded.
+    sqlx::query(
+        "CREATE TRIGGER no_matchers BEFORE INSERT ON game_processes
+         BEGIN SELECT RAISE(ABORT, 'matchers are off'); END",
+    )
+    .execute(core.pool())
+    .await
+    .expect("trigger");
+    let mut rx = core.events().subscribe();
+
+    let error = core
+        .games()
+        .create_from_path(&path)
+        .await
+        .expect_err("fails");
+    assert_eq!(error.code(), "internal.database");
+    assert_eq!(count(&core, "game").await, 0);
+    assert_eq!(count(&core, "game_launch_config").await, 0);
+    assert_eq!(count(&core, "game_processes").await, 0);
+    assert_eq!(drain(&mut rx), Vec::new());
+
+    // The write lock was released: the next write works.
+    sqlx::query("DROP TRIGGER no_matchers")
+        .execute(core.pool())
+        .await
+        .expect("drop");
+    core.games().create_from_path(&path).await.expect("create");
+}
+
+#[tokio::test]
+async fn list_sorts_by_name_without_regard_to_case() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["banana", "Cherry", "apple", "Apricot", "Äpfel", "zebra"] {
+        add_game(&core, &dir, name).await;
+    }
+    let names: Vec<String> = core
+        .games()
+        .list()
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|game| game.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["apple", "Apricot", "banana", "Cherry", "zebra", "Äpfel"]
+    );
+}
+
+#[tokio::test]
+async fn list_has_totals_and_the_last_played_time() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let played = add_game(&core, &dir, "Played").await;
+    let running = add_game(&core, &dir, "Running").await;
+    let never = add_game(&core, &dir, "Never").await;
+    let imported = add_game(&core, &dir, "Imported").await;
+
+    // Two ended sessions, written so that the later one is first: 60 s and 90.5 s. The total
+    // truncates the sum (150.5 s) once. The latest end wins, not the latest write.
+    play(&core, played.id, 100_000, 190_500).await;
+    play(&core, played.id, 0, 60_000).await;
+    // A running session counts for nothing yet.
+    core.sessions()
+        .start_tracked(running.id, 5_000, 5_000)
+        .await
+        .expect("running");
+    // Imported playtime counts in the total only (ADR 0009), and the game was never played.
+    sqlx::query("UPDATE game SET imported_seconds = 3600 WHERE id = ?1")
+        .bind(imported.id)
+        .execute(core.pool())
+        .await
+        .expect("imported");
+
+    let list = core.games().list().await.expect("list");
+    let by_name = |name: &str| list.iter().find(|g| g.name == name).expect(name).clone();
+
+    let played_row = by_name("Played");
+    assert_eq!(played_row.id, played.id);
+    assert_eq!(played_row.total_seconds, 150);
+    assert_eq!(played_row.last_played_at, Some(190_500));
+    assert_eq!(played_row.created_at, played.created_at);
+    assert_eq!(by_name("Running").total_seconds, 0);
+    assert_eq!(by_name("Running").last_played_at, None);
+    assert_eq!(by_name("Never").total_seconds, 0);
+    assert_eq!(by_name("Never").last_played_at, None);
+    assert_eq!(by_name("Imported").total_seconds, 3600);
+    assert_eq!(by_name("Imported").last_played_at, None);
+    assert_eq!(never.total_seconds, 0);
+
+    // The detail view shows the same numbers.
+    let detail = core.games().get(played.id).await.expect("get");
+    assert_eq!(detail.total_seconds, 150);
+    assert_eq!(detail.last_played_at, Some(190_500));
+    assert_eq!(
+        core.games()
+            .get(imported.id)
+            .await
+            .expect("get")
+            .total_seconds,
+        3600
+    );
+}
+
+#[tokio::test]
+async fn list_hides_deleted_games() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keep = add_game(&core, &dir, "Keep").await;
+    let drop = add_game(&core, &dir, "Drop").await;
+    core.games().delete(drop.id).await.expect("delete");
+    let list = core.games().list().await.expect("list");
+    assert_eq!(list.iter().map(|g| g.id).collect::<Vec<_>>(), [keep.id]);
+}
+
+#[tokio::test]
+async fn get_returns_configs_and_matchers_and_refuses_missing_and_deleted_games() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    let config = core
+        .games()
+        .launch_configs()
+        .create(game.id, new_uri("Steam", "steam://rungameid/1"))
+        .await
+        .expect("config");
+    let matcher = core
+        .games()
+        .matchers()
+        .create(game.id, new_matcher(MatcherKind::CmdlineContains, "-game"))
+        .await
+        .expect("matcher");
+
+    let detail = core.games().get(game.id).await.expect("get");
+    assert_eq!(detail.launch_configs.len(), 2);
+    assert_eq!(detail.launch_configs[0], game.launch_configs[0]);
+    assert_eq!(detail.launch_configs[1], config);
+    assert_eq!(detail.matchers, [game.matchers[0].clone(), matcher]);
+
+    let error = core
+        .games()
+        .get(GameId::generate())
+        .await
+        .expect_err("missing");
+    assert_eq!(error.code(), "game.not_found");
+    core.games().delete(game.id).await.expect("delete");
+    let error = core.games().get(game.id).await.expect_err("deleted");
+    assert_eq!(error.code(), "game.not_found");
+    assert_eq!(id_of(&error), Some(game.id.to_string()));
+}
+
+#[tokio::test]
+async fn rename_trims_the_name_and_sets_updated_at() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Old").await;
+    sqlx::query("UPDATE game SET updated_at = 1 WHERE id = ?1")
+        .bind(game.id)
+        .execute(core.pool())
+        .await
+        .expect("reset");
+
+    let updated = core
+        .games()
+        .update(game.id, rename("  New name  "))
+        .await
+        .expect("rename");
+    assert_eq!(updated.name, "New name");
+    assert_eq!(updated.launch_configs, game.launch_configs);
+    assert_eq!(updated.matchers, game.matchers);
+    assert_eq!(
+        core.games().get(game.id).await.expect("get").name,
+        "New name"
+    );
+    let updated_at: Option<i64> = sqlx::query_scalar("SELECT updated_at FROM game WHERE id = ?1")
+        .bind(game.id)
+        .fetch_one(core.pool())
+        .await
+        .expect("row");
+    assert!(updated_at > Some(1), "{updated_at:?}");
+    // The file name and the matcher are not tied to the name.
+    assert_eq!(updated.matchers[0].value, "Old.exe");
+}
+
+#[tokio::test]
+async fn rename_checks_the_name() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+
+    for (name, why) in [
+        (String::new(), "empty"),
+        ("   ".to_owned(), "blank"),
+        ("x".repeat(201), "201 characters"),
+        ("a\nb".to_owned(), "a control character"),
+    ] {
+        let error = core
+            .games()
+            .update(game.id, rename(&name))
+            .await
+            .expect_err(why);
+        assert_eq!(error.code(), "validation.invalid", "{why}");
+        assert_eq!(field_of(&error).as_deref(), Some("name"), "{why}");
+    }
+    assert_eq!(core.games().get(game.id).await.expect("get").name, "Game");
+
+    // The limits are inclusive, and count characters.
+    let longest = core
+        .games()
+        .update(game.id, rename(&"é".repeat(200)))
+        .await
+        .expect("200 characters");
+    assert_eq!(longest.name.chars().count(), 200);
+    let shortest = core
+        .games()
+        .update(game.id, rename(" x "))
+        .await
+        .expect("1 character");
+    assert_eq!(shortest.name, "x");
+}
+
+#[tokio::test]
+async fn rename_refuses_missing_and_deleted_games_and_an_empty_patch_changes_nothing() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    let mut rx = core.events().subscribe();
+
+    let unchanged = core
+        .games()
+        .update(game.id, GamePatch::default())
+        .await
+        .expect("empty patch");
+    assert_eq!(unchanged, game);
+    assert_eq!(drain(&mut rx), Vec::new());
+
+    let error = core
+        .games()
+        .update(GameId::generate(), rename("X"))
+        .await
+        .expect_err("missing");
+    assert_eq!(error.code(), "game.not_found");
+    let error = core
+        .games()
+        .update(GameId::generate(), GamePatch::default())
+        .await
+        .expect_err("missing, empty patch");
+    assert_eq!(error.code(), "game.not_found");
+
+    core.games().delete(game.id).await.expect("delete");
+    let error = core
+        .games()
+        .update(game.id, rename("X"))
+        .await
+        .expect_err("deleted");
+    assert_eq!(error.code(), "game.not_found");
+}
+
+#[tokio::test]
+async fn delete_hides_the_game_and_keeps_its_sessions() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    let other = add_game(&core, &dir, "Other").await;
+    play(&core, game.id, 0, 120_000).await;
+    play(&core, other.id, 0, 30_000).await;
+    let sessions_before = count(&core, "game_session").await;
+    assert_eq!(sessions_before, 2);
+
+    core.games().delete(game.id).await.expect("delete");
+
+    // Hidden from every read.
+    assert_eq!(
+        core.games().get(game.id).await.expect_err("hidden").code(),
+        "game.not_found"
+    );
+    let list = core.games().list().await.expect("list");
+    assert_eq!(list.iter().map(|g| g.id).collect::<Vec<_>>(), [other.id]);
+    // The sessions and the total stay.
+    assert_eq!(count(&core, "game_session").await, sessions_before);
+    let (is_deleted, total): (bool, i64) = sqlx::query_as(
+        "SELECT g.is_deleted, t.total_seconds
+         FROM game AS g JOIN game_totals AS t ON t.game_id = g.id WHERE g.id = ?1",
+    )
+    .bind(game.id)
+    .fetch_one(core.pool())
+    .await
+    .expect("row");
+    assert!(is_deleted);
+    assert_eq!(total, 120);
+    // The tracker no longer sees it, and a new session cannot start for it.
+    assert_eq!(
+        core.sessions()
+            .start_tracked(game.id, 200_000, 200_000)
+            .await
+            .expect_err("deleted")
+            .code(),
+        "game.not_found"
+    );
+
+    // Deleting again, or deleting what does not exist, is not found.
+    let error = core.games().delete(game.id).await.expect_err("twice");
+    assert_eq!(error.code(), "game.not_found");
+    let error = core
+        .games()
+        .delete(GameId::generate())
+        .await
+        .expect_err("missing");
+    assert_eq!(error.code(), "game.not_found");
+}
+
+#[tokio::test]
+async fn active_matchers_skip_deleted_games() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = add_game(&core, &dir, "A").await;
+    let b = add_game(&core, &dir, "B").await;
+    let c = add_game(&core, &dir, "C").await;
+    let matchers = core.games().matchers();
+    matchers
+        .create(a.id, new_matcher(MatcherKind::ExePath, &absolute("a.exe")))
+        .await
+        .expect("path");
+    matchers
+        .create(a.id, new_matcher(MatcherKind::CmdlineContains, "--play"))
+        .await
+        .expect("cmdline");
+    // A game with no matcher has no entry.
+    matchers.delete(c.matchers[0].id).await.expect("delete");
+    core.games().delete(b.id).await.expect("delete game");
+
+    let mut active = core.games().active_matchers().await.expect("active");
+    active.sort_by(|x, y| x.2.cmp(&y.2));
+    let mut expected = vec![
+        (a.id, MatcherKind::ExeName, "A.exe".to_owned()),
+        (a.id, MatcherKind::ExePath, absolute("a.exe")),
+        (a.id, MatcherKind::CmdlineContains, "--play".to_owned()),
+    ];
+    expected.sort_by(|x, y| x.2.cmp(&y.2));
+    assert_eq!(active, expected);
+}
