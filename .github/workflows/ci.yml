@@ -155,6 +155,19 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      # The roadmap's tracker performance check (M1): the cost of one poll on Windows, where reading
+      # another process's exe path and command line is expensive. The numbers go to the job summary.
+      - name: Tracker poll benchmark
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo '### Tracker poll benchmark (Windows)'
+            echo '```'
+            cargo run --quiet --release -p desktop-core --example poll_bench
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
