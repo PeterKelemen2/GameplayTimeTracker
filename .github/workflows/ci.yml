@@ -1,0 +1,332 @@
+name: CI
+
+on:
+  push:
+    branches: [rewrite, main]
+  pull_request:
+  workflow_dispatch:
+
+# Pull requests: one run per PR, and a new push cancels the old run.
+# Pushes: one group per commit, so a run is never cancelled. On a push, the path filter compares
+# only against the previous commit. A cancelled run would leave its changes untested.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Decides which areas a change touches. The final gate (ci-ok) is the only job that always runs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists the files of a pull request through the API
+    outputs:
+      # A manual run builds everything.
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
+      web: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
+      desktop: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.desktop == 'true' }}
+      cloud: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.cloud == 'true' }}
+    steps:
+      # Credentials stay on: for a push, paths-filter fetches the previous commit with git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          # On a push, compare with the commit before the push, not with the default branch
+          # (legacy/v2), which differs from this branch in almost every file.
+          # A pull request ignores this input and uses the API to list its files.
+          base: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          filters: |
+            # Helper groups, reused below through YAML anchors.
+            rust-config: &rust-config
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'rust-toolchain'
+              - '.cargo/**'
+            js-config: &js-config
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig*.json'
+              - '.node-version'
+              - '.npmrc'
+            ci: &ci
+              - '.github/workflows/ci.yml'
+
+            # cargo fmt, clippy and test run on the whole workspace.
+            rust:
+              - *rust-config
+              - *ci
+              - 'crates/**'
+              - 'apps/desktop/src-tauri/**'
+
+            # lint, fmt:check, typecheck, test and build run on the whole pnpm workspace.
+            # oxfmt also checks the YAML and JSON files of .github, docker and src-tauri.
+            web:
+              - *js-config
+              - '.oxlintrc.json'
+              - '.oxfmtrc.json'
+              - 'apps/**'
+              - 'packages/**'
+              - '.github/**'
+              - 'docker/**'
+
+            # The Tauri bundle: the desktop UI, the shell and the crates it links.
+            # Add a crate here when desktop-core, protocol or sgdb start to depend on it.
+            desktop:
+              - *rust-config
+              - *js-config
+              - *ci
+              - 'apps/desktop/**'
+              - 'packages/**'
+              - 'crates/desktop-core/**'
+              - 'crates/protocol/**'
+              - 'crates/sgdb/**'
+
+            # The cloud server binary with the cloud UI embedded in it.
+            cloud:
+              - *rust-config
+              - *js-config
+              - *ci
+              - 'apps/cloud-web/**'
+              - 'packages/**'
+              - 'crates/cloud-server/**'
+              - 'crates/protocol/**'
+              - 'crates/sgdb/**'
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Rust workspace contains the Tauri app, so clippy and the tests need these too.
+      # List: https://v2.tauri.app/start/prerequisites/#linux
+      - name: Install Tauri system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev build-essential curl wget file patchelf
+
+      # Pinned to the commit of the `stable` branch; this action has no version tags.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-${{ runner.os }}
+          # A pull request from a fork may read the cache but does not write it.
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      # tauri::generate_context! and rust-embed need these folders to exist. Empty is enough here.
+      - name: Create empty frontend folders
+        shell: bash
+        run: mkdir -p apps/desktop/dist apps/cloud-web/dist
+
+      - name: cargo fmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the pnpm version from "packageManager" in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm fmt:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      # The build fails on forbidden template constructs, so it is part of the checks.
+      - run: pnpm build
+
+  tauri:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    name: tauri (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb
+          - os: windows-latest
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Tauri system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev build-essential curl wget file patchelf
+
+      # Pinned to the commit of the `stable` branch; this action has no version tags.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tauri-${{ runner.os }}
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # beforeBuildCommand in tauri.conf.json runs `pnpm build` for the UI.
+      - name: Build the bundle
+        run: pnpm --filter @gtt/desktop tauri build --bundles ${{ matrix.bundles }}
+
+      # The bundle is not signed. Download it to test the Windows build by hand.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gtt-desktop-${{ runner.os }}-${{ matrix.bundles }}
+          path: target/release/bundle/${{ matrix.bundles }}/*
+          if-no-files-found: error
+          retention-days: 7
+
+  cloud:
+    needs: changes
+    if: needs.changes.outputs.cloud == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned to the commit of the `stable` branch; this action has no version tags.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cloud-${{ runner.os }}
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # The release build of cloud-server embeds apps/cloud-web/dist, so the UI comes first.
+      - name: Build the cloud UI
+        run: pnpm --filter @gtt/cloud-web build
+
+      - name: Build cloud-server
+        run: cargo build --release -p cloud-server
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:8080
+          log="$RUNNER_TEMP/cloud-server.log"
+
+          GTT_BIND=127.0.0.1:8080 ./target/release/cloud-server >"$log" 2>&1 &
+          pid=$!
+
+          cleanup() {
+            status=$?
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            if [ "$status" -ne 0 ]; then
+              echo '--- cloud-server log ---'
+              cat "$log"
+            fi
+          }
+          trap cleanup EXIT
+
+          # Wait up to 30 seconds for /healthz.
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            kill -0 "$pid" 2>/dev/null || { echo 'cloud-server exited early'; exit 1; }
+            sleep 1
+          done
+          curl -fsS --max-time 2 "$base/healthz" >/dev/null
+
+          # The index page, and an unknown path that the client-side router handles.
+          for path in / /some/spa/path; do
+            body=$(curl -fsS --max-time 5 "$base$path")
+            if ! grep -q '<div id="app"' <<<"$body"; then
+              echo "No <div id=\"app\"> in the response for $path:"
+              echo "$body"
+              exit 1
+            fi
+            echo "OK $path"
+          done
+
+  # The one required check for branch protection. A job that the path filter skipped counts as passed.
+  ci-ok:
+    if: always()
+    needs: [changes, rust, web, tauri, cloud]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Show the results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: echo "$RESULTS"
+
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
