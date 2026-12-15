@@ -19,8 +19,17 @@ tower = "0.5.3"
 tower-http = "0.7.1"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 
+# Desktop core
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "uuid", "migrate", "macros", "derive"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+uuid = { version = "1.29", features = ["v7", "v4", "serde"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1"] }
+libc = "0.2.191"
+windows-sys = "0.61.2"
+tempfile = "3"
+
 # Shared
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 thiserror = "2"

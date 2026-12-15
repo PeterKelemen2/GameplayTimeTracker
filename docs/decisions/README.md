@@ -18,5 +18,6 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0010 | [Rankings count every playtime source, deduplicated and labeled](0010-rankings-count-every-source.md) | Accepted |
 | 0011 | [The Vue compiler checks templates for raw HTML, not oxlint](0011-raw-html-check-in-vue-compiler.md) | Accepted |
 | 0012 | [The Dark theme keeps v2's footer colors below AA, for now](0012-dark-footer-contrast-accepted.md) | Accepted |
+| 0013 | [A tracked session is written once it reaches the minimum length](0013-sessions-written-at-minimum-length.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

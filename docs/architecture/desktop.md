@@ -146,16 +146,17 @@ stateDiagram-v2
     Running --> Idle: no match for grace period (ended_at = last_seen)
 ```
 
-- **Start.** On the first poll that matches a game, the tracker inserts a `game_session` row with `started_at = now`,
-  `last_activity_at = now` and `ended_at = NULL`, then emits `session-started`.
+- **Start.** On the first poll that matches a game, the tracker starts a session in memory with `started_at = now`.
+  When the session has lasted `tracking.min_session_s`, it inserts the `game_session` row with that `started_at`,
+  `last_activity_at = now` and `ended_at = NULL`, then emits `session-started` ([ADR 0013]).
 - **Heartbeat.** While the game runs, the tracker updates `last_seen` in memory on every poll, and writes
   `last_activity_at` to the database at most every `tracking.heartbeat_interval_s` (default 30 s).
 - **End.** When no matching process is seen for `tracking.grace_period_ms` (default 2 polls), the tracker sets
   `ended_at = last_seen` and emits `session-ended`. The grace period covers launchers that restart the game process.
 - **Several processes for one game** keep one session open as long as any one of them is alive. **Several games
   running at once** each get their own session.
-- **Short sessions.** The tracker keeps sessions shorter than `tracking.min_session_s` (default 10 s) in memory only
-  and never writes them. This removes noise from crash-on-launch or a misconfigured matcher.
+- **Short sessions.** A session that ends before `tracking.min_session_s` (default 10 s) is dropped: nothing is
+  written and no event is sent. This removes noise from crash-on-launch or a misconfigured matcher.
 
 ### Failure handling
 
@@ -423,3 +424,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
