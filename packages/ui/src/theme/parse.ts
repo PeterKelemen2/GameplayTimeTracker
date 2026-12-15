@@ -134,8 +134,15 @@ function expectation(token: TokenSpec): string {
   }
 }
 
+/**
+ * A key from the file, safe to show in the issue list: control and formatting characters (including bidi
+ * overrides) become `?`, and the text is cut on code points, never inside a surrogate pair.
+ */
 function displayKey(key: string): string {
-  return key.length > MAX_KEY_LENGTH ? `${key.slice(0, MAX_KEY_LENGTH)}…` : key
+  const chars = Array.from(key.replace(/[\p{Cc}\p{Cf}]/gu, '?'))
+  return chars.length > MAX_KEY_LENGTH
+    ? `${chars.slice(0, MAX_KEY_LENGTH).join('')}…`
+    : chars.join('')
 }
 
 function reportUnknownKeys(

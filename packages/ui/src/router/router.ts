@@ -95,7 +95,10 @@ export function createRouter<R extends RouteTable>(options: RouterOptions<R>): R
   }
   function fromPath(path: string): AnyRoute {
     const found = match(compiled, path)
-    return found ? resolve(found.name, found.params) : { name: notFound ?? null, params: {}, path }
+    try {
+      if (found) return resolve(found.name, found.params)
+    } catch {} // A param that cannot round-trip (`.` or `..`) makes the path unknown.
+    return { name: notFound ?? null, params: {}, path }
   }
 
   async function navigate(target: AnyRoute, kind: Kind): Promise<NavigationResult> {

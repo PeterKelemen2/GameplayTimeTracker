@@ -167,6 +167,15 @@ describe('parseTheme', () => {
     ])
   })
 
+  it('removes control and bidi characters from reported keys, and never splits a surrogate pair', () => {
+    const input = doc() as Record<string, unknown>
+    input['a\u202Eb\u0000c'] = 1
+    input[`${'x'.repeat(63)}😀tail`] = 1
+    const paths = parseTheme(input).issues.map((i) => i.path)
+    expect(paths[0]).toBe('a?b?c')
+    expect(paths[1]).toBe(`${'x'.repeat(63)}😀…`)
+  })
+
   it('caps the number of unknown-key reports and the key length', () => {
     const input = doc() as Record<string, unknown>
     for (let i = 0; i < 1000; i++) input[`k${i}`] = i

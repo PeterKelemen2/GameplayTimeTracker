@@ -129,6 +129,19 @@ describe('navigation', () => {
   })
 })
 
+describe('paths that cannot round-trip', () => {
+  it('treats a param that decodes to a dot segment as an unknown path', async () => {
+    const { router } = await setup('/games/%2E%2E')
+    expect(router.route.name).toBe('library')
+    expect(router.route.path).toBe('/games/%2E%2E')
+  })
+
+  it('refuses route paths with empty segments', () => {
+    const bad = defineRoutes({ x: { path: '//x', component: Library } })
+    expect(() => createRouter({ routes: bad, history: memoryHistory() })).toThrow(/empty segments/)
+  })
+})
+
 describe('beforeEach', () => {
   it('passes to and from, and cancels', async () => {
     const { router, history } = await setup()

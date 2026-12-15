@@ -5,6 +5,14 @@
 
 mod navigation;
 
+// `cfg(dev)` is set by tauri-build when the `tauri/custom-protocol` feature is off: the app then loads
+// `build.devUrl` and gives it IPC. `tauri build` turns the feature on. A release build made with plain
+// `cargo build --release` would not, and any local process on the dev port would get IPC. Refuse to build one.
+#[cfg(all(dev, not(debug_assertions)))]
+compile_error!(
+    "release builds must be made with `tauri build` (or with the `tauri/custom-protocol` feature)"
+);
+
 use tauri::webview::NewWindowResponse;
 use tauri::{App, WebviewWindowBuilder};
 

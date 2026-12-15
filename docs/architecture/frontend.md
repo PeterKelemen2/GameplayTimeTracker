@@ -88,7 +88,14 @@ Each one is a separate card component that takes the same props. The setting `ui
 - **No `v-html`.** Templates never use `v-html`, and never bind `innerHTML` or `outerHTML`. Both UIs show text that
   other people control: game names, display names, SGDB data and imported themes. Vue escapes interpolated text, so
   this one rule closes the usual XSS path. oxlint cannot check templates, so a Vue compiler transform enforces the
-  rule: it fails `vite build`, and `pnpm lint` runs it over every `.vue` file ([ADR 0011]).
+  rule: it fails `vite build`, and `pnpm lint` runs it over every `.vue` file ([ADR 0011]). The check rejects:
+  - `v-html`, and `innerHTML`, `outerHTML` or `srcdoc` as an attribute, a binding or a key of a `v-bind` object
+  - an HTML-parsing DOM API (`innerHTML`, `insertAdjacentHTML`, `createContextualFragment`, `DOMParser`, …) in a
+    template expression, an event handler or a script
+  - dynamic binding names (`:[name]`), which it cannot check, and `<component is>` set to `script`, `style`,
+    `iframe`, `object` or `embed`
+  - `<template src>` and template languages, which it cannot see
+  - inline scripts, styles, `style` attributes and event-handler attributes in `index.html`
 - **CSP without `'unsafe-inline'`.** Neither UI has inline scripts or inline `style` attributes in `index.html`, so
   both run under a CSP without `'unsafe-inline'`. The theme engine sets custom properties with `style.setProperty`,
   which CSP allows.

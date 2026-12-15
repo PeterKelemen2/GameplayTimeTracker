@@ -33,7 +33,9 @@ export function compile(routes: Record<string, { path: string }>): CompiledRoute
   return Object.entries(routes)
     .map(([name, { path }]) => {
       const segments = split(path)
-      if (!segments) throw new Error(`Route "${name}": the path must start with "/"`)
+      if (!segments || segments.includes('')) {
+        throw new Error(`Route "${name}": the path must start with "/" and have no empty segments`)
+      }
       return { name, segments, rank: segments.map((s) => (isParam(s) ? 1 : 0)).join('') }
     })
     .toSorted((a, b) => a.rank.localeCompare(b.rank))

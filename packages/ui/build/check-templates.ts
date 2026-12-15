@@ -1,34 +1,35 @@
 // `pnpm lint:templates`: checks that oxlint cannot do (ADR 0011, frontend.md § Theming and § Security rules).
 //
-// 1. Every `.vue` template compiles with the `noRawHtml` transform: no `v-html`, no `innerHTML` / `outerHTML` /
-//    `srcdoc` bindings.
-// 2. Scripts (`.ts`, `.js`, `.vue` script blocks) use no raw-HTML DOM sinks: `innerHTML`, `outerHTML`,
-//    `insertAdjacentHTML`, `document.write`.
+// 1. Every `.vue` template compiles with the `noRawHtml` transform (see no-raw-html.ts for what it rejects). A
+//    template must be inline HTML: `<template src>` and template languages are refused, because this check could
+//    not see them.
+// 2. Scripts (`.ts`, `.tsx`, `.js`, `.jsx`, `.vue` script blocks) use no raw-HTML DOM API (HTML_SINK).
 // 3. Styles (`.css`, `.vue` style blocks) use theme tokens, not literal colors, radii or shadows.
+// 4. `.html` pages have no inline scripts, styles, `style` attributes or event-handler attributes. Tauri would add
+//    a CSP hash for an inline script in the bundled page, so the desktop CSP would not stop one.
 //
-// Test files may read `innerHTML` for assertions, so rule 2 skips them. They never ship.
+// Test files may read HTML in assertions, so rule 2 skips them. They never ship.
 //
 // Usage: node packages/ui/build/check-templates.ts [dir ...]   (default: apps packages)
 import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, sep } from 'node:path'
 import { compileTemplate, parse } from 'vue/compiler-sfc'
-import { noRawHtml } from './no-raw-html.ts'
+import { HTML_SINK, noRawHtml } from './no-raw-html.ts'
 
-const SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  'target',
-  'coverage',
-  'src-tauri',
-  '.git',
-  '.vite',
+// Skipped wherever they appear.
+const SKIP_ANYWHERE = new Set(['node_modules', '.git'])
+// Build output, skipped only directly inside a package (next to its package.json).
+const SKIP_IN_PACKAGE = new Set(['dist', 'coverage', '.vite'])
+// Repo-relative paths that are skipped: the Tauri crate (Rust, icons, generated schemas) and the checks
+// themselves, which describe the forbidden APIs.
+const SKIP_PATHS = new Set([
+  'apps/desktop/src-tauri',
+  'packages/ui/build/no-raw-html.ts',
+  'packages/ui/build/check-templates.ts',
 ])
-// This folder holds the checks themselves, which name the forbidden sinks.
-const SKIP_FILES = new Set(['no-raw-html.ts', 'check-templates.ts'])
 // The theme engine is where token values come from, so the style rule does not apply to it.
-const THEME_DIR = join('packages', 'ui', 'src', 'theme')
+const THEME_DIR = 'packages/ui/src/theme/'
 
-const SCRIPT_SINK = /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument\.write(?:ln)?\s*\(/
 const COLOR_RULES: { pattern: RegExp; message: string }[] = [
   { pattern: /#[0-9a-fA-F]{3,8}\b/, message: 'literal hex color; use a --color-* token' },
   {
@@ -48,17 +49,17 @@ export interface Problem {
 }
 
 function isTestFile(path: string): boolean {
-  return /\.(?:test|spec)\.[cm]?[jt]s$/.test(path) || path.includes('__tests__')
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) || path.split('/').includes('__tests__')
 }
 
 function checkScript(file: string, text: string, firstLine: number, out: Problem[]): void {
   if (isTestFile(file)) return
   text.split('\n').forEach((line, i) => {
-    if (SCRIPT_SINK.test(line)) {
+    if (HTML_SINK.test(line)) {
       out.push({
         file,
         line: firstLine + i,
-        message: 'raw-HTML DOM sink; render text through Vue instead',
+        message: 'raw-HTML DOM API; render text through Vue instead',
       })
     }
   })
@@ -87,14 +88,21 @@ function checkVue(file: string, source: string, out: Problem[]): void {
     const line = 'loc' in e && e.loc ? e.loc.start.line : 1
     out.push({ file, line, message: `parse error: ${e.message}` })
   }
-  if (descriptor.template) {
+  const template = descriptor.template
+  if (template && (template.src !== undefined || (template.lang ?? 'html') !== 'html')) {
+    out.push({
+      file,
+      line: template.loc.start.line,
+      message: 'only inline HTML templates are allowed (no src, no lang), so they can be checked',
+    })
+  } else if (template) {
     const result = compileTemplate({
-      source: descriptor.template.content,
+      source: template.content,
       filename: file,
       id: file,
       compilerOptions: { nodeTransforms: [noRawHtml] },
     })
-    const offset = descriptor.template.loc.start.line - 1
+    const offset = template.loc.start.line - 1
     for (const e of result.errors) {
       if (typeof e === 'string') out.push({ file, line: offset + 1, message: e })
       else out.push({ file, line: offset + (e.loc?.start.line ?? 1), message: e.message })
@@ -106,20 +114,45 @@ function checkVue(file: string, source: string, out: Problem[]): void {
   for (const block of descriptor.styles) checkStyle(file, block.content, block.loc.start.line, out)
 }
 
+const INLINE_SCRIPT = /<script\b(?![^>]*\ssrc\s*=)[^>]*>/i
+const HTML_RULES: { pattern: RegExp; message: string }[] = [
+  { pattern: INLINE_SCRIPT, message: 'inline <script>; load scripts from files' },
+  { pattern: /<style\b/i, message: 'inline <style>; use a stylesheet' },
+  { pattern: /\sstyle\s*=/i, message: 'style attribute; use a class' },
+  { pattern: /\son[a-z]+\s*=/i, message: 'event-handler attribute; use a script file' },
+]
+
+function checkHtml(file: string, source: string, out: Problem[]): void {
+  source.split('\n').forEach((line, i) => {
+    for (const rule of HTML_RULES) {
+      if (rule.pattern.test(line)) out.push({ file, line: i + 1, message: rule.message })
+    }
+  })
+}
+
 export function checkFile(file: string, source: string): Problem[] {
   const out: Problem[] = []
   if (file.endsWith('.vue')) checkVue(file, source, out)
-  else if (/\.[cm]?[jt]s$/.test(file) && !file.endsWith('.d.ts')) checkScript(file, source, 1, out)
+  else if (/\.[cm]?[jt]sx?$/.test(file) && !file.endsWith('.d.ts'))
+    checkScript(file, source, 1, out)
   else if (file.endsWith('.css')) checkStyle(file, source, 1, out)
+  else if (file.endsWith('.html')) checkHtml(file, source, out)
   return out
 }
 
-function* walk(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+const toPosix = (path: string): string => path.split(sep).join('/')
+
+function* walk(root: string, dir: string): Generator<string> {
+  const entries = readdirSync(join(root, dir), { withFileTypes: true })
+  const isPackage = entries.some((e) => e.isFile() && e.name === 'package.json')
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (SKIP_PATHS.has(toPosix(path))) continue
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) yield* walk(join(dir, entry.name))
-    } else if (entry.isFile() && !SKIP_FILES.has(entry.name)) {
-      yield join(dir, entry.name)
+      if (SKIP_ANYWHERE.has(entry.name) || (isPackage && SKIP_IN_PACKAGE.has(entry.name))) continue
+      yield* walk(root, path)
+    } else if (entry.isFile()) {
+      yield path
     }
   }
 }
@@ -127,8 +160,8 @@ function* walk(dir: string): Generator<string> {
 export function checkTree(root: string, dirs: string[]): Problem[] {
   const problems: Problem[] = []
   for (const dir of dirs) {
-    for (const path of walk(join(root, dir))) {
-      problems.push(...checkFile(relative(root, path), readFileSync(path, 'utf8')))
+    for (const path of walk(root, dir)) {
+      problems.push(...checkFile(toPosix(path), readFileSync(join(root, path), 'utf8')))
     }
   }
   return problems
