@@ -1,13 +1,16 @@
 [package]
 name = "gtt-desktop"
+description = "Gameplay Time Tracker desktop app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+# Not `gtt_desktop`: a lib and a bin with the same name collide on Windows (cargo#8519).
+name = "gtt_desktop_lib"
+
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
 tauri.workspace = true
 
 [build-dependencies]

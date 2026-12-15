@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "IPC permissions of the main window. M0 calls no command, so it grants none. Add each permission with the command that needs it, never a plugin's `default` set unread.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": []
+}

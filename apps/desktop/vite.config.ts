@@ -3,6 +3,18 @@ import vue from '@vitejs/plugin-vue'
 import svgLoader from 'vite-svg-loader'
 import { defineConfig } from 'vitest/config'
 
+const DEV_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' asset: http://asset.localhost data:",
+  "connect-src 'self' ws://localhost:1420 ipc: http://ipc.localhost",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-src 'none'",
+  "form-action 'none'",
+].join('; ')
+
 const isDebug = Boolean(process.env.TAURI_ENV_DEBUG)
 
 export default defineConfig({
@@ -29,6 +41,9 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // Tauri applies its CSP only to pages it serves itself, so under `tauri dev` the dev server must send one.
+    // Same policy as tauri.conf.json, relaxed only for Vite: it injects styles from JS and uses a websocket for HMR.
+    headers: { 'Content-Security-Policy': DEV_CSP },
     watch: {
       // Rust rebuilds must not trigger a frontend reload.
       ignored: ['**/src-tauri/**'],

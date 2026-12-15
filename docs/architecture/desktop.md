@@ -82,7 +82,10 @@ later cloud data.
 
 - **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
   img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost; object-src 'none';
-  base-uri 'none'`. It allows no remote scripts, no inline scripts and no `eval`.
+  base-uri 'none'; frame-src 'none'; form-action 'none'`. It allows no remote scripts, no inline scripts and no
+  `eval`. `form-action` does not fall back to `default-src`, so it is set explicitly.
+  - Tauri applies the CSP only to pages it serves. Under `tauri dev` the page comes from the Vite dev server, so
+    Vite sends the same policy, relaxed only for inline styles and the HMR websocket.
 - **Capabilities.** Tauri 2 capabilities grant the IPC commands to the main window only. The webview never navigates
   to a remote URL. External links open in the system browser through the opener plugin.
 - **No `v-html`** ([frontend.md § Security rules](frontend.md#security-rules)). Vue then escapes all text from SGDB,

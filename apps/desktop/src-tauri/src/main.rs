@@ -1,3 +1,6 @@
-//! Tauri shell: wires `desktop-core` to the desktop UI.
+// Release builds on Windows must not open a console window next to the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {}
+fn main() {
+    gtt_desktop_lib::run();
+}
