@@ -108,7 +108,9 @@ Each one is a separate card component that takes the same props. The setting `ui
 ## Accessibility baseline
 
 - Every action works with the keyboard, and focus rings stay visible.
-- Each theme meets WCAG AA contrast for body text. The theme editor warns when a color pair fails.
+- Each theme meets WCAG AA contrast for body text. The theme editor warns when a color pair fails. `Dark` has two
+  pairs that pass only for large text ([ADR 0012]).
 - Icon-only buttons have an `aria-label`.
 
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
+[ADR 0012]: ../decisions/0012-dark-footer-contrast-accepted.md
