@@ -16,5 +16,6 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0008 | [One local user per install](0008-single-local-user.md) | Accepted |
 | 0009 | [Legacy import: v2.0.0 only; the last session becomes a session](0009-legacy-import-v2-only-with-last-session.md) | Accepted |
 | 0010 | [Rankings count every playtime source, deduplicated and labeled](0010-rankings-count-every-source.md) | Accepted |
+| 0011 | [The Vue compiler checks templates for raw HTML, not oxlint](0011-raw-html-check-in-vue-compiler.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

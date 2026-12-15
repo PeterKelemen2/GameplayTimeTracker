@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "singleQuote": true,
+  "semi": false,
+  "ignorePatterns": [
+    "docs/",
+    "README.md",
+    "pnpm-lock.yaml",
+    "dist/",
+    "target/",
+    "coverage/",
+    "**/bindings.ts",
+    "apps/desktop/src-tauri/gen/"
+  ]
+}

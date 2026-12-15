@@ -22,8 +22,9 @@ public release (M4) before any cloud work starts.
 - The tracker with the `ProcessSource` trait, the session state machine, heartbeats, crash recovery and sleep
   detection. Cover it with scripted-process tests.
 - UI: library view (one layout), add-game flow, live clock driven by events, tray, single instance.
-- Webview hardening from the start: strict CSP, Tauri capabilities, `vue/no-v-html` as a lint error
-  ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening)).
+- Webview hardening from the start: strict CSP, Tauri capabilities, and the raw-HTML template check
+  ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening),
+  [ADR 0011](decisions/0011-raw-html-check-in-vue-compiler.md)).
 - Tracker performance check: measure the CPU time of one poll on Windows with 300+ processes, with exe paths and
   command lines cached per process.
 

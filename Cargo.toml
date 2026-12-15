@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop/src-tauri"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+# Desktop shell
+tauri = "2.13.1"
+tauri-build = "2.8.1"
+
+# Cloud server
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = "0.7.1"
+rust-embed = { version = "8.14", features = ["mime-guess"] }
+
+# Shared
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+# Later code may `#[allow(unsafe_code)]` locally for FFI.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
