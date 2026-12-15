@@ -5,8 +5,9 @@
   "exports": {
     "./router": "./src/router/index.ts",
     "./theme": "./src/theme/index.ts",
-    "./icons/*": "./src/icons/*",
-    "./build/no-raw-html": "./build/no-raw-html.ts"
+    "./build/no-raw-html": "./build/no-raw-html.ts",
+    "./theme/base.css": "./src/theme/base.css",
+    "./icons/*": "./src/icons/*"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit",

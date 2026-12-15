@@ -1,0 +1,17 @@
+/*
+ * Global rules that put the theme tokens to use. The engine writes the tokens on :root (applyTheme).
+ * Durations: write `calc(200ms * var(--motion-scale))`, which becomes 0ms under reduced motion.
+ */
+
+body {
+  margin: 0;
+  background: var(--color-background);
+  color: var(--color-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
