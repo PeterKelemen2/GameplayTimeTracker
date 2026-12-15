@@ -79,6 +79,20 @@ The cloud web UI uses the same engine with a fixed default theme. Per-user web t
 The three v2 game display layouts stay as variants of the library view: `horizontal`, `vertical` and `compact`.
 Each one is a separate card component that takes the same props. The setting `ui.layout` selects one.
 
+## Security rules
+
+- **No `v-html`.** Templates never use `v-html`, and oxlint's `vue/no-v-html` rule is an error. Both UIs show text
+  that other people control: game names, display names, SGDB data and imported themes. Vue escapes interpolated text,
+  so this one rule closes the usual XSS path.
+- **CSP without `'unsafe-inline'`.** Neither UI has inline scripts or inline `style` attributes in `index.html`, so
+  both run under a CSP without `'unsafe-inline'`. The theme engine sets custom properties with `style.setProperty`,
+  which CSP allows.
+- **Theme values** reach the engine already validated by the core
+  ([desktop.md § Themes](desktop.md#themes)). The engine still writes only known token names, and never builds CSS
+  text from strings.
+- **One SSE stream per browser.** The cloud web UI opens one presence stream per browser, not per tab
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
+
 ## Accessibility baseline
 
 - Every action works with the keyboard, and focus rings stay visible.

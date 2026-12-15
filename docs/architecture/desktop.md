@@ -73,6 +73,25 @@ Events:
 `now - started_at`. On `session-ended`, it stops the timer. On window open, the UI calls `sessions_active()` to
 restore the timers of sessions that are already running.
 
+### Webview hardening
+
+Some IPC commands start programs (`launcher_launch`), write files (`backups_restore`) or read any path
+(`games_create_from_path`). A script injected into the webview could call them, so an XSS in the UI equals code
+execution on the user's PC. The UI shows text from outside sources: SGDB names, imported themes and export files, and
+later cloud data.
+
+- **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
+  img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost; object-src 'none';
+  base-uri 'none'`. It allows no remote scripts, no inline scripts and no `eval`.
+- **Capabilities.** Tauri 2 capabilities grant the IPC commands to the main window only. The webview never navigates
+  to a remote URL. External links open in the system browser through the opener plugin.
+- **No `v-html`** ([frontend.md § Security rules](frontend.md#security-rules)). Vue then escapes all text from SGDB,
+  imports and the cloud.
+- **No secrets in the webview.** Tokens and API keys never cross the IPC boundary. The core talks to the cloud and to
+  SGDB, and the UI never sees a token or a key.
+- **Paths from the UI are checked in the core.** Commands that take a path check it against what the command needs,
+  for example an image file for `assets_set_custom`. The UI is not trusted to do it.
+
 ## Tracking
 
 ### Process source
@@ -80,8 +99,13 @@ restore the timers of sessions that are already running.
 Every `tracking.poll_interval_ms` (default 2000), the tracker gets a process snapshot through a `ProcessSource`
 trait:
 
-- The production implementation uses `sysinfo`. It refreshes only the process list, executable path and command
-  line, without CPU or memory, which keeps each poll cheap.
+- The production implementation uses `sysinfo`. Each poll refreshes only the process list: PIDs, names and start
+  times, without CPU or memory.
+  - The executable path and the command line are read once for each new process (`UpdateKind::OnlyIfNotSet`), and
+    cached by `(pid, start_time)`, because the OS can reuse a PID.
+  - This matters on Windows. To read another process's command line, the app must open the process and read its
+    memory. Doing that for 300 processes every 2 s would cost more than everything else the tracker does.
+  - The command line is read only while at least one `cmdline_contains` matcher exists.
 - Tests use a scripted fake.
 
 The tracker matches each process against `game_processes` rows. Each row is a matcher:
@@ -91,6 +115,14 @@ The tracker matches each process against `game_processes` rows. Each row is a ma
 | `exe_name`        | The executable file name equals the value. Default kind; case-insensitive on Windows. |
 | `exe_path`        | The full executable path equals the value                               |
 | `cmdline_contains`| The command line contains the value (for launchers, Java, Wine/Proton)  |
+
+The tracker keeps an index of the matchers, and rebuilds it on `games-changed`:
+
+- a hash map from the lower-cased executable name to games
+- a hash map for exact paths
+- a short list of command-line matchers
+
+Each poll is then one pass over the processes, not processes × matchers.
 
 On Linux, do not match only on `/proc/<pid>/comm`, because the kernel truncates it to 15 characters. Match on the
 basename of `/proc/<pid>/exe` and on `argv[0]`. A Proton or Wine game usually shows up as `Game.exe` in `argv[0]`, while
@@ -126,11 +158,19 @@ stateDiagram-v2
 
 - **Crash or power loss.** On startup, the core closes every session with `ended_at IS NULL` and sets
   `ended_at = last_activity_at`. At most one heartbeat interval of playtime is lost.
-- **Sleep or hibernate.** If the wall-clock gap between two polls is greater than `3 × poll_interval`, the system
-  probably slept. The tracker closes any running sessions at the last poll before the gap. If the game still runs
-  after resume, it opens a new session. Time spent asleep is never counted as playtime.
-- **Clock changes.** Within one session, the tracker measures elapsed time with a monotonic clock and computes
-  `ended_at = started_at + elapsed`. A manual clock change then cannot make a session negative or inflate it.
+- **Sleep or hibernate.** On each poll, the tracker compares two clocks:
+  - one that keeps running during suspend: `CLOCK_BOOTTIME` on Linux, `QueryInterruptTime` on Windows
+  - one that stops during suspend: `CLOCK_MONOTONIC` on Linux, `QueryUnbiasedInterruptTime` on Windows
+
+  If the first clock moved more than the second, plus 5 s, the system slept. The tracker closes any running sessions
+  at the last poll before the gap. If the game still runs after resume, it opens a new session. Time spent asleep is
+  never counted as playtime.
+
+  A wall-clock check such as `gap > 3 × poll_interval` (6 s) is not used. A game that loads assets, or a busy system,
+  can delay the tracker task by that much, and the check would then split one session into two.
+- **Clock changes.** Within one session, the tracker measures elapsed time with the clock that stops during suspend,
+  and computes `ended_at = started_at + elapsed`. A manual clock change then cannot make a session negative or inflate
+  it. Rust's `Instant` is not used for this, because whether it counts suspended time depends on the platform.
 
 ### Manual sessions
 
@@ -158,9 +198,15 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 | `executable` | Spawns `executable_path` with the parsed `launch_arguments` in `working_directory`. The child is detached, so closing GTT does not kill the game. |
 | `uri`        | Opens a URI through the OS (`steam://rungameid/…`, `heroic://…`). Tracking then depends only on matchers. |
 
+- **URI schemes.** The OS hands a URI to whatever program registered its scheme, and some built-in handlers are
+  dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens schemes from an allowlist of game launchers
+  without asking: `steam`, `heroic`, `com.epicgames.launcher`, `lutris`, `itch`, `uplay`, `goggalaxy` and others. Any
+  other scheme needs a one-time confirmation for each launch config, and the confirmation shows the full URI.
+
 - **Windows shortcuts.** Adding a `.lnk` or `.url` file resolves it to an executable plus arguments, or to a URI.
   v2 did the same for `.lnk` files.
-- **Linux.** Adding a `.desktop` file reads `Exec` and `Icon` from it. Adding an executable uses it directly.
+- **Linux.** Adding a `.desktop` file reads `Exec` and `Icon` from it, and removes the field codes (`%f`, `%u`, …)
+  from `Exec`. Adding an executable uses it directly.
 - **Argument parsing.** Arguments are stored as the user typed them, and split with Windows rules on Windows and
   POSIX shell-word rules on Linux. Nothing runs through a shell.
 - **Missing executable.** If the target no longer exists when the user clicks Play, an error modal says so and offers
@@ -183,10 +229,18 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    exists.
 3. **Generated hero.** The core scales the icon up, blurs it and darkens it with a gradient to fill a 1920×620
    banner, then draws the sharp icon on top. This reproduces v2's "Hero Local" option in Rust with the `image` crate.
+   The blur runs at a small size (for example 240×78), and the result is then scaled up. It looks the same, and a
+   Gaussian blur at full size costs many times more.
 4. **Default images** bundled with the app.
 
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
 also set a custom image file.
+
+- All image decoding, encoding and resizing runs on the blocking thread pool (`spawn_blocking`). It never runs on the
+  async runtime that also runs the tracker.
+- Images from SGDB and from user files are decoded with `image::Limits` (at most 8192×8192 pixels and 256 MiB of
+  memory). A broken or hostile file, such as a decompression bomb, then cannot exhaust memory.
+- SGDB downloads stop after 20 MiB.
 
 ## Settings
 
@@ -200,7 +254,8 @@ validation. Values are stored as JSON text.
 
 Secrets never go into either table. The SGDB API key and cloud refresh tokens go into the OS credential store
 through the `keyring` crate. On Linux systems without a Secret Service provider, they go into a `0600` file and the
-UI shows a warning.
+UI shows a warning. The file is created with mode `0600` in one step (`open` with `O_CREAT` and the mode). Running
+`chmod` after creating the file would leave a short window in which other users could read it.
 
 v2's "Saving Frequency" setting is gone. Every change is written to the database when it happens.
 
@@ -236,6 +291,14 @@ A theme profile is a versioned JSON document in `theme_profile.settings`:
 
 - The core validates the document against the current version and migrates older versions forward. Unknown keys are
   dropped, and missing keys take the built-in default.
+- **Value validation.** The core also checks each value, not only each key:
+  - colors must match `#RGB`, `#RRGGBB` or `#RRGGBBAA`
+  - numbers must be inside their range
+  - booleans must be booleans
+
+  A value that fails takes the built-in default. Values become CSS custom properties. A free-form string such as
+  `red; background: url(https://…)` could load remote content or style things it should not. Theme files can be at
+  most 256 KiB.
 - The built-in themes `Dark` and `Pink`, ported from v2, are seeded and read-only. To change one, the user duplicates
   it.
 - `local_users.active_theme_profile_id` selects the active theme. The UI turns the document into CSS custom
@@ -255,12 +318,18 @@ Snapshots are content-addressed ([ADR 0006]). Schema: [desktop-schema.md](../dat
 
 ### Creating a snapshot
 
+Snapshot creation, restore and blob garbage collection take one lock for each backups root. GC then never deletes a
+blob that a snapshot in progress has just decided to reuse.
+
 1. Walk `save_path`, honoring the optional include and exclude globs. The walk does not follow symlinks.
 2. For each file, reuse the cached hash if `(relative_path, size, mtime)` is unchanged since the previous snapshot.
    Otherwise, stream the file through SHA-256.
 3. Copy each unknown blob to `blobs/<aa>/<hash>.tmp`, `fsync` it, then rename it to its final name. A blob is never
    visible half-written.
 4. In one transaction, insert the `backup_snapshot` row and its `backup_snapshot_file` rows.
+
+Hashing and copying run on a small worker pool (default 4 threads) at low I/O priority. A large save folder backed up
+after a session then does not slow down the UI, or a game that the user starts next.
 
 ### Triggers
 
@@ -272,11 +341,20 @@ Snapshots are content-addressed ([ADR 0006]). Schema: [desktop-schema.md](../dat
 
 ### Restore
 
-1. Write each file to `<path>.gtt-restore.tmp`, then rename it into place.
-2. Delete files that are not in the snapshot only if the user chose "exact restore".
-3. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the
-   resolved path must stay inside `save_path`.
-4. Refuse to restore while the game is running.
+1. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the
+   resolved path must stay inside `save_path`. The character rules are the same as the server's
+   ([cloud.md § Snapshots](cloud.md#snapshots)): no `:`, no Windows device names, and no segment that ends in a dot or
+   a space.
+2. Create and open directories one component at a time, without following symlinks, junctions or other reparse
+   points. If any existing component is one, stop the restore. Checking the resolved path string alone is not enough,
+   because a symlink inside the save folder can point outside it.
+3. Write each file to `<path>.gtt-restore.tmp`, then rename it into place.
+4. Delete files that are not in the snapshot only if the user chose "exact restore".
+   - Before it deletes anything, the UI lists the files it would delete, and the user confirms.
+   - Exact restore is refused if `save_path` is a filesystem root, the user's home folder or a system folder
+     (`C:\Windows`, `C:\Program Files`, `/usr`, `/etc`, …). The same check runs whenever a save path is set, by hand
+     or by an import.
+5. Refuse to restore while the game is running.
 
 ### Retention
 
@@ -299,7 +377,8 @@ A policy has two optional limits and a rule that joins them. The UI shows it as 
   deletes them.
 - The newest snapshot of a game is never deleted by retention, whatever the policy says.
 - A daily job applies the policies, and so does a run after each new snapshot.
-- Blobs that no snapshot references are garbage-collected afterwards.
+- Blobs that no snapshot references are garbage-collected afterwards, under the backups-root lock (see
+  [Creating a snapshot](#creating-a-snapshot)).
 
 ## Export, import and database backup
 
@@ -316,8 +395,18 @@ A policy has two optional limits and a rule that joins them. The UI shows it as 
 - **Import** offers two modes:
   - *merge*: upsert by id, and skip sessions that are already present.
   - *replace*: delete all data first, then import, after the core makes a database backup.
+- **Import review.** An export file can come from someone else. Without a review, importing it could plant a program
+  that runs on the next click on Play, or a save path that an exact restore then empties. Before the import writes
+  anything, it lists:
+  - every executable path, with its arguments
+  - every URI, with its scheme
+  - every save path
+
+  The user must confirm the list. Save paths that fail the check in [Restore](#restore) are dropped.
 - **Database backup.** When `data.backup_db_on_exit` is on, the core runs `VACUUM INTO` and writes a consistent copy
-  of the database to `backups/db/`. It keeps the last N copies. This replaces v2's "Backup On Exit".
+  of the database to `backups/db/`. It keeps the last N copies. This replaces v2's "Backup On Exit". The copy is made
+  at most once every 24 hours, not on every exit. `VACUUM INTO` rewrites the whole database, and a system shutdown
+  often cuts a slow exit short.
 
 ## Legacy import
 

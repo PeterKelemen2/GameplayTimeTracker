@@ -13,3 +13,9 @@ federation are in the [backlog](roadmap.md#backlog).
 2. **Ranking edge cases** [M8]:
    - Should a user be able to opt out of rankings while staying public otherwise?
    - What is the minimum playtime before a user appears in a per-game ranking? Without one, a 2-minute session ranks.
+   - Should `manual` sessions and legacy offsets count in rankings? A user can enter any duration for a manual
+     session, and `imported_seconds` comes from a file the user can edit. The server checks only that values are
+     plausible ([sync.md § Sessions](architecture/sync.md#sessions)). Options:
+     - count only `tracked` sessions
+     - show manual and imported time in a separate column
+     - accept the risk, since the users of a home server usually know each other

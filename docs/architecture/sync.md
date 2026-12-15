@@ -16,6 +16,11 @@
 
 1. The user enters the server URL. The desktop normalizes it, calls `server-info`, checks the version range, and shows
    the plain-HTTP warning if it applies.
+   - If the user typed no scheme, the desktop uses `https://`. It never falls back to `http://` on its own, because an
+     attacker on the network could make the HTTPS attempt fail on purpose.
+   - A URL with user info (`user:pass@host`) is rejected.
+   - The scheme is pinned to the account. If an account was paired over HTTPS, the desktop refuses to talk to it over
+     HTTP later. Moving a server from HTTP to HTTPS updates the account. The other direction needs a new pairing.
 2. PKCE pairing runs ([cloud.md § Desktop pairing](cloud.md#desktop-pairing-oauth-20-authorization-code-with-pkce)).
 3. The desktop stores a `cloud_accounts` row and keeps the refresh token in the OS credential store.
 4. The first sync starts: game mapping, then a backfill of sessions, then snapshots, if the user agrees.
@@ -29,22 +34,24 @@ The server must know which `user_game` each local game belongs to before it acce
 game.
 
 ```
-for each local game without a mapping for this account:
-  POST /api/v1/devices/me/games/resolve
-       { local_game_id, name, sgdb_id?, process_names[], imported_seconds }
+for the local games without a mapping for this account, up to 200 per call:
+  POST /api/v1/devices/me/games:resolve
+       [{ local_game_id, name, sgdb_id?, process_names[], imported_seconds }, …]
 
-  server:
+  server, for each game:
     if sgdb_id is present:
         find or create the catalog game for (sgdb, sgdb_id)
         find or create the user_game for (user, that game)
         → mapped automatically
     else:
-        return candidates:
-          - the user's existing user_games (identified and unidentified),
-            ranked by name similarity and process name overlap
-          - the top SGDB search results for the name
+        return candidates: the user's existing user_games (identified and
+        unidentified), ranked by name similarity and process name overlap
         → needs a decision from the user
 ```
+
+The server does not search SGDB during this call. The desktop asks for SGDB results (`/sgdb/search`) only when the user
+opens the Identify game dialog for a game. A first sync with hundreds of unidentified games then takes a few requests,
+instead of hundreds of round trips and hundreds of SGDB searches against the shared key.
 
 When the server needs a decision, the desktop shows the **Identify game** dialog:
 
@@ -70,6 +77,18 @@ restore the latest snapshot into the save path once the user sets one.
   `{ local_session_id, local_game_id, started_at, ended_at, source, visibility }`. The server resolves
   `local_game_id` through `device_game_mappings`.
 - A session whose game has no mapping yet waits in the outbox until the game is mapped.
+- **Server-side checks.** The server rejects a session when:
+  - `ended_at` is not after `started_at`
+  - `ended_at` is more than 5 minutes in the future
+  - `started_at` is before 2000-01-01
+  - the session is longer than 7 days
+
+  `imported_seconds` must be between 0 and 360 000 000 (100 000 h). The batch response reports each rejected row as a
+  permanent failure, so the desktop removes it from the outbox and does not retry it forever. These checks stop
+  nonsense data. They cannot stop a modified client from sending plausible fake sessions, so rankings must not trust
+  sessions more than this ([open questions](../open-questions.md)).
+- The server decides each session's effective visibility
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
 - **Backfill.** On first connect, the desktop asks whether to upload history:
   - all sessions,
   - sessions from now on only, or
@@ -83,7 +102,8 @@ restore the latest snapshot into the save path once the user sets one.
 
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the game's
    backup config has `cloud_sync = true`.
-2. The worker sends `POST /api/v1/blobs:check` with the snapshot's hashes. The server returns the missing ones.
+2. The worker sends `POST /api/v1/blobs:check` with the snapshot's hashes, at most 1 000 per call. The server returns
+   the missing ones.
 3. The worker uploads each missing blob with the resumable protocol, and stores the upload offset locally, so a
    restart resumes the upload.
 4. The worker commits the snapshot with `POST /user-games/{id}/snapshots`.
@@ -93,6 +113,13 @@ restore the latest snapshot into the save path once the user sets one.
 blobs into the local blob store, creates a local snapshot from the server manifest, and then runs the normal local
 restore. A cloud restore is therefore also a local snapshot, and gets the same safety checks and `pre_restore` backup.
 
+The desktop does not trust the server more than a local file:
+
+- It hashes each blob while it downloads, and stores the blob only if the SHA-256 matches. The local blob store
+  treats a file name as the hash of its content. A blob stored under the wrong name would silently corrupt every
+  snapshot that shares it, local ones included.
+- It validates every path in the server manifest with the same rules as a local restore, before it writes anything.
+
 **Deletes do not sync in either direction.** Local retention and cloud retention run independently. A snapshot that
 expires locally may still exist in the cloud, and the other way round. This is deliberate: one side stays a backup of
 the other.
@@ -101,7 +128,9 @@ the other.
 
 - **Profile picture:** last write wins, by `profile_picture_updated_at` ([cloud.md § Profile pictures](cloud.md#profile-pictures)).
 - **Privacy** (default visibility, private session): the server is authoritative. The desktop reads it on every sync
-  and writes it through the API. If the server cannot be reached, the desktop's change waits in the outbox.
+  and writes it through the API. If the server cannot be reached, the desktop's change waits in the outbox. The server
+  also enforces privacy when data arrives: a stale `public` from the desktop never overrides a private setting on the
+  server ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
@@ -110,7 +139,10 @@ the other.
 |-------------------------------------------|-------------------------------------------------------------------------------|
 | Server unreachable                        | The outbox grows. The UI shows "N changes waiting". Tracking is unaffected.   |
 | Access token expired                      | Refresh, then retry once.                                                     |
-| Refresh token rejected (revoked or reused)| Mark the account `needs_reauth`, stop the worker, and show a banner to re-pair. |
+| Refresh response lost                     | Retry with the same refresh token within 2 minutes. The server returns the same new pair. |
+| Refresh token rejected (revoked, or replayed after the grace window) | Mark the account `needs_reauth`, stop the worker, and show a banner to re-pair. |
+| `429` or `503`                            | Wait at least as long as `Retry-After` says, then go on with the usual backoff. |
+| A row rejected by the server checks       | Drop it from the outbox, log it, and show it in the sync details. Never retry it. |
 | Server too old or too new                 | Stop the worker and show a version message. No data is touched.               |
 | `422` missing blobs on commit             | Upload the missing blobs, then retry the commit.                              |
 | Device lost `can_upload`                  | Pause snapshot uploads, keep the outbox entries, and show a notice.           |

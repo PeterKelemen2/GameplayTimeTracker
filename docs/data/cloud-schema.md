@@ -10,7 +10,7 @@ This schema is based on the original plan. The tables after it list each change 
 Table users {
   id uuid [primary key]
   email varchar [unique, not null, note: 'stored lower-cased']
-  username varchar [unique, not null]
+  username varchar [not null, note: 'unique on its NFKC-normalized, lower-cased form']
   password_hash varchar [not null, note: 'Argon2id PHC string']
   display_name varchar
   profile_picture_blob_id uuid [null]
@@ -22,6 +22,20 @@ Table users {
   is_active boolean [not null, default: true]
   created_at timestamptz [not null]
   updated_at timestamptz
+
+  indexes {
+    `lower(normalize(username, NFKC))` [unique]
+  }
+}
+
+Table private_mode_periods {
+  user_id uuid [not null]
+  started_at timestamptz [not null]
+  ended_at timestamptz [null, note: 'NULL while private mode is on']
+
+  indexes {
+    (user_id, started_at) [pk]
+  }
 }
 
 Table roles {
@@ -76,6 +90,10 @@ Table devices {
   last_seen timestamptz
   revoked_at timestamptz
   created_at timestamptz [not null]
+
+  indexes {
+    user_id
+  }
 }
 
 Table auth_sessions {
@@ -85,13 +103,20 @@ Table auth_sessions {
   session_type varchar [not null, note: 'web | device']
   token_hash varchar [null, note: 'web: cookie token; device: current access token']
   access_expires_at timestamptz [null]
-  refresh_token_hash varchar [null, note: 'device only; rotated on every use']
+  refresh_token_hash varchar [null, note: 'device only; rotated on every use (compare-and-swap)']
+  previous_refresh_token_hash varchar [null, note: 'the token replaced by the last rotation; replay detection']
+  refresh_rotated_at timestamptz [null, note: 'start of the 2-minute retry grace']
   expires_at timestamptz [not null]
-  last_used_at timestamptz
+  last_used_at timestamptz [note: 'written at most every 5 minutes']
   last_ip inet
   user_agent varchar
   revoked_at timestamptz
   created_at timestamptz [not null]
+
+  indexes {
+    user_id
+    device_id
+  }
 }
 
 Table oauth_authorization_codes {
@@ -102,7 +127,12 @@ Table oauth_authorization_codes {
   code_challenge varchar [not null, note: 'S256 only']
   expires_at timestamptz [not null, note: '60 s']
   used_at timestamptz [null]
+  session_id uuid [null, note: 'session created by the exchange; revoked if the code is reused']
   created_at timestamptz [not null]
+
+  indexes {
+    expires_at
+  }
 }
 
 Table server_settings {
@@ -116,6 +146,7 @@ Table games {
   name varchar [not null]
   release_year int
   merged_into_game_id uuid [null, note: 'set by admin merge; row kept as a redirect']
+  verified_at timestamptz [null, note: 'NULL = SGDB ID not checked yet; excluded from shared stats']
   created_at timestamptz [not null]
   updated_at timestamptz
 }
@@ -148,6 +179,7 @@ Table user_games {
 
   indexes {
     (user_id, game_id) [unique, note: 'partial: WHERE game_id IS NOT NULL AND deleted_at IS NULL']
+    game_id [note: 'per-game rankings and shared stats']
   }
 }
 
@@ -161,6 +193,7 @@ Table device_game_mappings {
 
   indexes {
     (device_id, local_game_id) [unique]
+    user_game_id
   }
 }
 
@@ -170,10 +203,12 @@ Table blobs {
   sha256 char(64) [not null]
   size bigint [not null]
   storage_key uuid [unique, not null, note: 'server-generated; file name on disk']
+  unreferenced_since timestamptz [null, note: 'set on create and when the last reference goes; GC waits 24 h']
   created_at timestamptz [not null]
 
   indexes {
     (user_id, sha256) [unique]
+    unreferenced_since [note: 'partial: WHERE unreferenced_since IS NOT NULL']
   }
 }
 
@@ -193,6 +228,7 @@ Table save_snapshots {
   indexes {
     (device_id, client_snapshot_id) [unique]
     (user_game_id, client_created_at)
+    deleted_at [note: 'partial: WHERE deleted_at IS NOT NULL, for the trash purge']
   }
 }
 
@@ -219,6 +255,11 @@ Table upload_sessions {
   blob_id uuid [null, note: 'set on completion']
   expires_at timestamptz [not null]
   created_at timestamptz [not null]
+
+  indexes {
+    (user_id, status)
+    expires_at [note: 'partial: WHERE status = \'open\'']
+  }
 }
 
 Table game_sessions {
@@ -246,10 +287,38 @@ Table live_sessions {
   user_id uuid [not null]
   started_at timestamptz [not null]
   last_heartbeat_at timestamptz [not null]
-  visibility varchar [not null]
+  visibility varchar [not null, note: 'the more restrictive of the client value and the server setting']
 
   indexes {
     (device_id, user_game_id) [pk]
+    last_heartbeat_at
+  }
+}
+
+Table user_game_daily_totals {
+  user_id uuid [not null]
+  user_game_id uuid [not null]
+  game_id uuid [null, note: 'copied from user_games; updated on identify and merge']
+  day date [not null, note: 'UTC']
+  public_seconds bigint [not null, default: 0]
+  total_seconds bigint [not null, default: 0]
+
+  indexes {
+    (user_game_id, day) [pk]
+    (game_id, day)
+    (user_id, day)
+  }
+}
+
+Table admin_save_unlocks {
+  id uuid [primary key]
+  admin_user_id uuid [not null]
+  user_game_id uuid [not null]
+  expires_at timestamptz [not null, note: '15 minutes']
+  created_at timestamptz [not null]
+
+  indexes {
+    (admin_user_id, user_game_id)
   }
 }
 
@@ -257,6 +326,10 @@ Table sgdb_cache {
   cache_key varchar [primary key]
   response jsonb [not null]
   fetched_at timestamptz [not null]
+
+  indexes {
+    fetched_at
+  }
 }
 
 Table audit_log {
@@ -265,8 +338,14 @@ Table audit_log {
   action varchar [not null, note: 'user.create, role.grant, device.revoke, catalog.merge, …']
   target_type varchar
   target_id uuid
+  details jsonb [null, note: 'for example the snapshot ID of an admin download']
   ip inet
-  created_at timestamptz [not null]
+  created_at timestamptz [not null, note: 'append-only: the app role has no UPDATE or DELETE on this table']
+
+  indexes {
+    created_at
+    (target_type, target_id)
+  }
 }
 
 Ref: user_roles.user_id > users.id
@@ -306,7 +385,16 @@ Ref: live_sessions.device_id > devices.id
 Ref: live_sessions.user_game_id > user_games.id
 Ref: live_sessions.user_id > users.id
 Ref: audit_log.actor_user_id > users.id
+Ref: private_mode_periods.user_id > users.id
+Ref: user_game_daily_totals.user_id > users.id
+Ref: user_game_daily_totals.user_game_id > user_games.id
+Ref: user_game_daily_totals.game_id > games.id
+Ref: admin_save_unlocks.admin_user_id > users.id
+Ref: admin_save_unlocks.user_game_id > user_games.id
 ```
+
+Postgres does not index foreign keys on its own. Every foreign key that a delete, a join or a cleanup job uses has an
+index above. Without one, deleting a user or a device scans the whole child table.
 
 ## Changes from the original plan
 
@@ -329,14 +417,33 @@ Ref: audit_log.actor_user_id > users.id
 | `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
 | `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
 | `sgdb_cache`                                       | new      | SGDB proxy cache                                                                                       |
+| `users.username` unique on normalized form         | changed  | `Admin` and `admin` must not both exist on the public feed                                             |
+| `auth_sessions.previous_refresh_token_hash`, `refresh_rotated_at` | added | A retried refresh is not mistaken for theft, and a random secret cannot revoke a session |
+| `oauth_authorization_codes.session_id`             | added    | A reused code revokes the session it created (RFC 6749 §4.1.2)                                         |
+| `games.verified_at`                                | added    | Catalog rows that were not checked against SGDB stay out of shared stats                               |
+| `blobs.unreferenced_since`                         | added    | GC grace period, so GC never deletes a blob that a commit is about to reference                        |
+| `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries                                     |
+| `private_mode_periods`                             | new      | The server can tell whether private mode covered a session that synced late                            |
+| `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session                             |
+| `admin_save_unlocks`                               | new      | The 15-minute save unlock works with several replicas                                                  |
+| indexes on foreign keys and cleanup columns        | added    | Postgres does not create them on its own                                                               |
 
 ## Token format
 
 Web, access and refresh tokens use the format `<session_id>.<256-bit random secret, base64url>`, and only
 `sha256(secret)` is stored.
 
-The session ID prefix makes refresh-token reuse easy to detect. If a valid `session_id` arrives with a secret that
-does not match the current `refresh_token_hash`, an old token is being replayed, and the server revokes the session.
+The session ID prefix makes the lookup a primary-key read. The secret is then compared in constant time:
+
+| Secret matches                     | Result                                                                    |
+|------------------------------------|---------------------------------------------------------------------------|
+| `refresh_token_hash`               | Normal rotation                                                           |
+| `previous_refresh_token_hash`, within 2 minutes of `refresh_rotated_at` | A retry after a lost response: return the same new pair again |
+| `previous_refresh_token_hash`, later | The old token was replayed: revoke the session                          |
+| neither                            | `401`, and nothing is revoked                                             |
+
+Only a match with a hash that was really issued can revoke a session. If any wrong secret revoked it, anyone who knows
+a session ID could log its user out.
 
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md

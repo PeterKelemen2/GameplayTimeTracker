@@ -26,6 +26,30 @@ It needs a Postgres database and a writable data volume.
 
 The desktop calls it first, before it pairs.
 
+### Security headers and request limits
+
+Every response carries:
+
+- `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none';
+  frame-ancestors 'none'; form-action 'self'`. The SPA has no inline scripts, and SGDB images come through the proxy,
+  so `'self'` is enough. `frame-ancestors 'none'` stops clickjacking of the OAuth approval page.
+- `X-Content-Type-Options: nosniff`.
+- `Referrer-Policy: no-referrer`. The setup and invite pages carry a token in the URL, and the token must not leak to
+  other sites through the `Referer` header.
+- `Strict-Transport-Security: max-age=31536000` when the request came over TLS.
+
+No route sends CORS headers, so other origins never get credentialed access to the API.
+
+Limits:
+
+- Every route has an explicit body size limit:
+  - JSON: 64 KiB by default
+  - snapshot manifests: 16 MiB
+  - upload chunks: `chunk_size`
+  - avatars: 10 MiB
+- A general rate limiter covers every route. It counts per token, or per IP for unauthenticated requests. Login,
+  `/oauth/token`, setup and invite redemption have stricter limits.
+
 ## Transport security
 
 The server accepts plain HTTP ([ADR 0003]), because many homelab setups have no TLS on the LAN. When a request is not
@@ -37,6 +61,19 @@ over TLS:
 
 The documentation recommends a reverse proxy with TLS (Caddy, Traefik, nginx). The server trusts `X-Forwarded-For`
 and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from nowhere by default.
+
+- `GTT_TRUSTED_PROXIES` should name the proxy's exact address, not a whole Docker range. With a broad range, these
+  peers can forge the headers:
+  - any container on the host
+  - a client that reaches a published port through Docker's userland proxy, because it appears with the gateway
+    address
+
+  With forged headers, a client can spoof its IP to get around rate limits, and fake the TLS status.
+- The client IP is the rightmost `X-Forwarded-For` entry that is not a trusted proxy. The leftmost entry is set by the
+  client and must never be used.
+- If requests arrive with `X-Forwarded-*` headers from an untrusted peer, the server logs a warning once. It usually
+  means `GTT_TRUSTED_PROXIES` is missing, so every client shares the proxy's IP and the per-IP rate limits lock out
+  everyone at once.
 
 "Reliable over HTTP" also means the protocol tolerates flaky links:
 
@@ -51,18 +88,41 @@ and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from n
 - Passwords are hashed with Argon2id (OWASP parameters at the time of release). The parameters are stored in the hash
   string, so they can be raised later.
 - **Bootstrap.** On first start with no users, the server prints a one-time setup token to the log. Opening
-  `/setup?token=…` creates the first admin. `GTT_BOOTSTRAP_ADMIN_EMAIL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD` can be set
-  instead, for automated deployments.
+  `/setup?token=…` creates the first admin.
+  - The token is single-use and expires after 1 hour. A restart with still no users prints a new one.
+  - The admin is created only if `users` is still empty, checked in the same transaction. Two concurrent setup
+    requests then cannot both create an admin.
+  - The SPA removes the token from the address bar at once (`history.replaceState`) and sends it in a POST body. The
+    server never logs query strings on `/setup` and `/invite/…`, so the token does not end up in access logs.
+  - For automated deployments, `GTT_BOOTSTRAP_ADMIN_EMAIL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD_FILE` can be set
+    instead. The server reads them only while no user exists, and logs a warning if they are still set after that.
 - **Registration modes**, set by admins: `closed` (admins create users), `invite` (single-use invite links) and
   `open`. The default is `closed`.
-- **Login rate limits** apply per IP and per account, with exponential backoff. Every failed login gets the same
-  generic error.
+- **Login rate limits** apply per IP and per `(account, IP)` pair, with exponential backoff.
+  - A plain per-account lock would let anyone lock the admin out by failing logins on purpose. Instead, the
+    per-account counter adds a short delay of a few seconds at most, and never blocks login outright.
+  - The rate limit is checked before any password hashing starts.
+- **Hashing cost.** One Argon2id hash uses tens of MiB of memory, so a login flood could exhaust the server's RAM.
+  Hashing runs on the blocking thread pool behind a semaphore (default: one permit per CPU core). When every permit is
+  taken, the server answers `429` at once instead of queueing the request.
+- **No account enumeration.** Every failed login gets the same generic error and takes the same time. For an unknown
+  email, the server still verifies the password against a fixed dummy hash, so the response time does not show which
+  emails exist.
+- **Session revocation.**
+  - Changing a password revokes all of the user's other sessions and devices.
+  - Disabling a user (`is_active = false`) revokes all of them.
+  - The auth middleware also checks `is_active` on every request, so a disabled user is locked out at once, even if a
+    revocation was missed.
+- **Usernames** are compared case-insensitively and after Unicode NFKC normalization (unique index on the normalized
+  value). `Admin` and `admin` cannot both exist on the public feed.
 - **Password reset.** The server sends no email and has no SMTP settings. An admin resets a password by hand from the
   admin pages:
   1. The admin sets a temporary password. The server sets `users.must_change_password` and revokes all of the user's
      sessions.
   2. The admin passes the temporary password to the user outside the app.
-  3. At the next login, the user must choose a new password before doing anything else.
+  3. At the next login, the user must choose a new password before doing anything else. The server enforces this,
+     not only the UI. While `must_change_password` is set, every API call except changing the password and logging
+     out returns `403 auth.password_change_required`.
 
 ### Web sessions
 
@@ -70,8 +130,14 @@ and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from n
   `HttpOnly`, `SameSite=Lax` cookie. The database stores only the token's SHA-256 hash.
 - **CSRF.** Mutating requests must carry `X-GTT-CSRF: 1`, and their `Origin` must match the server's own origin. With
   `SameSite=Lax`, this blocks cross-site form posts.
+  - A request that carries the cookie but has no `Origin` header is rejected.
+  - Login and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim into the
+    attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a plain HTML
+    form.
 - **Expiry.** Sessions expire after a sliding window (default 30 days). Users can revoke their sessions from the
   profile page.
+- **Write throttling.** The server updates `last_used_at`, `last_ip` and the sliding expiry at most once every
+  5 minutes per session. Otherwise every read request would also cause a database write.
 
 ### Desktop pairing: OAuth 2.0 authorization code with PKCE
 
@@ -112,13 +178,31 @@ Parameters of the `/oauth/authorize` request (step 3):
 - **Approval** creates a `devices` row and an `auth_sessions` row with `session_type = 'device'`.
 - **Tokens** are opaque random values. The server stores them hashed, so revoking a device or session takes effect at
   once, without JWT blocklists.
-- **Refresh tokens rotate** on every use. If an old refresh token is used again, the server treats it as theft and
-  revokes the whole session.
+- **Refresh tokens rotate** on every use. The rotation is a compare-and-swap on `refresh_token_hash`, so two
+  concurrent refreshes cannot both succeed.
+  - **Retry grace.** The protocol must work over flaky links, so a lost refresh response must not end the session.
+    For 2 minutes after a rotation, the server keeps the new token pair in a short-lived cache, keyed by the hash of
+    the token it replaced. If that previous token comes back during the 2 minutes, the server returns the same pair
+    again.
+  - **Theft detection.** If the previous token (`previous_refresh_token_hash`) arrives after the grace window, it was
+    replayed, and the server revokes the whole session.
+  - **No revocation on wrong secrets.** A secret that matches neither the current nor the previous hash is rejected
+    with `401`, and nothing is revoked. Otherwise, anyone who learns a session ID could log that user out. The
+    "where am I logged in" page and the revoke endpoints show session IDs.
 - **Storage.** The desktop keeps the refresh token in the OS credential store, and the access token in memory only.
 - **Multiple sessions.** A user can have any number of devices and sessions. A desktop can connect to more than one
   server (`cloud_accounts`), but each desktop install has only one account per server.
 - **Redirect validation.** The authorization endpoint accepts only `http://127.0.0.1:<port>/cb` and `http://[::1]:<port>/cb`.
   Any port is allowed, as RFC 8252 §7.3 requires.
+- **Single-use secrets.** Authorization codes, invites and the setup token are each consumed with one conditional
+  statement (`UPDATE … WHERE used_at IS NULL … RETURNING`). Two concurrent requests then cannot both use the same one.
+  If an authorization code is presented a second time, the server also revokes the session that the first exchange
+  created (RFC 6749 §4.1.2).
+- **Loopback listener.** The desktop:
+  - binds `127.0.0.1` only
+  - accepts exactly one request whose `state` matches, compared in constant time
+  - closes the listener after that request, or after 10 minutes
+  - answers with a static page that never echoes the query parameters
 
 ### Roles and permissions
 
@@ -136,8 +220,9 @@ Parameters of the `/oauth/authorize` request (step 3):
   - **Admin access to other users' saves** goes through separate, admin-only endpoints that are explicitly unscoped
     and require the `files.read_any` permission. The admin first types a confirmation string, like GitHub's
     repository-delete dialog: `<username>/<game display name>`. The unlock is valid for that `user_game` only, for
-    15 minutes. While it lasts, the admin can browse that game's snapshots and download them. Every unlock and every
-    download is written to `audit_log`. Admins can always see storage usage per user without unlocking.
+    15 minutes, and is stored in `admin_save_unlocks`, so it stays valid when more than one replica runs. While it
+    lasts, the admin can browse that game's snapshots and download them. Every unlock and every download is written to
+    `audit_log`. Admins can always see storage usage per user without unlocking.
 
 ### Per-device permissions
 
@@ -168,8 +253,14 @@ Save backups are content-addressed snapshots, matching the desktop ([ADR 0006]).
    and one chunk as the body.
    - The server appends the chunk only if `<n>` equals the current offset. Otherwise it returns `409` with the real
      offset.
+   - The server locks the upload session row (`SELECT … FOR UPDATE`) while it appends. Two concurrent `PATCH`
+     requests for one upload then cannot interleave their bytes.
+   - A chunk that would go past `expected_size` is rejected with `413`.
+   - The server hashes each chunk as it arrives, and keeps the running SHA-256 state in memory for the open session.
 3. **`HEAD /api/v1/uploads/{id}`** returns `Upload-Offset`. The client calls it to resume after a dropped connection.
-4. **`POST /api/v1/uploads/{id}/complete`.** The server re-hashes the temp file, then checks the size and the SHA-256.
+4. **`POST /api/v1/uploads/{id}/complete`.** The server checks the size and the SHA-256. It uses the running hash from
+   step 2, and re-reads the temp file only if that state was lost, for example after a restart. Hashing a large file
+   again on every completion would double the disk reads. All hashing runs on the blocking thread pool.
    - On a match, it renames the temp file to its blob path (same filesystem, so the rename is atomic) and inserts the
      `blobs` row in one transaction.
    - On a mismatch, it marks the session `failed` and deletes the temp file.
@@ -178,8 +269,15 @@ Rules:
 
 - A partial upload is never readable. Temp files are not reachable through any download endpoint.
 - Upload sessions expire after 24 h. A background job deletes expired sessions and their temp files.
-- The server enforces per-user storage quotas (optional, set by admins) at step 1 by comparing against declared
-  sizes, and again at step 4.
+- **Quotas and disk space.** Without these limits, one account could fill the data volume.
+  - Admins set per-user storage quotas. New users get the server-wide default `GTT_DEFAULT_QUOTA_BYTES` (default
+    10 GiB). An admin must set "unlimited" (`NULL`) by hand.
+  - At step 1, the quota check counts the user's stored blobs plus the `expected_size` of all of their open upload
+    sessions. Several sessions opened in parallel then cannot each pass the check and together go over the quota. The
+    check runs again at step 4.
+  - A user can have at most 8 open upload sessions. One blob can be at most `GTT_MAX_BLOB_BYTES` (default 4 GiB).
+  - The server refuses new upload sessions when the data volume has less than `GTT_MIN_FREE_BYTES` free (default
+    2 GiB).
 - The headers follow the [tus](https://tus.io) core protocol. A tus client library can be used later without changes
   to the server.
 
@@ -196,9 +294,19 @@ The desktop commits a snapshot only after all its blobs exist:
 
 - **Idempotency.** `(device_id, client_snapshot_id)` is unique, so a retry returns the existing snapshot.
 - **Validation.** If any referenced hash has no blob, the server answers `422` with the list of missing hashes.
-- **Path validation.** The server checks each path: relative, `/` separators only, no `..` segment, no empty
-  segments, no NUL, and at most 1024 bytes. Within one snapshot, no two paths may differ only in case, because the
-  snapshot must restore on Windows.
+  Hashes are looked up only among the caller's own blobs.
+- **Size limits.** A manifest can list at most 100 000 files. `POST /api/v1/blobs:check` accepts at most 1 000 hashes
+  per call.
+- **Path validation.** The server checks each path. A valid path:
+  - is relative and uses only `/` as the separator
+  - has no `..` segment and no empty segments
+  - contains no NUL, no other control characters, no `\` and no `:` (on Windows, `:` opens an alternate data stream)
+  - has no segment that ends in a dot or a space, and no segment that is a Windows device name (`CON`, `PRN`, `AUX`,
+    `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension)
+  - is at most 1024 bytes long
+
+  Within one snapshot, no two paths may differ only in case, because the snapshot must restore on Windows. The desktop
+  applies the same rules ([desktop.md § Restore](desktop.md#restore)).
 
 ### Versioning and deletion
 
@@ -206,6 +314,14 @@ The desktop commits a snapshot only after all its blobs exist:
 - Deleting a snapshot is a soft delete (`deleted_at`). Deleted snapshots stay in a trash view for
   `GTT_TRASH_RETENTION_DAYS` (default 30), then a job purges them.
 - After a purge, blobs that no live or trashed snapshot references (and that are not a profile picture) are deleted.
+  - **Grace period.** `blobs.unreferenced_since` is set when a blob loses its last reference, and when a new blob is
+    stored. GC deletes only blobs whose `unreferenced_since` is more than 24 hours old. A client may have just been
+    told `exists` by `POST /uploads` or `blobs:check`, or may be between upload and commit. The grace period stops GC
+    from deleting that blob under it.
+  - **Locking.** A snapshot commit sets `unreferenced_since = NULL` on every blob it references, in the same
+    transaction as the snapshot insert. GC re-checks the references and deletes with `FOR UPDATE SKIP LOCKED`. A commit
+    and GC therefore never both win. If a commit references a blob that is already gone, it gets the normal `422`.
+  - **Cost.** GC reads only rows with `unreferenced_since` set (partial index). It does not scan every blob.
 - **Retention.** The server applies the same two policies as the desktop
   ([desktop.md § Retention](desktop.md#retention)): newest N and/or newer than X days, one policy for auto snapshots
   and one for manual snapshots. When a game is first mapped, the server copies both policies from the desktop's
@@ -217,6 +333,15 @@ The desktop commits a snapshot only after all its blobs exist:
   sets a safe `Content-Disposition` file name.
 - `GET /api/v1/blobs/{id}` returns a single file, for the desktop's restore.
 - Both endpoints check ownership and, for device tokens, `can_download`.
+- **No inline rendering.** A save file can contain anything, including HTML or SVG, and it is served from the same
+  origin as the web UI. Rendered inline, it would run as a script with the viewer's session cookie. The admin download
+  path would turn this into stored XSS against admins. Both endpoints therefore send:
+  - `Content-Type: application/octet-stream` (the archive uses `application/zip`)
+  - `Content-Disposition: attachment`
+  - `X-Content-Type-Options: nosniff`
+  - `Content-Security-Policy: sandbox`
+- **Archive cost.** The zip uses the `stored` method, with no compression. Save files are often compressed already,
+  and compressing them again would make every download CPU-bound. A user can run at most 2 archive downloads at once.
 
 ## Game identity
 
@@ -231,6 +356,11 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
   Unidentified games sync and back up normally, but they stay invisible to other users.
 - **Creating catalog entries.** When a desktop sends an SGDB ID that the catalog does not have yet, the server creates
   the `games` row from SGDB metadata (name, release year).
+  - With an SGDB key, the server looks the ID up first, and creates nothing if SGDB does not know it. A client then
+    cannot fill the shared catalog with made-up IDs.
+  - Without a key, the server cannot check the ID. It creates the row from the name the desktop sent, and leaves
+    `games.verified_at` empty. Shared stats and rankings count only verified games. A job verifies pending rows once a
+    key is set, and admins can verify or merge them by hand.
 - **Admin merge.** An admin can merge two catalog games, for example a duplicate SGDB entry. The merge moves every
   `user_games.game_id` and external ID to the surviving row.
 
@@ -249,9 +379,29 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
     user's settings on the server.
   - **Private sessions are completely excluded** from everything other users see: live activity, profiles, public
     totals, shared stats and rankings. Only the user who played sees them, in their own stats.
+  - **The server decides the effective visibility.** The desktop may be offline, or up to 10 minutes behind on
+    privacy settings. A stale `public` from the desktop must not leak a session that the user just made private on
+    the web.
+    - For presence, the server stores the more restrictive of two values: the visibility the desktop sent, and the
+      user's current setting on the server (`default_visibility`, `private_mode_until`).
+    - For a synced `game_session`, the server stores `public` only if the desktop sent `public` and no private-mode
+      period overlaps the session. The server records each private-mode period in `private_mode_periods`, because
+      `private_mode_until` holds only the current state.
+    - The feed, profiles and rankings also check the user's current setting when they read. Turning private mode on
+      then hides a running session at once.
 - **Feed.** The web UI shows "now playing" for public live sessions, and a per-user public profile with their
   identified games and totals. It gets updates through Server-Sent Events (`GET /api/v1/presence/stream`). SSE works
   through simple proxies and over plain HTTP, and needs no WebSocket upgrade.
+  - **Fan-out.** A presence write publishes an event to an in-process `tokio::sync::broadcast` channel. When several
+    replicas run, Postgres `LISTEN/NOTIFY` relays the event between them. An SSE connection never polls the database
+    and never holds a pool connection.
+  - Private sessions never enter the channel.
+  - A user can hold at most 4 SSE connections.
+  - The stream sends a comment line every 25 s, so proxies do not close an idle connection.
+  - **Browser connection limit.** Over plain HTTP, browsers use HTTP/1.1, which allows only 6 connections per
+    origin. With one stream per tab, a few open tabs would use them all up, and every other request from the UI would
+    hang. The web UI therefore opens one stream per browser: one tab holds it (Web Locks API) and passes events to
+    the other tabs through `BroadcastChannel`.
 - **Social scope: global.** Any logged-in user on a server can see every other user's public data. GTT Cloud is
   meant for home servers, where the users usually know each other. There are no friends or follows.
 
@@ -268,17 +418,34 @@ What counts:
 - Unidentified games count only in the overall rankings, never in a per-game one.
 - Legacy offsets (`device_game_mappings.imported_seconds`) count only in all-time rankings, and only when the user's
   default visibility is `public`. They have no date, so they never count in weekly rankings.
+- Only catalog games with `verified_at` set count in per-game rankings.
+- Synced sessions have passed the server-side checks in [sync.md § Sessions](sync.md#sessions). Whether manual
+  sessions and offsets count at all is an [open question](../open-questions.md).
 
-A user whose default visibility is `private` does not appear in any ranking. Rankings are computed by a query over
-`game_sessions`, and the result is cached for 5 minutes.
+A user whose default visibility is `private` does not appear in any ranking.
+
+How rankings are computed:
+
+- Rankings read from the rollup table `user_game_daily_totals`. It holds, per user game and UTC day, the public
+  seconds and the total seconds. Session inserts and tombstones update it in the same transaction.
+- A weekly ranking sums at most 8 days per user. An all-time ranking sums the rollup plus the offsets. Neither
+  ranking scans every `game_sessions` row, so the cost does not grow with years of history.
+- Weeks are UTC weeks.
+- The result is cached for 5 minutes. When the cache expires, one request recomputes it, and concurrent requests
+  wait for that result instead of each running the query.
 
 ## Profile pictures
 
 - A profile picture is a blob owned by the user, referenced by `users.profile_picture_blob_id`, with
   `profile_picture_updated_at`.
-- **Upload.** The web UI or the desktop uploads an image. The server decodes it, re-encodes it as a 512×512 WebP,
-  and strips its metadata. Any input that fails to decode is rejected, so arbitrary bytes are never served as an
-  image.
+- **Upload.** The web UI or the desktop uploads an image of at most 10 MiB. The server decodes it, re-encodes it as a
+  512×512 WebP, and strips its metadata. Any input that fails to decode is rejected, so arbitrary bytes are never
+  served as an image.
+  - **Decompression bombs.** A small file can declare gigabytes of pixels. The server reads the dimensions from the
+    header first and rejects anything above 8192×8192. It then decodes with `image::Limits` set. Decoding runs on the
+    blocking thread pool.
+- **Serving.** Other users get an avatar through `GET /api/v1/users/{id}/avatar`. That endpoint serves only the blob
+  that `profile_picture_blob_id` points to. The generic blob endpoint stays owner-only.
 - **Sync both ways.** On connect and on every sync, the desktop compares `profile_picture_updated_at` with its local
   copy. The newer picture wins: the desktop either downloads the server's picture or uploads its own. The desktop
   stores its local picture in `local_users.avatar_path`.
@@ -290,14 +457,28 @@ When an admin sets `GTT_SGDB_API_KEY`, the server proxies a small subset of the 
 - `GET /api/v1/sgdb/search?term=`
 - `GET /api/v1/sgdb/games/{sgdb_id}`
 - `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon|hero|grid`
-- `GET /api/v1/sgdb/image?url=` (only URLs on SGDB's CDN host allowlist, to prevent SSRF)
+- `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image`
+
+The image endpoint takes an asset ID, never a URL. The server finds the image URL in its own cached response for
+that game's assets, and fetches only that URL. A client therefore cannot point the server at internal addresses
+(SSRF). An endpoint that takes a URL and checks it against a host allowlist would have to get URL parsing, redirects
+and DNS rebinding right every time.
 
 Rules:
 
 - **Cache.** Responses are cached in Postgres, and images on disk, with a TTL (default 7 days). One SGDB request then
   serves every user.
+  - When several requests miss the cache for the same key at once, they share one upstream request (single-flight).
+  - A daily job deletes expired rows (index on `sgdb_cache.fetched_at`).
+  - The image cache has a size cap, `GTT_SGDB_CACHE_MAX_BYTES` (default 2 GiB). When it is full, the least recently
+    used images are evicted first.
+- **Upstream requests** use HTTPS only and follow no redirects. They time out after 10 s, and stop reading after
+  10 MiB.
 - **Rate limit.** Requests are rate-limited per user. The proxy never serves unauthenticated requests, so the server
   cannot become an open proxy for the admin's key.
+  - A global upstream limit (default 2 requests per second) keeps the admin's key under SGDB's own limits, whatever
+    the number of users.
+  - Search terms can be at most 100 characters long.
 - **Fallback order on the desktop:** the connected cloud proxy first, then the user's own key, then no SGDB.
 
 ## Web UI
@@ -322,23 +503,45 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 ```yaml
 # docker/compose.example.yml
 services:
+  proxy:
+    image: caddy:2                        # terminates TLS; Caddyfile: reverse_proxy gtt:8080
+    ports: [ "80:80", "443:443" ]
+    networks: { edge: { ipv4_address: 172.30.0.10 } }
   gtt:
     image: ghcr.io/<owner>/gtt-cloud:latest
     environment:
-      GTT_DATABASE_URL: postgres://gtt:gtt@db/gtt
+      GTT_DATABASE_URL_FILE: /run/secrets/gtt_database_url
       GTT_PUBLIC_URL: https://gtt.example.com
       GTT_DATA_DIR: /data
-      GTT_TRUSTED_PROXIES: 172.16.0.0/12
-      # GTT_SGDB_API_KEY: ...
+      GTT_TRUSTED_PROXIES: 172.30.0.10/32 # the proxy only, never a whole Docker range
+      # GTT_SGDB_API_KEY_FILE: /run/secrets/sgdb_api_key
+    secrets: [ gtt_database_url ]
     volumes: [ "gtt-data:/data" ]
-    ports: [ "8080:8080" ]
+    networks: [ edge, backend ]
     depends_on: [ db ]
+    # No published port: only the proxy reaches it.
   db:
     image: postgres:17
-    environment: { POSTGRES_USER: gtt, POSTGRES_PASSWORD: gtt, POSTGRES_DB: gtt }
+    environment:
+      POSTGRES_USER: gtt
+      POSTGRES_DB: gtt
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [ postgres_password ]
     volumes: [ "gtt-db:/var/lib/postgresql/data" ]
+    networks: [ backend ]
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  gtt_database_url: { file: ./secrets/gtt_database_url }
+networks:
+  edge: { ipam: { config: [ { subnet: 172.30.0.0/24 } ] } }
+  backend: { internal: true }             # the database has no route outside
 volumes: { gtt-data: {}, gtt-db: {} }
 ```
+
+- **Secrets.** Every secret setting (`GTT_DATABASE_URL`, `GTT_SGDB_API_KEY`, `GTT_BOOTSTRAP_ADMIN_PASSWORD`) also
+  has a `_FILE` form, and the documentation uses that form. Plain environment variables show up in `docker inspect`
+  and in process listings. The example contains no default passwords, because people copy examples as they are.
+- **Without a proxy** (plain HTTP on a LAN), publish `8080:8080` on `gtt` and leave `GTT_TRUSTED_PROXIES` unset.
 
 - **Image.** A multi-stage build produces a small runtime image (distroless or alpine) that runs as a non-root user.
 - **Startup.** On startup, the server runs migrations under a Postgres advisory lock, so several replicas can start

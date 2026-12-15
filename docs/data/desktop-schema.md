@@ -26,7 +26,7 @@ Table local_users {
 Table cloud_accounts {
   id uuid [primary key]
   local_user_id uuid [not null]
-  server_url varchar [not null, note: 'normalized: scheme + host + port + base path, no trailing slash']
+  server_url varchar [not null, note: 'normalized: scheme + host + port + base path, no trailing slash, no user info; an https scheme is pinned (never downgraded to http)']
   remote_user_id uuid [not null]
   remote_device_id uuid [not null]
   display_name varchar [not null]

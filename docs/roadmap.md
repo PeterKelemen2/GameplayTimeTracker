@@ -22,6 +22,10 @@ public release (M4) before any cloud work starts.
 - The tracker with the `ProcessSource` trait, the session state machine, heartbeats, crash recovery and sleep
   detection. Cover it with scripted-process tests.
 - UI: library view (one layout), add-game flow, live clock driven by events, tray, single instance.
+- Webview hardening from the start: strict CSP, Tauri capabilities, `vue/no-v-html` as a lint error
+  ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening)).
+- Tracker performance check: measure the CPU time of one poll on Windows with 300+ processes, with exe paths and
+  command lines cached per process.
 
 **Gate before M2: Proton and Wine investigation.** Do not start M2 until this is done.
 
@@ -47,6 +51,9 @@ public release (M4) before any cloud work starts.
 ## M4: Local backups, then the first public release (desktop 3.0.0)
 
 - Content-addressed snapshots: auto, manual and pre-restore. Restore and blob garbage collection.
+- Restore safety tests: symlinks and junctions inside the save folder, Windows device names, `:` in paths, and exact
+  restore into a home or system folder.
+- Import review for launch targets, URIs and save paths.
 - Retention policies for auto and manual snapshots: newest N and/or newer than X days.
 - **Unsigned** installers (MSI or NSIS for Windows; AppImage and deb for Linux), and the Tauri updater. The Tauri
   updater still signs its update packages with its own key, which costs nothing. The release notes explain the
@@ -57,11 +64,15 @@ public release (M4) before any cloud work starts.
 
 - Postgres, migrations, users, Argon2id, bootstrap admin, registration modes, roles and permissions.
 - Web sessions and CSRF. Web UI login, profile and admin user management, including the manual password reset.
+- Security headers, body size limits and the general rate limiter. Argon2id behind a semaphore, with a dummy hash for
+  unknown accounts.
 - Docker image and the example compose file. Operator guide covering TLS, proxies and backups.
 
 ## M6: Pairing and session sync
 
 - `/oauth/authorize` and `/oauth/token` with PKCE and loopback redirect. Devices, token rotation, revocation.
+- Tests for refresh rotation: a lost response retried within the grace window, a replay after it, a random secret,
+  and two concurrent refreshes.
 - Desktop: cloud accounts and the sync outbox.
 - Game mapping, with the Identify game dialog.
 - Session sync with history backfill.
@@ -70,6 +81,8 @@ public release (M4) before any cloud work starts.
 ## M7: Save sync
 
 - Resumable uploads, `blobs:check`, snapshot commit, retention and trash on the server.
+- Quota reservation for open uploads, blob GC with the grace period, and a test that runs a commit and GC at the same
+  time.
 - Desktop snapshot upload and restore from the cloud.
 - Web UI: browse snapshots, download as zip.
 - Admin save access behind the confirmation string, with audit logging.
