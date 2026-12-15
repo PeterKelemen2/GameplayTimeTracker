@@ -104,11 +104,18 @@ trait:
 
 - The production implementation uses `sysinfo`. Each poll refreshes only the process list: PIDs, names and start
   times, without CPU or memory.
-  - The executable path and the command line are read once for each new process (`UpdateKind::OnlyIfNotSet`), and
-    cached by `(pid, start_time)`, because the OS can reuse a PID.
+  - The executable path and the command line are read once for each new process, and cached by `(pid, start_time)`,
+    because the OS can reuse a PID. The tracker refreshes only the new processes for this. A bulk refresh with
+    `UpdateKind::OnlyIfNotSet` would retry every poll for processes it cannot read (other users' and protected
+    system processes), and that is exactly the cost the cache is there to avoid.
+  - A read that fails is cached too, as "unreadable".
+  - On Linux, `execve` keeps the PID and the start time, so a launcher script that `exec`s the game would stay cached
+    as the script. Each poll therefore compares the `/proc/<pid>/exe` link and `comm` with the cached ones, and reads
+    the process again when either changed.
   - This matters on Windows. To read another process's command line, the app must open the process and read its
     memory. Doing that for 300 processes every 2 s would cost more than everything else the tracker does.
-  - The command line is read only while at least one `cmdline_contains` matcher exists.
+  - The command line is read only while at least one `cmdline_contains` matcher exists. On Linux, the tracker reads
+    it for every new process anyway, because `argv[0]` comes from it and the read is cheap.
 - Tests use a scripted fake.
 
 The tracker matches each process against `game_processes` rows. Each row is a matcher:
