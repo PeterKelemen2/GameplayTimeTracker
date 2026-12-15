@@ -36,7 +36,7 @@ game.
 ```
 for the local games without a mapping for this account, up to 200 per call:
   POST /api/v1/devices/me/games:resolve
-       [{ local_game_id, name, sgdb_id?, process_names[], imported_seconds }, …]
+       [{ local_game_id, name, sgdb_id?, process_names[], imported?: { legacy_key, seconds } }, …]
 
   server, for each game:
     if sgdb_id is present:
@@ -83,10 +83,14 @@ restore the latest snapshot into the save path once the user sets one.
   - `started_at` is before 2000-01-01
   - the session is longer than 7 days
 
-  `imported_seconds` must be between 0 and 360 000 000 (100 000 h). The batch response reports each rejected row as a
-  permanent failure, so the desktop removes it from the outbox and does not retry it forever. These checks stop
-  nonsense data. They cannot stop a modified client from sending plausible fake sessions, so rankings must not trust
-  sessions more than this ([open questions](../open-questions.md)).
+  An imported offset must be between 0 and 360 000 000 seconds (100 000 h). The batch response reports each rejected
+  row as a permanent failure, so the desktop removes it from the outbox and does not retry it forever. The checks
+  are the same for every `source`. They catch bugs and corrupt data. They do not try to catch users who lie about
+  their playtime ([ADR 0010]).
+- **Imported sessions dedupe per user.** A session with `source = 'imported'` has an ID derived from the v2 data
+  ([legacy-import.md § Stable IDs](../legacy-import.md#stable-ids)). The server stores it only if this user has no
+  imported session with the same `local_session_id` yet, on any device. Re-sending it from a second PC succeeds, but
+  stores nothing.
 - The server decides each session's effective visibility
   ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
 - **Backfill.** On first connect, the desktop asks whether to upload history:
@@ -94,9 +98,12 @@ restore the latest snapshot into the save path once the user sets one.
   - sessions from now on only, or
   - none.
 - **Deletes.** A session deleted locally sends a tombstone (`DELETE` by `local_session_id`).
-- **Legacy offsets.** `game.imported_seconds` is sent with the game-mapping request and stored in
-  `device_game_mappings.imported_seconds`. The total for a `user_game` is the sum of its sessions plus these offsets
-  over all its devices. The offset never becomes a session.
+- **Legacy offsets.** `game.imported_seconds` and `game.legacy_key` are sent with the game-mapping request. The server
+  stores them in `imported_offsets`, keyed by `(user_id, legacy_key)`. If the key already exists for this user, the
+  server keeps the first row. The offset belongs to the `user_game` that its first device mapped it to, and follows
+  that device's mapping if the game is re-identified later. The offset never becomes a session.
+- **Totals.** The total for a `user_game` is its sessions, with overlapping time counted once, plus its imported
+  offsets ([cloud.md § Rankings](cloud.md#rankings)).
 
 ## Snapshots
 
@@ -147,3 +154,5 @@ the other.
 | `422` missing blobs on commit             | Upload the missing blobs, then retry the commit.                              |
 | Device lost `can_upload`                  | Pause snapshot uploads, keep the outbox entries, and show a notice.           |
 | Mapping deleted on the server             | Clear the local mapping and run game mapping again.                           |
+
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md

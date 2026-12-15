@@ -179,6 +179,10 @@ v2 let users edit total playtime by hand. The rewrite does not allow that. Inste
 with `source = 'imported'` ([legacy-import.md](../legacy-import.md#playtime)). Totals always equal the sum of sessions
 plus `game.imported_seconds` ([ADR 0009]).
 
+The core refuses a manual session that overlaps an existing session of the same game. The error names the session it
+overlaps. An hour of play then never counts twice on one PC. The cloud also merges overlaps between PCs
+([ADR 0010]).
+
 ## Stats
 
 - `stats_daily` splits each session at local midnight in the requested IANA time zone, then sums per day. A session
@@ -415,3 +419,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md

@@ -412,22 +412,38 @@ Rankings compare users on one server:
 - **Per game:** hours played this week and all time, for each identified game (`user_games.game_id` set).
 - **Overall:** total hours this week and all time, over all games.
 
-What counts:
+What counts ([ADR 0010]):
 
+- Every source counts: tracked, manual and imported. The server does not try to tell real playtime from made-up
+  playtime. It makes sure honest data is not counted twice, and shows where the time came from.
+  - Weekly rankings count everything with a date: tracked sessions, manual sessions and the imported v2 last session.
+  - All-time rankings also count the imported offsets (`imported_offsets`), but only when the user's default
+    visibility is `public`. Offsets have no date, so they never count in weekly rankings.
+- Overlapping time counts once. Within one user game, the server merges overlapping sessions from all devices and
+  all sources. The overlap goes to one source, in this order: tracked, manual, imported. Different games running at
+  the same time still each count.
+- The same v2 data imported on two PCs counts once
+  ([sync.md § Sessions](sync.md#sessions)).
 - Only public sessions count, and private sessions never do.
 - Unidentified games count only in the overall rankings, never in a per-game one.
-- Legacy offsets (`device_game_mappings.imported_seconds`) count only in all-time rankings, and only when the user's
-  default visibility is `public`. They have no date, so they never count in weekly rankings.
 - Only catalog games with `verified_at` set count in per-game rankings.
-- Synced sessions have passed the server-side checks in [sync.md § Sessions](sync.md#sessions). Whether manual
-  sessions and offsets count at all is an [open question](../open-questions.md).
+
+How rankings show it:
+
+- Each entry shows one total, and a breakdown on hover, for example "212 h: 169 h tracked, 3 h manual, 40 h
+  imported".
+- The leaderboard and the game pages have a "tracked only" toggle, which ranks by tracked time alone.
 
 A user whose default visibility is `private` does not appear in any ranking.
 
 How rankings are computed:
 
-- Rankings read from the rollup table `user_game_daily_totals`. It holds, per user game and UTC day, the public
-  seconds and the total seconds. Session inserts and tombstones update it in the same transaction.
+- Rankings read from the rollup table `user_game_daily_totals`. It holds, per user game and UTC day, the seconds of
+  public play for each source, after overlaps are merged. A user's own stats read their own sessions directly.
+- A session insert or tombstone recomputes the rollup in the same transaction. It does not just add one session's
+  length, because overlaps must be merged. For each UTC day that the session touches, the server reads the public
+  sessions of that user game that overlap the day, merges their intervals and rewrites the day's row. Sessions are at
+  most 7 days long, so `started_at > day_start − 7 days` bounds the scan on the `(user_game_id, started_at)` index.
 - A weekly ranking sums at most 8 days per user. An all-time ranking sums the rollup plus the offsets. Neither
   ranking scans every `game_sessions` row, so the cost does not grow with years of history.
 - Weeks are UTC weeks.
@@ -552,3 +568,4 @@ volumes: { gtt-data: {}, gtt-db: {} }
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md

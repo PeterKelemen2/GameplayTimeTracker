@@ -188,7 +188,6 @@ Table device_game_mappings {
   device_id uuid [not null]
   local_game_id uuid [not null]
   user_game_id uuid [not null]
-  imported_seconds bigint [not null, default: 0]
   created_at timestamptz [not null]
 
   indexes {
@@ -267,7 +266,7 @@ Table game_sessions {
   user_id uuid [not null]
   user_game_id uuid [not null]
   device_id uuid
-  local_session_id uuid [null, note: 'idempotency key from the desktop']
+  local_session_id uuid [null, note: 'idempotency key from the desktop; UUIDv5 from the v2 data for imported sessions']
   started_at timestamptz [not null]
   ended_at timestamptz [not null]
   source varchar [not null, default: 'tracked', note: 'tracked | manual | imported']
@@ -276,6 +275,7 @@ Table game_sessions {
 
   indexes {
     (device_id, local_session_id) [unique]
+    (user_id, local_session_id) [unique, note: 'partial: WHERE source = \'imported\'; the same v2 data counts once per user']
     (user_game_id, started_at)
     (user_id, started_at)
   }
@@ -295,13 +295,28 @@ Table live_sessions {
   }
 }
 
+Table imported_offsets {
+  user_id uuid [not null]
+  legacy_key uuid [not null, note: 'UUIDv5 from the v2 entry; see legacy-import.md']
+  user_game_id uuid [not null]
+  device_id uuid [not null, note: 'the device that sent it first; the offset follows its mapping']
+  seconds bigint [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (user_id, legacy_key) [pk]
+    user_game_id
+  }
+}
+
 Table user_game_daily_totals {
   user_id uuid [not null]
   user_game_id uuid [not null]
   game_id uuid [null, note: 'copied from user_games; updated on identify and merge']
   day date [not null, note: 'UTC']
-  public_seconds bigint [not null, default: 0]
-  total_seconds bigint [not null, default: 0]
+  tracked_seconds bigint [not null, default: 0, note: 'public play only; overlaps merged, then attributed tracked > manual > imported']
+  manual_seconds bigint [not null, default: 0]
+  imported_seconds bigint [not null, default: 0, note: 'the dated v2 last session; offsets are in imported_offsets']
 
   indexes {
     (user_game_id, day) [pk]
@@ -386,6 +401,9 @@ Ref: live_sessions.user_game_id > user_games.id
 Ref: live_sessions.user_id > users.id
 Ref: audit_log.actor_user_id > users.id
 Ref: private_mode_periods.user_id > users.id
+Ref: imported_offsets.user_id > users.id
+Ref: imported_offsets.user_game_id > user_games.id
+Ref: imported_offsets.device_id > devices.id
 Ref: user_game_daily_totals.user_id > users.id
 Ref: user_game_daily_totals.user_game_id > user_games.id
 Ref: user_game_daily_totals.game_id > games.id
@@ -412,7 +430,6 @@ index above. Without one, deleting a user or a device scans the whole child tabl
 | `games.merged_into_game_id`                        | added    | Admin merge keeps old IDs resolvable                                                                   |
 | `user_games.auto_keep_*`, `manual_keep_*`, `deleted_at`; unique `(user_id, game_id)` | added | Cloud retention, with the same policy shape as the desktop; one `user_game` per identified game per user |
 | `users.must_change_password`                       | added    | Admins reset passwords by hand (no email); the user must pick a new one at next login |
-| `device_game_mappings.imported_seconds`            | added    | Legacy v2 playtime per device ([ADR 0009])                                                             |
 | `upload_sessions.expected_sha256` not null, `received_size`, `blob_id` | changed | The hash is needed for deduplication and verification; tracks resume offset          |
 | `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
 | `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
@@ -424,7 +441,9 @@ index above. Without one, deleting a user or a device scans the whole child tabl
 | `blobs.unreferenced_since`                         | added    | GC grace period, so GC never deletes a blob that a commit is about to reference                        |
 | `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries                                     |
 | `private_mode_periods`                             | new      | The server can tell whether private mode covered a session that synced late                            |
-| `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session                             |
+| `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session. Seconds per source, overlaps merged ([ADR 0010]) |
+| `imported_offsets`                                 | new      | Legacy v2 playtime ([ADR 0009]), deduplicated per user by `legacy_key`, so the same data imported on two PCs counts once ([ADR 0010]) |
+| `game_sessions` partial unique `(user_id, local_session_id)` for imported sessions | added | The imported v2 last session counts once per user ([ADR 0010]) |
 | `admin_save_unlocks`                               | new      | The 15-minute save unlock works with several replicas                                                  |
 | indexes on foreign keys and cleanup columns        | added    | Postgres does not create them on its own                                                               |
 
@@ -447,3 +466,4 @@ a session ID could log its user out.
 
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md

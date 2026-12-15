@@ -50,6 +50,7 @@ Table game {
   icon_path varchar [note: 'relative to images/']
   hero_path varchar [note: 'relative to images/']
   imported_seconds int [not null, default: 0, note: 'legacy v2 playtime with no sessions behind it']
+  legacy_key uuid [null, unique, note: 'UUIDv5 from the v2 entry; stable across PCs, see legacy-import.md']
   is_deleted boolean [not null, default: false]
   added_by_id uuid [not null]
   created_at timestamp [not null]
@@ -242,6 +243,7 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 | `cloud_accounts.is_active` → `status`            | replaced  | Three states are needed: active, needs re-auth after a revoked token, disconnected      |
 | `cloud_accounts.plain_http_acknowledged`         | added     | The user confirms the plain-HTTP warning once per server ([ADR 0003])                   |
 | `game.imported_seconds`                          | added     | v2 playtime with no sessions behind it ([ADR 0009])                                     |
+| `game.legacy_key`                                | added     | The same v2 data imported on two PCs counts once in the cloud ([ADR 0010])              |
 | `game_session.source`                            | added     | Manual sessions replace hand-editing of total playtime; `imported` marks the v2 last session |
 | `game_session.visibility`                        | added     | The privacy mode is fixed at session start; sync sends it along                        |
 | `theme_profile.is_builtin`                       | added     | Built-in themes are read-only and re-seeded on upgrade                                  |
@@ -265,3 +267,4 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md

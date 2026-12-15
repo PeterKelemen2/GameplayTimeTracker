@@ -83,14 +83,37 @@ session is shifted earlier by its own length. The importer cannot detect this ca
 `lastPlayDate` is written with a UTC offset. If a value has no offset, the importer reads it as local time on the
 importing PC.
 
+### Stable IDs
+
+The same `data.json` can be imported on more than one PC, for example when a user copies it to a Linux machine. Its
+playtime must still count only once in the cloud ([ADR 0010]). The importer therefore derives IDs from the v2 entry
+instead of making random ones:
+
+- `legacy_key = UUIDv5(GTT_LEGACY_NAMESPACE, name)`. `GTT_LEGACY_NAMESPACE` is a fixed UUID in the code. `name` joins
+  these values with `\n`:
+  - `gameName`, trimmed
+  - `TotalPlay` in seconds
+  - `lastPlay` in seconds
+  - `lastPlayDate` exactly as written in the file
+
+  The raw `lastPlayDate` string is used, not the parsed time. A value with no UTC offset is read as local time, and
+  would give a different key on two PCs in different time zones.
+- The game stores the key in `game.legacy_key`.
+- The imported session's ID is `UUIDv5(legacy_key, "last-session")`. The ID of the session is also its
+  `local_session_id` in sync.
+
+The cloud deduplicates imported sessions and offsets by these IDs, per user and not per device
+([sync.md § Sessions](architecture/sync.md#sessions)). Two v2 installs with different data still give different keys,
+so their playtime adds up.
+
 The importer creates no session, and puts all of `TotalPlay` into `imported_seconds`, when any of these is true:
 
 - `lastPlay` is `[0, 0, 0]`
 - `lastPlayDate` is missing or `0001-01-01` (the .NET default value)
 - `lastPlay` is longer than `TotalPlay`, which means the data is inconsistent
 
-**Duplicates.** If an entry's `exePath` matches an existing launch config, the importer skips the entry and reports
-it. Running the import twice therefore does not double playtime.
+**Duplicates.** The importer skips an entry and reports it when an existing game has the same `legacy_key`, or when
+the entry's `exePath` matches an existing launch config. Running the import twice therefore does not double playtime.
 
 ## `settings.json` → settings and themes
 
@@ -145,7 +168,10 @@ and test the importer against each of them. The fixtures should include:
 - an entry whose `lastPlayDate` has no UTC offset
 - custom themes
 - an entry with a missing `exePath`
+- the same file imported twice, and a copy with a `lastPlayDate` that has no UTC offset imported under two time
+  zones, both of which must give the same `legacy_key`
 - a `data.json` with no `TotalPlay`, to test the "download v2.0.0" message
 - a `settings.json` that does not match the v2.0.0 format, to test that the games still import
 
 [ADR 0009]: decisions/0009-legacy-import-v2-only-with-last-session.md
+[ADR 0010]: decisions/0010-rankings-count-every-source.md

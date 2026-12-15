@@ -97,6 +97,8 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 - Every primary key is a UUIDv7. UUIDv7 sorts by time, which keeps B-tree inserts local.
 - SQLite stores UUIDs as `BLOB(16)`. Postgres uses the native `uuid` type.
 - IDs are created in Rust, not by the database. Code can then build related rows before it inserts any of them.
+- One exception: rows that the v2 importer creates from v2 data get UUIDv5 IDs derived from that data. The same data
+  imported twice, even on two PCs, then gets the same IDs ([ADR 0010]).
 
 ### Time
 
@@ -129,3 +131,4 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0002]: ../decisions/0002-monorepo.md
 [ADR 0007]: ../decisions/0007-polling-tracker-timestamp-sessions.md
+[ADR 0010]: ../decisions/0010-rankings-count-every-source.md
