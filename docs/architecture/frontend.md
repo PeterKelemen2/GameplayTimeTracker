@@ -34,6 +34,10 @@ Both UIs are Vue 3 + TypeScript SPAs built with Vite. Code they share lives in `
 - **Guards.** One async `beforeEach` hook. The cloud web UI uses it for auth and role checks, mirroring the
   server-side checks. The client-side guard is only a convenience, never the security boundary.
 - **Lazy loading.** Routes can use `() => import()` components.
+- **Matching.** Paths match segment by segment. At the first segment where two routes differ, a static segment beats
+  a param, so `/games/new` wins over `/games/:id`. Routes of the same shape keep declaration order.
+- **No query strings.** The router matches paths only. A page that needs a query value, such as the setup token in
+  `/setup?token=…`, reads `location.search` itself on load and then removes it (cloud.md § Users).
 
 Target size: under 300 lines with tests. If it grows past that, write an ADR for whether to adopt vue-router.
 
