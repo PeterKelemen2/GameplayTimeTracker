@@ -223,6 +223,8 @@ Parameters of the `/oauth/authorize` request (step 3):
     15 minutes, and is stored in `admin_save_unlocks`, so it stays valid when more than one replica runs. While it
     lasts, the admin can browse that game's snapshots and download them. Every unlock and every download is written to
     `audit_log`. Admins can always see storage usage per user without unlocking.
+  - The user is not notified of an unlock, and cannot read the audit entries about their own data. The audit log is
+    for admins only.
 
 ### Per-device permissions
 
@@ -434,7 +436,12 @@ How rankings show it:
   imported".
 - The leaderboard and the game pages have a "tracked only" toggle, which ranks by tracked time alone.
 
-A user whose default visibility is `private` does not appear in any ranking.
+Who appears:
+
+- Every user whose default visibility is `public` appears in rankings automatically. There is no separate opt-out.
+  A user who does not want to appear sets their default visibility to `private`, and then appears in no ranking.
+- A user appears in a ranking only with at least 1 minute of counted time in that ranking's window, for that game
+  in a per-game ranking. This keeps out launches that crashed at once and matchers that fired by mistake.
 
 How rankings are computed:
 
