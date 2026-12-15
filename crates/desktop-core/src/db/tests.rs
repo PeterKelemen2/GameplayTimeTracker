@@ -1,0 +1,503 @@
+//! Tests of the pool settings, the migrations and the schema, against real SQLite.
+
+use sqlx::{SqliteConnection, SqlitePool};
+
+use super::*;
+use crate::db::testing::insert_game;
+use crate::ids::{GameId, LaunchConfigId, LocalUserId, MatcherId, SessionId};
+use crate::{Core, CoreConfig};
+
+/// Reads `(journal_mode, foreign_keys, busy_timeout, synchronous)` on one connection.
+async fn pragmas(conn: &mut SqliteConnection) -> (String, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT journal_mode FROM pragma_journal_mode),
+                (SELECT foreign_keys FROM pragma_foreign_keys),
+                (SELECT timeout FROM pragma_busy_timeout),
+                (SELECT synchronous FROM pragma_synchronous)",
+    )
+    .fetch_one(conn)
+    .await
+    .expect("pragmas")
+}
+
+#[tokio::test]
+async fn pragmas_are_set_on_every_pooled_connection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = open(&dir.path().join("gtt.db")).await.expect("open");
+    // Hold several connections at once, so the pool must open more than one.
+    let mut conns = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        conns.push(pool.acquire().await.expect("acquire"));
+    }
+    for conn in &mut conns {
+        // synchronous 1 = NORMAL
+        assert_eq!(pragmas(conn).await, ("wal".to_owned(), 1, 5000, 1));
+    }
+    drop(conns);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn in_memory_pool_shares_one_database_across_connections() {
+    let pool = open_in_memory().await.expect("open");
+    let mut a = pool.acquire().await.expect("acquire");
+    let mut b = pool.acquire().await.expect("acquire");
+    sqlx::query("CREATE TABLE t (x INTEGER) STRICT")
+        .execute(&mut *a)
+        .await
+        .expect("create");
+    sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut *a)
+        .await
+        .expect("insert");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+        .fetch_one(&mut *b)
+        .await
+        .expect("read");
+    assert_eq!(n, 1);
+    for conn in [&mut a, &mut b] {
+        // An in-memory database has no WAL.
+        assert_eq!(pragmas(conn).await, ("memory".to_owned(), 1, 5000, 1));
+    }
+    drop((a, b));
+
+    // A second in-memory database is a different one.
+    let other = open_in_memory().await.expect("open");
+    assert!(
+        sqlx::query("SELECT * FROM t")
+            .execute(&other)
+            .await
+            .is_err()
+    );
+}
+
+async fn migration_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success = 1")
+        .fetch_one(pool)
+        .await
+        .expect("migrations table")
+}
+
+#[tokio::test]
+async fn migrations_run_once_and_reopening_is_idempotent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("gtt.db");
+    let expected = i64::try_from(MIGRATOR.iter().count()).expect("count");
+    assert!(expected >= 1);
+
+    let first = Core::open(CoreConfig::new(&path)).await.expect("open");
+    let user = first.local_user_id();
+    let first_startup: i64 = sqlx::query_scalar("SELECT last_startup_at FROM local_users")
+        .fetch_one(first.pool())
+        .await
+        .expect("startup");
+    assert_eq!(migration_count(first.pool()).await, expected);
+    migrate(first.pool()).await.expect("migrate again");
+    assert_eq!(migration_count(first.pool()).await, expected);
+    first.shutdown().await;
+
+    // Make the second start's timestamp later than the first one's.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let second = Core::open(CoreConfig::new(&path)).await.expect("reopen");
+    assert_eq!(migration_count(second.pool()).await, expected);
+    assert_eq!(
+        second.local_user_id(),
+        user,
+        "the local user is created once"
+    );
+    let users: Vec<(LocalUserId, i64)> =
+        sqlx::query_as("SELECT id, last_startup_at FROM local_users")
+            .fetch_all(second.pool())
+            .await
+            .expect("users");
+    assert_eq!(users.len(), 1);
+    assert!(
+        users[0].1 > first_startup,
+        "last_startup_at is updated on each start"
+    );
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn schema_has_no_foreign_key_errors_and_only_the_m1_tables() {
+    let core = Core::open_in_memory().await.expect("open");
+    let problems: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+        .fetch_all(core.pool())
+        .await
+        .expect("check");
+    assert!(problems.is_empty());
+    let mut tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations'
+         ORDER BY name",
+    )
+    .fetch_all(core.pool())
+    .await
+    .expect("tables");
+    tables.sort();
+    assert_eq!(
+        tables,
+        [
+            "application_settings",
+            "game",
+            "game_launch_config",
+            "game_processes",
+            "game_session",
+            "local_users",
+            "user_settings",
+        ]
+    );
+    let strict: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
+         AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations'",
+    )
+    .fetch_all(core.pool())
+    .await
+    .expect("table list");
+    assert!(strict.iter().all(|(_, s)| *s == 1), "{strict:?}");
+    let theme_column: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pragma_table_info('local_users') WHERE name = 'active_theme_profile_id'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .expect("columns");
+    assert_eq!(theme_column, 0, "added in M2 together with theme_profile");
+}
+
+#[tokio::test]
+async fn ids_are_stored_as_16_byte_blobs() {
+    let core = Core::open_in_memory().await.expect("open");
+    let game = insert_game(&core, "Game").await;
+    core.sessions()
+        .start_tracked(game, 0, 10_000)
+        .await
+        .expect("session");
+    for sql in [
+        "SELECT typeof(id), length(id) FROM local_users",
+        "SELECT typeof(id), length(id) FROM game",
+        "SELECT typeof(added_by_id), length(added_by_id) FROM game",
+        "SELECT typeof(id), length(id) FROM game_session",
+        "SELECT typeof(game_id), length(game_id) FROM game_session",
+        "SELECT typeof(local_user_id), length(local_user_id) FROM game_session",
+    ] {
+        let (kind, len): (String, i64) = sqlx::query_as(sql)
+            .fetch_one(core.pool())
+            .await
+            .expect("typeof");
+        assert_eq!((kind.as_str(), len), ("blob", 16), "{sql}");
+    }
+}
+
+/// Runs a statement that must fail with a constraint error.
+async fn assert_rejected(
+    pool: &SqlitePool,
+    query: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    what: &str,
+) {
+    match query.execute(pool).await {
+        Err(sqlx::Error::Database(e)) => {
+            let message = e.message().to_owned();
+            assert!(
+                message.contains("constraint") || message.contains("cannot store"),
+                "{what}: unexpected error {message}"
+            );
+        }
+        other => panic!("{what}: expected a constraint error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn foreign_keys_are_enforced() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    assert_rejected(
+        pool,
+        sqlx::query("INSERT INTO game (id, name, added_by_id, created_at) VALUES (?1, 'x', ?2, 0)")
+            .bind(GameId::generate())
+            .bind(LocalUserId::generate()),
+        "game with an unknown user",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query(
+            "INSERT INTO game_session (id, game_id, local_user_id, started_at, created_at)
+             VALUES (?1, ?2, ?3, 0, 0)",
+        )
+        .bind(SessionId::generate())
+        .bind(GameId::generate())
+        .bind(core.local_user_id()),
+        "session with an unknown game",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query("INSERT INTO user_settings (local_user_id, key, value) VALUES (?1, 'k', '1')")
+            .bind(LocalUserId::generate()),
+        "user setting for an unknown user",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn purging_a_game_cascades_its_config_but_not_its_sessions() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    let game = insert_game(&core, "Game").await;
+    sqlx::query(
+        "INSERT INTO game_launch_config (id, game_id, name, target, created_at)
+         VALUES (?1, ?2, 'Play', '/bin/game', 0)",
+    )
+    .bind(LaunchConfigId::generate())
+    .bind(game)
+    .execute(pool)
+    .await
+    .expect("config");
+    sqlx::query("INSERT INTO game_processes (id, game_id, value) VALUES (?1, ?2, 'game')")
+        .bind(MatcherId::generate())
+        .bind(game)
+        .execute(pool)
+        .await
+        .expect("matcher");
+    let session = core
+        .sessions()
+        .start_tracked(game, 0, 10_000)
+        .await
+        .expect("session");
+
+    // Sessions: RESTRICT.
+    assert_rejected(
+        pool,
+        sqlx::query("DELETE FROM game WHERE id = ?1").bind(game),
+        "purge with sessions",
+    )
+    .await;
+
+    // Once the sessions are gone, the purge removes the config with the game.
+    sqlx::query("DELETE FROM game_session WHERE id = ?1")
+        .bind(session.id)
+        .execute(pool)
+        .await
+        .expect("delete");
+    sqlx::query("DELETE FROM game WHERE id = ?1")
+        .bind(game)
+        .execute(pool)
+        .await
+        .expect("purge");
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM game_launch_config) + (SELECT count(*) FROM game_processes)",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("count");
+    assert_eq!(left, 0);
+
+    // Local users: RESTRICT while a game refers to them.
+    insert_game(&core, "Other").await;
+    assert_rejected(
+        pool,
+        sqlx::query("DELETE FROM local_users WHERE id = ?1").bind(core.local_user_id()),
+        "delete a user who added a game",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn check_constraints_reject_bad_values() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    let user = core.local_user_id();
+    let game = insert_game(&core, "Game").await;
+
+    let session =
+        |source: &'static str, visibility: &'static str, started: i64, ended: Option<i64>| {
+            sqlx::query(
+            "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at, source,
+                                       visibility, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+        )
+        .bind(SessionId::generate())
+        .bind(game)
+        .bind(user)
+        .bind(started)
+        .bind(ended)
+        .bind(source)
+        .bind(visibility)
+        };
+    assert_rejected(
+        pool,
+        session("automatic", "public", 0, Some(1)),
+        "bad source",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        session("tracked", "friends", 0, Some(1)),
+        "bad visibility",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        session("tracked", "public", 10, Some(5)),
+        "ends before it starts",
+    )
+    .await;
+    session("manual", "private", 0, Some(1))
+        .execute(pool)
+        .await
+        .expect("valid session");
+
+    assert_rejected(
+        pool,
+        sqlx::query("INSERT INTO game_processes (id, game_id, match_kind, value) VALUES (?1, ?2, 'regex', 'x')")
+            .bind(MatcherId::generate())
+            .bind(game),
+        "bad match_kind",
+    )
+    .await;
+    let config = |kind: &'static str, is_default: i64| {
+        sqlx::query(
+            "INSERT INTO game_launch_config (id, game_id, name, kind, target, is_default, created_at)
+             VALUES (?1, ?2, 'Play', ?3, 'x', ?4, 0)",
+        )
+        .bind(LaunchConfigId::generate())
+        .bind(game)
+        .bind(kind)
+        .bind(is_default)
+    };
+    assert_rejected(pool, config("shell", 0), "bad launch kind").await;
+    assert_rejected(pool, config("uri", 2), "boolean 2").await;
+
+    let game_row = |id: Vec<u8>, is_deleted: i64, imported: i64| {
+        sqlx::query(
+            "INSERT INTO game (id, name, added_by_id, is_deleted, imported_seconds, created_at)
+             VALUES (?1, 'x', ?2, ?3, ?4, 0)",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(is_deleted)
+        .bind(imported)
+    };
+    let good_id = || GameId::generate().as_uuid().as_bytes().to_vec();
+    assert_rejected(pool, game_row(good_id(), -1, 0), "boolean -1").await;
+    assert_rejected(pool, game_row(vec![0; 15], 0, 0), "15-byte id").await;
+    assert_rejected(
+        pool,
+        game_row(good_id(), 0, -5),
+        "negative imported_seconds",
+    )
+    .await;
+    game_row(good_id(), 1, 5)
+        .execute(pool)
+        .await
+        .expect("valid game");
+
+    // STRICT: a UUID as text is not a BLOB.
+    assert_rejected(
+        pool,
+        sqlx::query("INSERT INTO game (id, name, added_by_id, created_at) VALUES (?1, 'x', ?2, 0)")
+            .bind(GameId::generate().to_string())
+            .bind(user),
+        "text id",
+    )
+    .await;
+    // Settings hold JSON.
+    assert_rejected(
+        pool,
+        sqlx::query("INSERT INTO application_settings (key, value) VALUES ('k', 'not json')"),
+        "invalid JSON",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn one_default_launch_config_per_game() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    let a = insert_game(&core, "A").await;
+    let b = insert_game(&core, "B").await;
+    let config = |game: GameId, is_default: bool| {
+        sqlx::query(
+            "INSERT INTO game_launch_config (id, game_id, name, target, is_default, created_at)
+             VALUES (?1, ?2, 'Play', 'x', ?3, 0)",
+        )
+        .bind(LaunchConfigId::generate())
+        .bind(game)
+        .bind(is_default)
+    };
+    config(a, true).execute(pool).await.expect("first default");
+    config(a, false).execute(pool).await.expect("non-default");
+    config(a, false)
+        .execute(pool)
+        .await
+        .expect("another non-default");
+    config(b, true)
+        .execute(pool)
+        .await
+        .expect("default of another game");
+    assert_rejected(pool, config(a, true), "second default").await;
+}
+
+#[tokio::test]
+async fn matchers_are_unique_per_game_kind_and_value() {
+    let core = Core::open_in_memory().await.expect("open");
+    let game = insert_game(&core, "Game").await;
+    let matcher = |kind: &'static str| {
+        sqlx::query("INSERT INTO game_processes (id, game_id, match_kind, value) VALUES (?1, ?2, ?3, 'game.exe')")
+            .bind(MatcherId::generate())
+            .bind(game)
+            .bind(kind)
+    };
+    matcher("exe_name")
+        .execute(core.pool())
+        .await
+        .expect("first");
+    matcher("exe_path")
+        .execute(core.pool())
+        .await
+        .expect("other kind");
+    assert_rejected(core.pool(), matcher("exe_name"), "duplicate matcher").await;
+}
+
+#[tokio::test]
+async fn totals_view_counts_ended_sessions_plus_imported_seconds() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    let played = insert_game(&core, "Played").await;
+    let untouched = insert_game(&core, "Untouched").await;
+    sqlx::query("UPDATE game SET imported_seconds = 100 WHERE id IN (?1, ?2)")
+        .bind(played)
+        .bind(untouched)
+        .execute(pool)
+        .await
+        .expect("imported");
+
+    let sessions = core.sessions();
+    // 1.5 s + 2.5 s = 4 s; summed before truncation, so not 1 + 2.
+    let s = sessions
+        .start_tracked(played, 10_000, 10_000)
+        .await
+        .expect("start");
+    sessions.close(s.id, 11_500).await.expect("close");
+    let s = sessions
+        .start_tracked(played, 20_000, 20_000)
+        .await
+        .expect("start");
+    sessions.close(s.id, 22_500).await.expect("close");
+    // A running session does not count.
+    sessions
+        .start_tracked(played, 30_000, 90_000)
+        .await
+        .expect("running");
+
+    let totals: Vec<(GameId, i64, i64, i64)> = sqlx::query_as(
+        "SELECT game_id, session_ms, imported_seconds, total_seconds FROM game_totals",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("totals");
+    let row = |game: GameId| totals.iter().find(|t| t.0 == game).copied();
+    assert_eq!(row(played), Some((played, 4_000, 100, 104)));
+    assert_eq!(row(untouched), Some((untouched, 0, 100, 100)));
+    assert_eq!(totals.len(), 2);
+}

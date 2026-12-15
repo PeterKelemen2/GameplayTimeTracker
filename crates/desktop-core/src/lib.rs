@@ -17,4 +17,4 @@ pub mod tracker;
 
 mod core;
 
-pub use crate::core::Core;
+pub use crate::core::{Core, CoreConfig};

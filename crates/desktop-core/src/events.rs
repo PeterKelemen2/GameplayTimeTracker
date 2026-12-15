@@ -1,1 +1,212 @@
-//! Placeholder: written in M1.
+//! The core's internal event bus. The Tauri shell subscribes and forwards each event to the webview
+//! (docs/architecture/desktop.md § IPC surface).
+//!
+//! The payloads match the events table in desktop.md. This file has the M1 events only; later
+//! milestones add `assets-changed`, `backup-progress` and `sync-status`.
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+use crate::ids::{GameId, SessionId};
+use crate::model::Timestamp;
+
+/// How many events the bus keeps for a subscriber that has not read them yet. Events are rare (a few
+/// per session or per user action), so a subscriber lags only if it stops reading.
+pub const DEFAULT_CAPACITY: usize = 256;
+
+/// `session-started`: a tracked session reached the minimum length and was written ([ADR 0013]).
+///
+/// [ADR 0013]: ../../docs/decisions/0013-sessions-written-at-minimum-length.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SessionStarted {
+    pub session_id: SessionId,
+    pub game_id: GameId,
+    pub started_at: Timestamp,
+}
+
+/// `session-ended`: a running session was closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SessionEnded {
+    pub session_id: SessionId,
+    pub game_id: GameId,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+}
+
+/// `games-changed`: games, launch configs or process matchers changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct GamesChanged {
+    pub game_ids: Vec<GameId>,
+}
+
+/// `settings-changed`: one or more settings changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SettingsChanged {
+    pub keys: Vec<String>,
+}
+
+/// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
+/// `event` value is the IPC event name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "event", content = "payload", rename_all = "kebab-case")]
+pub enum CoreEvent {
+    SessionStarted(SessionStarted),
+    SessionEnded(SessionEnded),
+    GamesChanged(GamesChanged),
+    SettingsChanged(SettingsChanged),
+}
+
+impl CoreEvent {
+    /// The IPC event name, as in the desktop.md events table.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::SessionStarted(_) => "session-started",
+            Self::SessionEnded(_) => "session-ended",
+            Self::GamesChanged(_) => "games-changed",
+            Self::SettingsChanged(_) => "settings-changed",
+        }
+    }
+}
+
+impl From<SessionStarted> for CoreEvent {
+    fn from(payload: SessionStarted) -> Self {
+        Self::SessionStarted(payload)
+    }
+}
+
+impl From<SessionEnded> for CoreEvent {
+    fn from(payload: SessionEnded) -> Self {
+        Self::SessionEnded(payload)
+    }
+}
+
+impl From<GamesChanged> for CoreEvent {
+    fn from(payload: GamesChanged) -> Self {
+        Self::GamesChanged(payload)
+    }
+}
+
+impl From<SettingsChanged> for CoreEvent {
+    fn from(payload: SettingsChanged) -> Self {
+        Self::SettingsChanged(payload)
+    }
+}
+
+/// A broadcast bus for [`CoreEvent`]s. Cheap to clone; all clones share one channel.
+///
+/// # Lagging subscribers
+///
+/// The channel keeps the last [`DEFAULT_CAPACITY`] events. A subscriber that falls further behind
+/// gets [`broadcast::error::RecvError::Lagged`] with the number of events it missed, and then
+/// continues with the oldest event still kept. The missed events are gone, so the subscriber must
+/// not try to replay them. It must treat its view as stale and read the current state again:
+/// running sessions (`sessions_active`), games and settings (`settings_get_all`). The Tauri shell
+/// does this by sending the webview a "resync" signal, after which the UI reloads its state.
+///
+/// [`broadcast::error::RecvError::Closed`] means that the core was dropped: stop listening.
+#[derive(Debug, Clone)]
+pub struct EventBus {
+    sender: broadcast::Sender<CoreEvent>,
+}
+
+impl EventBus {
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        let (sender, _) = broadcast::channel(capacity.max(1));
+        Self { sender }
+    }
+
+    /// Sends an event to every current subscriber. An event with no subscriber is dropped, which is
+    /// normal (for example before the window opens).
+    pub fn emit(&self, event: impl Into<CoreEvent>) {
+        let event = event.into();
+        tracing::debug!(event = event.name(), "core event");
+        // `send` fails only when there is no subscriber.
+        let _ = self.sender.send(event);
+    }
+
+    /// A new subscriber, which receives every event sent after this call.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.sender.subscribe()
+    }
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new(DEFAULT_CAPACITY)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast::error::RecvError;
+
+    use super::*;
+
+    #[test]
+    fn events_serialize_with_the_ipc_name_and_payload() {
+        let session_id = SessionId::from_uuid(uuid::Uuid::nil());
+        let game_id = GameId::from_uuid(uuid::Uuid::nil());
+        let event = CoreEvent::from(SessionEnded {
+            session_id,
+            game_id,
+            started_at: 1,
+            ended_at: 2,
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "session-ended",
+                "payload": {
+                    "session_id": "00000000-0000-0000-0000-000000000000",
+                    "game_id": "00000000-0000-0000-0000-000000000000",
+                    "started_at": 1,
+                    "ended_at": 2,
+                },
+            })
+        );
+        assert_eq!(json["event"], event.name());
+
+        let event = CoreEvent::from(SettingsChanged {
+            keys: vec!["ui.layout".into()],
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(json["event"], "settings-changed");
+        assert_eq!(event.name(), "settings-changed");
+        assert_eq!(
+            CoreEvent::from(GamesChanged { game_ids: vec![] }).name(),
+            "games-changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribers_receive_events_sent_after_they_subscribe() {
+        let bus = EventBus::default();
+        bus.emit(GamesChanged { game_ids: vec![] }); // no subscriber yet: dropped
+        let mut rx = bus.subscribe();
+        let event = SettingsChanged {
+            keys: vec!["ui.layout".into()],
+        };
+        bus.emit(event.clone());
+        assert_eq!(
+            rx.recv().await.ok(),
+            Some(CoreEvent::SettingsChanged(event))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lagging_subscriber_is_told_how_many_events_it_missed() {
+        let bus = EventBus::new(2);
+        let mut rx = bus.subscribe();
+        for i in 0..3 {
+            bus.emit(SettingsChanged {
+                keys: vec![i.to_string()],
+            });
+        }
+        assert!(matches!(rx.recv().await, Err(RecvError::Lagged(1))));
+        assert!(rx.recv().await.is_ok());
+    }
+}

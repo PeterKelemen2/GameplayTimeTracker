@@ -8,7 +8,8 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-specta.workspace = true
+# `serde_json1` gives `serde_json::Value` a TypeScript type, for `ErrorPayload::details`.
+specta = { workspace = true, features = ["serde_json1"] }
 sqlx.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true

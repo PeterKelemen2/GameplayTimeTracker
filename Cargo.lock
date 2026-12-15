@@ -3082,6 +3082,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5773a351e1d62c132d5038dc941320d588febbb94c19047d606b2f8c228723"
 dependencies = [
  "rustc_version",
+ "serde_json",
  "specta-macros",
  "uuid",
 ]
