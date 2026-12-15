@@ -37,7 +37,7 @@ Both UIs are Vue 3 + TypeScript SPAs built with Vite. Code they share lives in `
 - **Matching.** Paths match segment by segment. At the first segment where two routes differ, a static segment beats
   a param, so `/games/new` wins over `/games/:id`. Routes of the same shape keep declaration order.
 - **No query strings.** The router matches paths only. A page that needs a query value, such as the setup token in
-  `/setup?token=…`, reads `location.search` itself on load and then removes it (cloud.md § Users).
+  `/setup?token=…`, reads `location.search` itself on load and then removes it ([cloud.md § Users](cloud.md#users)).
 
 Target size: under 300 lines with tests. If it grows past that, write an ADR for whether to adopt vue-router.
 
