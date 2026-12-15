@@ -16,5 +16,6 @@ pub mod settings;
 pub mod tracker;
 
 mod core;
+mod tracking;
 
 pub use crate::core::{Core, CoreConfig};

@@ -169,7 +169,7 @@ async fn ids_are_stored_as_16_byte_blobs() {
     let core = Core::open_in_memory().await.expect("open");
     let game = insert_game(&core, "Game").await;
     core.sessions()
-        .start_tracked(game, 0, 10_000)
+        .start_tracked(crate::ids::SessionId::generate(), game, 0, 10_000)
         .await
         .expect("session");
     for sql in [
@@ -261,7 +261,7 @@ async fn purging_a_game_cascades_its_config_but_not_its_sessions() {
         .expect("matcher");
     let session = core
         .sessions()
-        .start_tracked(game, 0, 10_000)
+        .start_tracked(crate::ids::SessionId::generate(), game, 0, 10_000)
         .await
         .expect("session");
 
@@ -475,18 +475,18 @@ async fn totals_view_counts_ended_sessions_plus_imported_seconds() {
     let sessions = core.sessions();
     // 1.5 s + 2.5 s = 4 s; summed before truncation, so not 1 + 2.
     let s = sessions
-        .start_tracked(played, 10_000, 10_000)
+        .start_tracked(crate::ids::SessionId::generate(), played, 10_000, 10_000)
         .await
         .expect("start");
     sessions.close(s.id, 11_500).await.expect("close");
     let s = sessions
-        .start_tracked(played, 20_000, 20_000)
+        .start_tracked(crate::ids::SessionId::generate(), played, 20_000, 20_000)
         .await
         .expect("start");
     sessions.close(s.id, 22_500).await.expect("close");
     // A running session does not count.
     sessions
-        .start_tracked(played, 30_000, 90_000)
+        .start_tracked(crate::ids::SessionId::generate(), played, 30_000, 90_000)
         .await
         .expect("running");
 

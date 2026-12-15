@@ -5,14 +5,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use tokio::sync::Mutex;
 
 use crate::db;
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
 use crate::games::Games;
 use crate::ids::LocalUserId;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
+use crate::tracker::{Clocks, ProcessSource, SysinfoSource, SystemClocks};
+use crate::tracking::Tracking;
 
 /// How to open the core. Build it with [`CoreConfig::new`]; later milestones add fields (the images
 /// and backups roots) with defaults.
@@ -40,11 +43,6 @@ pub struct Core {
     inner: Arc<Inner>,
 }
 
-/// Extension points, for the work that comes next in M1:
-///
-/// - **tracker**: start it at the end of [`Core::start`], after crash recovery, from
-///   `sessions()`, `settings()` and `events()`. Keep its handle here and stop it in
-///   [`Core::shutdown`] before the pool closes, so that it can close its running sessions.
 #[derive(Debug)]
 struct Inner {
     pool: SqlitePool,
@@ -53,6 +51,14 @@ struct Inner {
     settings: Settings,
     sessions: Sessions,
     games: Games,
+    /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
+    lifecycle: Mutex<Lifecycle>,
+}
+
+#[derive(Debug, Default)]
+struct Lifecycle {
+    tracking: Option<Tracking>,
+    shut_down: bool,
 }
 
 impl Core {
@@ -97,6 +103,7 @@ impl Core {
                 settings,
                 sessions,
                 games,
+                lifecycle: Mutex::default(),
             }),
         })
     }
@@ -137,11 +144,93 @@ impl Core {
         &self.inner.pool
     }
 
-    /// Closes the database pool and waits for the connections to finish. Every clone of this
-    /// handle is affected: later calls fail with `internal.database`. Call it once, when the app
-    /// quits.
+    /// Starts the playtime tracker with the real process list and clocks of this machine
+    /// (desktop.md § Tracking). Call it once, after [`open`](Self::open): crash recovery has then
+    /// already closed the sessions of the previous run.
+    ///
+    /// # Errors
+    ///
+    /// - `internal.unexpected` if tracking already runs, the core was shut down, or the process
+    ///   list cannot be read
+    /// - `internal.database` if the settings or matchers cannot be read
+    pub async fn start_tracking(&self) -> CoreResult<()> {
+        let source = tokio::task::spawn_blocking(SysinfoSource::new)
+            .await
+            .map_err(|e| CoreError::Internal {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| CoreError::Internal {
+                detail: format!("cannot read the process list: {e}"),
+            })?;
+        self.start_tracking_with(source, SystemClocks).await
+    }
+
+    /// [`start_tracking`](Self::start_tracking) with any process source and clocks, for tests
+    /// (a scripted [`FakeSource`](crate::tracker::FakeSource) and
+    /// [`FakeClocks`](crate::tracker::FakeClocks)).
+    ///
+    /// The tracker reads the `tracking.*` settings and the matchers of the games that are not
+    /// deleted, and follows their changes from the event bus. It runs on the current tokio
+    /// runtime until [`shutdown`](Self::shutdown).
+    ///
+    /// # Errors
+    ///
+    /// As [`start_tracking`](Self::start_tracking).
+    pub async fn start_tracking_with<P, C>(&self, source: P, clocks: C) -> CoreResult<()>
+    where
+        P: ProcessSource,
+        C: Clocks,
+    {
+        let mut lifecycle = self.inner.lifecycle.lock().await;
+        if lifecycle.shut_down {
+            return Err(CoreError::Internal {
+                detail: "tracking cannot start after shutdown".to_owned(),
+            });
+        }
+        if lifecycle.tracking.is_some() {
+            return Err(CoreError::Internal {
+                detail: "tracking already runs".to_owned(),
+            });
+        }
+        let inner = &self.inner;
+        let tracking = Tracking::start(
+            source,
+            clocks,
+            inner.sessions.clone(),
+            inner.settings.clone(),
+            inner.games.clone(),
+            inner.events.clone(),
+        )
+        .await?;
+        lifecycle.tracking = Some(tracking);
+        Ok(())
+    }
+
+    /// The tracker's progress counters, or `None` while tracking does not run.
+    #[cfg(test)]
+    pub(crate) async fn tracking_probe(&self) -> Option<crate::tracking::Probe> {
+        let lifecycle = self.inner.lifecycle.lock().await;
+        lifecycle.tracking.as_ref().map(Tracking::probe)
+    }
+
+    /// Stops the tracker, then closes the database pool and waits for the connections to finish.
+    ///
+    /// The tracker ends its running sessions first and writes their ends (`session-ended` is
+    /// emitted for each), so the pool closes only after the last write. Every clone of this
+    /// handle is affected: later calls fail with `internal.database`.
+    ///
+    /// Safe to call more than once and from several tasks: a second call waits until the first is
+    /// done, and then does nothing.
     pub async fn shutdown(&self) {
+        let mut lifecycle = self.inner.lifecycle.lock().await;
+        if lifecycle.shut_down {
+            return;
+        }
+        if let Some(tracking) = lifecycle.tracking.take() {
+            tracking.stop().await;
+        }
         self.inner.pool.close().await;
+        lifecycle.shut_down = true;
         tracing::info!("desktop core stopped");
     }
 }

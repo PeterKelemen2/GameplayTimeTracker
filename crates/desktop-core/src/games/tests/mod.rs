@@ -72,7 +72,12 @@ pub(super) async fn add_game(core: &Core, dir: &TempDir, name: &str) -> GameDeta
 pub(super) async fn play(core: &Core, game: GameId, started_at: i64, ended_at: i64) {
     let session = core
         .sessions()
-        .start_tracked(game, started_at, started_at)
+        .start_tracked(
+            crate::ids::SessionId::generate(),
+            game,
+            started_at,
+            started_at,
+        )
         .await
         .expect("start session");
     core.sessions()

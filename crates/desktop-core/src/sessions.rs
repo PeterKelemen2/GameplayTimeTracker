@@ -3,9 +3,13 @@
 //!
 //! The tracker owns the session state machine. This service only stores what the tracker decided:
 //!
-//! 1. [`Sessions::start_tracked`] when a session reaches `tracking.min_session_s` ([ADR 0013])
+//! 1. [`Sessions::start_tracked`] when a session reaches `tracking.min_session_s` ([ADR 0013]),
+//!    with the session ID the tracker chose
 //! 2. [`Sessions::heartbeat`] at most every `tracking.heartbeat_interval_s`
 //! 3. [`Sessions::close`] when the grace period runs out
+//!
+//! The tracker retries a write whose result it did not see, so each of the three is idempotent
+//! for its session ID: a repeated call with the same values succeeds and changes nothing.
 //!
 //! The service does not send events. Each write returns the [`Session`], and
 //! [`Session::started_event`] and [`Session::ended_event`] build the payload that the caller emits.
@@ -96,17 +100,25 @@ impl Sessions {
         }
     }
 
-    /// Writes a running tracked session: `ended_at = NULL`, `source = 'tracked'`.
+    /// Writes a running tracked session with the ID the tracker chose: `ended_at = NULL`,
+    /// `source = 'tracked'`.
+    ///
+    /// **Idempotent per session ID.** The tracker retries a write whose result it did not see
+    /// (desktop.md § Tracking; [`SessionSink`](crate::tracker::SessionSink)). If a session with
+    /// this ID already exists for the same game and start, it is returned as it is, and no second
+    /// row is written. This holds even if that session has ended or its game was deleted since.
     ///
     /// Visibility is `public`: the privacy mode it snapshots arrives with the cloud milestones.
     ///
     /// # Errors
     ///
     /// - `game.not_found` if the game does not exist or is deleted
-    /// - `session.conflict` if the game already has a running session (details name it)
+    /// - `session.conflict` if the game already has a running session with another ID (details
+    ///   name it), or if the ID belongs to a different session
     /// - `validation.invalid` if `last_activity_at` is before `started_at`
     pub async fn start_tracked(
         &self,
+        id: SessionId,
         game_id: GameId,
         started_at: Timestamp,
         last_activity_at: Timestamp,
@@ -118,17 +130,19 @@ impl Sessions {
             ));
         }
         // One statement checks the game and the running session and inserts, so no other write
-        // can come in between.
+        // can come in between. `ON CONFLICT (id) DO NOTHING` makes a repeated start insert
+        // nothing; the checks below then find the existing row.
         let inserted: Option<Session> = sqlx::query_as(concat!(
             "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at,
                                        last_activity_at, source, visibility, created_at, updated_at)
              SELECT ?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?8
              WHERE EXISTS (SELECT 1 FROM game WHERE id = ?2 AND is_deleted = 0)
                AND NOT EXISTS (SELECT 1 FROM game_session WHERE game_id = ?2 AND ended_at IS NULL)
+             ON CONFLICT (id) DO NOTHING
              RETURNING ",
             session_columns!()
         ))
-        .bind(SessionId::generate())
+        .bind(id)
         .bind(game_id)
         .bind(self.local_user_id)
         .bind(started_at)
@@ -143,7 +157,22 @@ impl Sessions {
             return Ok(session);
         }
 
-        // Nothing was inserted: find out why.
+        // Nothing was inserted: find out why. A repeated start first.
+        match self.get(id).await {
+            Ok(existing) if existing.game_id == game_id && existing.started_at == started_at => {
+                tracing::debug!(session_id = %id, %game_id, "session was already written");
+                return Ok(existing);
+            }
+            Ok(_) => {
+                return Err(CoreError::conflict(
+                    Entity::Session,
+                    id,
+                    "Another session already has this ID",
+                ));
+            }
+            Err(CoreError::NotFound { .. }) => {}
+            Err(error) => return Err(error),
+        }
         let deleted: Option<bool> = sqlx::query_scalar("SELECT is_deleted FROM game WHERE id = ?1")
             .bind(game_id)
             .fetch_optional(&self.pool)
@@ -158,9 +187,9 @@ impl Sessions {
         .fetch_optional(&self.pool)
         .await?;
         match running {
-            Some(id) => Err(CoreError::conflict(
+            Some(running) => Err(CoreError::conflict(
                 Entity::Session,
-                id,
+                running,
                 "The game already has a running session",
             )),
             None => Err(CoreError::Internal {
@@ -172,13 +201,15 @@ impl Sessions {
     /// Records a heartbeat of a running session. `last_activity_at` never moves back: an older `at`
     /// leaves it as it is.
     ///
+    /// A heartbeat for a session that does not exist or has already ended does nothing and
+    /// succeeds. The tracker may retry a heartbeat after the session's end was written, or after
+    /// its start was dropped because its game was deleted, and neither is an error.
+    ///
     /// `updated_at` is not changed. The heartbeat is bookkeeping for crash recovery, not an edit.
     ///
     /// # Errors
     ///
-    /// - `session.not_found` if there is no such session
-    /// - `session.conflict` if the session has already ended
-    /// - `validation.invalid` if `at` is before the session start
+    /// `validation.invalid` if the session runs and `at` is before its start.
     pub async fn heartbeat(&self, id: SessionId, at: Timestamp) -> CoreResult<()> {
         let updated = sqlx::query(
             "UPDATE game_session SET last_activity_at = max(coalesce(last_activity_at, ?2), ?2)
@@ -192,19 +223,34 @@ impl Sessions {
         if updated > 0 {
             return Ok(());
         }
-        Err(self.write_refused(id, "last_activity_at").await)
+        match self.get(id).await {
+            Ok(session) if session.ended_at.is_none() => Err(CoreError::invalid_field(
+                "last_activity_at",
+                "The time cannot be before the session start",
+            )),
+            Ok(_) | Err(CoreError::NotFound { .. }) => {
+                tracing::debug!(session_id = %id, "heartbeat for a session that is not running; ignored");
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
-    /// Closes a running session at `ended_at` and returns it, for the `session-ended` event.
+    /// Closes a running session at `ended_at` and returns it, for the `session-ended` event. The
+    /// end is also the last activity: `last_activity_at = ended_at`.
+    ///
+    /// **Idempotent per session ID.** Closing a session that has already ended at this same
+    /// `ended_at` changes nothing and returns it. A session whose game was deleted can still be
+    /// closed.
     ///
     /// # Errors
     ///
     /// - `session.not_found` if there is no such session
-    /// - `session.conflict` if the session has already ended
+    /// - `session.conflict` if the session has already ended at another time
     /// - `validation.invalid` if `ended_at` is before the session start
     pub async fn close(&self, id: SessionId, ended_at: Timestamp) -> CoreResult<Session> {
         let closed: Option<Session> = sqlx::query_as(concat!(
-            "UPDATE game_session SET ended_at = ?2, updated_at = ?3
+            "UPDATE game_session SET ended_at = ?2, last_activity_at = ?2, updated_at = ?3
              WHERE id = ?1 AND ended_at IS NULL AND started_at <= ?2
              RETURNING ",
             session_columns!()
@@ -214,12 +260,25 @@ impl Sessions {
         .bind(db::now())
         .fetch_optional(&self.pool)
         .await?;
-        match closed {
-            Some(session) => {
-                tracing::debug!(session_id = %id, game_id = %session.game_id, "session closed");
+        if let Some(session) = closed {
+            tracing::debug!(session_id = %id, game_id = %session.game_id, "session closed");
+            return Ok(session);
+        }
+        let session = self.get(id).await?;
+        match session.ended_at {
+            Some(at) if at == ended_at => {
+                tracing::debug!(session_id = %id, "session was already closed");
                 Ok(session)
             }
-            None => Err(self.write_refused(id, "ended_at").await),
+            Some(_) => Err(CoreError::conflict(
+                Entity::Session,
+                id,
+                "The session has already ended",
+            )),
+            None => Err(CoreError::invalid_field(
+                "ended_at",
+                "The time cannot be before the session start",
+            )),
         }
     }
 
@@ -253,17 +312,6 @@ impl Sessions {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| CoreError::not_found(Entity::Session, id))
-    }
-
-    /// The error for a heartbeat or close that changed no row.
-    async fn write_refused(&self, id: SessionId, field: &str) -> CoreError {
-        match self.get(id).await {
-            Err(error) => error,
-            Ok(session) if session.ended_at.is_some() => {
-                CoreError::conflict(Entity::Session, id, "The session has already ended")
-            }
-            Ok(_) => CoreError::invalid_field(field, "The time cannot be before the session start"),
-        }
     }
 
     /// Crash recovery, run once on startup before the tracker starts (desktop.md § Failure
@@ -328,7 +376,7 @@ mod tests {
         let sessions = core.sessions();
 
         let session = sessions
-            .start_tracked(game, 1_000, 11_000)
+            .start_tracked(SessionId::generate(), game, 1_000, 11_000)
             .await
             .expect("start");
         assert_eq!(session.game_id, game);
@@ -371,7 +419,8 @@ mod tests {
 
         let closed = sessions.close(session.id, 45_000).await.expect("close");
         assert_eq!(closed.ended_at, Some(45_000));
-        assert_eq!(closed.last_activity_at, Some(41_000));
+        // The end is the last activity.
+        assert_eq!(closed.last_activity_at, Some(45_000));
         assert_eq!(
             closed.ended_event().map(CoreEvent::from),
             Some(CoreEvent::SessionEnded(SessionEnded {
@@ -385,7 +434,7 @@ mod tests {
 
         // The game can start a new session once the old one ended.
         sessions
-            .start_tracked(game, 50_000, 60_000)
+            .start_tracked(SessionId::generate(), game, 50_000, 60_000)
             .await
             .expect("second session");
     }
@@ -396,11 +445,17 @@ mod tests {
         let a = insert_game(&core, "A").await;
         let b = insert_game(&core, "B").await;
         let sessions = core.sessions();
-        let first = sessions.start_tracked(a, 2_000, 12_000).await.expect("a");
-        sessions.start_tracked(b, 1_000, 11_000).await.expect("b");
+        let first = sessions
+            .start_tracked(SessionId::generate(), a, 2_000, 12_000)
+            .await
+            .expect("a");
+        sessions
+            .start_tracked(SessionId::generate(), b, 1_000, 11_000)
+            .await
+            .expect("b");
 
         let error = sessions
-            .start_tracked(a, 3_000, 13_000)
+            .start_tracked(SessionId::generate(), a, 3_000, 13_000)
             .await
             .expect_err("conflict");
         assert_eq!(error.code(), "session.conflict");
@@ -423,14 +478,14 @@ mod tests {
         core.games().delete(game).await.expect("delete game");
         let error = core
             .sessions()
-            .start_tracked(game, 0, 10_000)
+            .start_tracked(SessionId::generate(), game, 0, 10_000)
             .await
             .expect_err("deleted");
         assert_eq!(error.code(), "game.not_found");
 
         let error = core
             .sessions()
-            .start_tracked(GameId::generate(), 0, 10_000)
+            .start_tracked(SessionId::generate(), GameId::generate(), 0, 10_000)
             .await
             .expect_err("missing");
         assert_eq!(error.code(), "game.not_found");
@@ -444,13 +499,13 @@ mod tests {
         let sessions = core.sessions();
 
         let error = sessions
-            .start_tracked(game, 10_000, 9_999)
+            .start_tracked(SessionId::generate(), game, 10_000, 9_999)
             .await
             .expect_err("before start");
         assert_eq!(error.code(), "validation.invalid");
 
         let session = sessions
-            .start_tracked(game, 10_000, 20_000)
+            .start_tracked(SessionId::generate(), game, 10_000, 20_000)
             .await
             .expect("start");
         let error = sessions
@@ -468,23 +523,10 @@ mod tests {
         let error = sessions
             .close(session.id, 40_000)
             .await
-            .expect_err("closed twice");
-        assert_eq!(error.code(), "session.conflict");
-        let error = sessions
-            .heartbeat(session.id, 40_000)
-            .await
-            .expect_err("closed");
+            .expect_err("closed twice at different times");
         assert_eq!(error.code(), "session.conflict");
 
         let missing = SessionId::generate();
-        assert_eq!(
-            sessions
-                .heartbeat(missing, 1)
-                .await
-                .expect_err("missing")
-                .code(),
-            "session.not_found"
-        );
         assert_eq!(
             sessions
                 .close(missing, 1)
@@ -505,7 +547,7 @@ mod tests {
         let game = insert_game(&core, "Game").await;
         let session = core
             .sessions()
-            .start_tracked(game, 0, 10_000)
+            .start_tracked(SessionId::generate(), game, 0, 10_000)
             .await
             .expect("start");
         core.games().delete(game).await.expect("delete game");
@@ -513,6 +555,102 @@ mod tests {
             .close(session.id, 12_000)
             .await
             .expect("close");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_start_with_the_same_id_writes_one_row() {
+        let core = core().await;
+        let game = insert_game(&core, "Game").await;
+        let sessions = core.sessions();
+        let id = SessionId::generate();
+
+        let first = sessions
+            .start_tracked(id, game, 1_000, 11_000)
+            .await
+            .expect("start");
+        assert_eq!(first.id, id);
+        let again = sessions
+            .start_tracked(id, game, 1_000, 11_000)
+            .await
+            .expect("repeated start");
+        assert_eq!(again, first);
+
+        // Still true after the session ended, and after its game was deleted.
+        sessions.close(id, 20_000).await.expect("close");
+        core.games().delete(game).await.expect("delete game");
+        let after = sessions
+            .start_tracked(id, game, 1_000, 11_000)
+            .await
+            .expect("start after end");
+        assert_eq!(after.ended_at, Some(20_000));
+
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM game_session")
+            .fetch_one(core.pool())
+            .await
+            .expect("count");
+        assert_eq!(rows, 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_reuses_an_id_for_another_session_is_refused() {
+        let core = core().await;
+        let a = insert_game(&core, "A").await;
+        let b = insert_game(&core, "B").await;
+        let sessions = core.sessions();
+        let id = SessionId::generate();
+        sessions
+            .start_tracked(id, a, 1_000, 11_000)
+            .await
+            .expect("start");
+        for (game, started_at) in [(b, 1_000), (a, 2_000)] {
+            let error = sessions
+                .start_tracked(id, game, started_at, 12_000)
+                .await
+                .expect_err("same id, other session");
+            assert_eq!(error.code(), "session.conflict");
+        }
+    }
+
+    #[tokio::test]
+    async fn heartbeats_for_unknown_or_ended_sessions_do_nothing() {
+        let core = core().await;
+        let game = insert_game(&core, "Game").await;
+        let sessions = core.sessions();
+        sessions
+            .heartbeat(SessionId::generate(), 1)
+            .await
+            .expect("unknown session");
+
+        let session = sessions
+            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .await
+            .expect("start");
+        sessions.close(session.id, 12_000).await.expect("close");
+        sessions
+            .heartbeat(session.id, 40_000)
+            .await
+            .expect("ended session");
+        let row = sessions.get(session.id).await.expect("get");
+        assert_eq!(row.ended_at, Some(12_000));
+        assert_eq!(row.last_activity_at, Some(12_000));
+    }
+
+    #[tokio::test]
+    async fn a_repeated_close_at_the_same_time_succeeds() {
+        let core = core().await;
+        let game = insert_game(&core, "Game").await;
+        let sessions = core.sessions();
+        let session = sessions
+            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .await
+            .expect("start");
+        let first = sessions.close(session.id, 12_000).await.expect("close");
+        let again = sessions
+            .close(session.id, 12_000)
+            .await
+            .expect("repeated close");
+        assert_eq!(again, first);
+        assert_eq!(again.last_activity_at, Some(12_000));
     }
 
     /// Inserts a running session directly, as a crashed run could leave it.
@@ -551,7 +689,7 @@ mod tests {
         let no_heartbeat = insert_running(&core, c, 7_000, None).await;
         let ended = core
             .sessions()
-            .start_tracked(d, 100, 200)
+            .start_tracked(SessionId::generate(), d, 100, 200)
             .await
             .expect("start");
         core.sessions().close(ended.id, 300).await.expect("close");
@@ -599,7 +737,7 @@ mod tests {
             let other = insert_game(&core, "Other").await;
             let running = core
                 .sessions()
-                .start_tracked(game, 1_000, 11_000)
+                .start_tracked(SessionId::generate(), game, 1_000, 11_000)
                 .await
                 .expect("start");
             core.sessions()
@@ -608,7 +746,7 @@ mod tests {
                 .expect("heartbeat");
             let zero = core
                 .sessions()
-                .start_tracked(other, 2_000, 2_000)
+                .start_tracked(SessionId::generate(), other, 2_000, 2_000)
                 .await
                 .expect("start");
             // The process dies here: no close.

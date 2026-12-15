@@ -182,6 +182,8 @@ struct Runner<P, C, K> {
     machine: SessionMachine,
     outbox: Outbox,
     source_failures: u32,
+    /// Counts the finished polls, for [`TrackerHandle::polls`].
+    polls: watch::Sender<u64>,
 }
 
 fn interval_starting_at(start: Instant, period: Duration) -> Interval {
@@ -298,6 +300,7 @@ where
         if !self.outbox.is_empty() {
             self.outbox.flush(&self.sink).await;
         }
+        self.polls.send_modify(|n| *n += 1);
     }
 
     async fn shutdown(mut self) {
@@ -318,9 +321,17 @@ pub struct TrackerHandle {
     matchers: watch::Sender<Arc<[Matcher]>>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    polls: watch::Receiver<u64>,
 }
 
 impl TrackerHandle {
+    /// The number of polls finished so far: snapshot, state machine, and the attempt to write
+    /// the effects. Tests wait on it to know that the tracker is done with a poll.
+    #[must_use]
+    pub fn polls(&self) -> watch::Receiver<u64> {
+        self.polls.clone()
+    }
+
     /// Applies new settings from the next poll on. A new poll interval restarts the timer.
     pub fn set_config(&self, config: TrackerConfig) {
         self.config.send_replace(config);
@@ -366,6 +377,7 @@ where
     let (config_tx, config_rx) = watch::channel(config);
     let (matchers_tx, matchers_rx) = watch::channel::<Arc<[Matcher]>>(matchers.into());
     let (stop_tx, stop_rx) = oneshot::channel();
+    let (polls_tx, polls_rx) = watch::channel(0);
     let runner = Runner {
         source: Arc::new(Mutex::new(source)),
         clocks,
@@ -375,6 +387,7 @@ where
         machine: SessionMachine::new(config.machine()),
         outbox: Outbox::default(),
         source_failures: 0,
+        polls: polls_tx,
     };
     let task = tokio::spawn(runner.run(stop_rx, config_rx, matchers_rx));
     TrackerHandle {
@@ -382,5 +395,6 @@ where
         matchers: matchers_tx,
         stop: stop_tx,
         task,
+        polls: polls_rx,
     }
 }

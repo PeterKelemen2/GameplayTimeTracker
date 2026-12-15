@@ -344,7 +344,7 @@ async fn list_has_totals_and_the_last_played_time() {
     play(&core, played.id, 0, 60_000).await;
     // A running session counts for nothing yet.
     core.sessions()
-        .start_tracked(running.id, 5_000, 5_000)
+        .start_tracked(crate::ids::SessionId::generate(), running.id, 5_000, 5_000)
         .await
         .expect("running");
     // Imported playtime counts in the total only (ADR 0009), and the game was never played.
@@ -573,7 +573,7 @@ async fn delete_hides_the_game_and_keeps_its_sessions() {
     // The tracker no longer sees it, and a new session cannot start for it.
     assert_eq!(
         core.sessions()
-            .start_tracked(game.id, 200_000, 200_000)
+            .start_tracked(crate::ids::SessionId::generate(), game.id, 200_000, 200_000)
             .await
             .expect_err("deleted")
             .code(),
