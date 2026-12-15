@@ -1,9 +1,25 @@
-//! Tauri shell: wires `desktop-core` to the desktop UI.
+//! Tauri shell: wires `desktop-core` to the desktop UI (docs/architecture/desktop.md § Process
+//! model).
 //!
-//! M0 has no commands and no core. It opens the main window with the navigation lock from
-//! [`navigation`] (docs/architecture/desktop.md § Webview hardening).
+//! - [`commands`] and [`events`]: the IPC surface, typed with tauri-specta ([`bindings`]), and
+//!   gated per command by the app manifest in build.rs (`src/acl/command_names.rs`) and
+//!   capabilities/main.json.
+//! - [`lifecycle`]: every way out of the app shuts the core down first.
+//! - [`tray`] and [`window`]: the app keeps running in the tray when the window closes.
+//! - [`navigation`]: the webview never leaves the app's origin (§ Webview hardening).
+//! - [`logging`] and [`paths`]: where the database and the logs go (§ Data locations).
 
+#[cfg(test)]
+mod acl;
+mod bindings;
+mod commands;
+mod events;
+mod lifecycle;
+mod logging;
 mod navigation;
+mod paths;
+mod tray;
+mod window;
 
 // `cfg(dev)` is set by tauri-build when the `tauri/custom-protocol` feature is off: the app then loads
 // `build.devUrl` and gives it IPC. `tauri build` turns the feature on. A release build made with plain
@@ -13,60 +29,89 @@ compile_error!(
     "release builds must be made with `tauri build` (or with the `tauri/custom-protocol` feature)"
 );
 
-use tauri::webview::NewWindowResponse;
-use tauri::{App, WebviewWindowBuilder};
+use desktop_core::settings;
+use desktop_core::{Core, CoreConfig};
+use tauri::{App, Manager, Wry};
 
-use crate::navigation::{NavigationPolicy, Origin};
+use crate::lifecycle::Lifecycle;
+use crate::window::WindowSettings;
 
-/// Label of the main window. capabilities/main.json grants permissions to this label only.
-const MAIN_WINDOW_LABEL: &str = "main";
-
-/// Starts the desktop app. Returns when the app exits.
+/// Starts the desktop app. Returns only if it cannot start; otherwise the process ends in the
+/// event loop.
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
-            create_main_window(app)?;
+    logging::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
+
+    let specta = bindings::builder();
+    #[cfg(debug_assertions)]
+    if let Err(error) = bindings::export(&specta, std::path::Path::new(bindings::BINDINGS_PATH)) {
+        tracing::error!(%error, "cannot write the TypeScript bindings");
+    }
+
+    let app = tauri::Builder::default()
+        // First: a second instance must hand over and exit before anything else starts, above all
+        // before it opens the database and tracks every session twice (ADR 0001).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // The arguments can hold paths: not logged.
+            tracing::info!("another launch; showing the window");
+            window::show(app);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Lifecycle::default())
+        .invoke_handler(specta.invoke_handler())
+        .on_window_event(window::on_window_event)
+        .setup(move |app| {
+            specta.mount_events(app)?;
+            start(app)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run Gameplay Time Tracker");
+        .build(tauri::generate_context!());
+
+    match app {
+        Ok(app) => app.run(|app, event| lifecycle::on_run_event(app, &event)),
+        Err(error) => {
+            tracing::error!(%error, "Gameplay Time Tracker cannot start");
+            logging::flush();
+            std::process::exit(1);
+        }
+    }
 }
 
-/// Creates the main window from its `tauri.conf.json` entry (which has `"create": false`), so
-/// that the navigation handlers are in place before the webview loads its first page.
-fn create_main_window(app: &App) -> Result<(), Box<dyn std::error::Error>> {
-    let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == MAIN_WINDOW_LABEL)
-        .ok_or("tauri.conf.json has no `main` window")?
-        .clone();
-
-    // Tauri loads `build.devUrl` exactly when `is_dev()` is true (built without the
-    // `custom-protocol` feature, which `tauri build` turns on), so only then is it allowed.
-    let dev_url = if tauri::is_dev() {
-        app.config().build.dev_url.as_ref()
-    } else {
-        None
+/// Opens the core (crash recovery runs inside `Core::open`), starts tracking, and builds the tray
+/// and the window.
+fn start(app: &mut App<Wry>) -> Result<(), Box<dyn std::error::Error>> {
+    let db_path = paths::database(app.handle())?;
+    tracing::debug!(path = %db_path.display(), "database");
+    let core = match tauri::async_runtime::block_on(Core::open(CoreConfig::new(&db_path))) {
+        Ok(core) => core,
+        Err(error) => {
+            // The detail can hold the path: debug only.
+            tracing::error!(code = %error.code(), "cannot open the database");
+            tracing::debug!(?error, "cannot open the database");
+            return Err(error.into());
+        }
     };
-    let policy = NavigationPolicy::new(Origin::app(cfg!(windows)), dev_url);
+    tracing::info!("database opened");
+    app.manage(core.clone());
 
-    WebviewWindowBuilder::from_config(app.handle(), &config)?
-        .on_navigation(move |url| {
-            let allowed = policy.allows(url);
-            if !allowed {
-                eprintln!("blocked navigation to {url}");
-            }
-            allowed
-        })
-        // `window.open` and `target="_blank"` links. External links go through the opener
-        // plugin (M1+), never through a webview window.
-        .on_new_window(|url, _features| {
-            eprintln!("blocked new window for {url}");
-            NewWindowResponse::Deny
-        })
-        .build()?;
+    let (close_to_tray, start_minimized) = tauri::async_runtime::block_on(async {
+        (
+            core.settings().get(settings::WINDOW_CLOSE_TO_TRAY).await,
+            core.settings().get(settings::STARTUP_START_MINIMIZED).await,
+        )
+    });
+    app.manage(WindowSettings::new(close_to_tray.unwrap_or(true)));
+
+    // Subscribed before tracking starts, so the forwarder misses no session event.
+    let core_events = core.events().subscribe();
+    if let Err(error) = tauri::async_runtime::block_on(core.start_tracking()) {
+        // The library still works; only tracking is off. The error is in the log.
+        tracing::error!(code = %error.code(), ?error, "cannot start tracking");
+    }
+
+    tray::create(app.handle())?;
+    window::create_main(app.handle(), !start_minimized.unwrap_or(false))?;
+    events::spawn_forwarder(app.handle().clone(), core_events);
+    lifecycle::watch_signals(app.handle().clone());
     Ok(())
 }

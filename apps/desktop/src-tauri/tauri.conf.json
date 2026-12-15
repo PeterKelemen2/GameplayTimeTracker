@@ -33,6 +33,11 @@
     "targets": ["deb", "nsis"],
     "category": "Game",
     "shortDescription": "Tracks the time you spend in games",
+    "linux": {
+      "deb": {
+        "depends": ["libayatana-appindicator3-1"]
+      }
+    },
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",

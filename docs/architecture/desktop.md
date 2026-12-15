@@ -67,6 +67,7 @@ Events:
 | `assets-changed`         | `{ game_id }`                                  | An icon or hero image was written                 |
 | `backup-progress`        | `{ game_id, snapshot_id?, phase, done, total }`| While a backup or restore runs                    |
 | `settings-changed`       | `{ keys }`                                     | A setting changed (including from another window) |
+| `core-resync`            | none                                           | The shell missed core events: reload all state    |
 | `sync-status`            | `{ account_id, state, pending }`               | Cloud sync state changes                          |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows

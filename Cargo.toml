@@ -12,6 +12,14 @@ publish = false
 # Desktop shell
 tauri = "2.13.1"
 tauri-build = "2.8.1"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+specta-typescript = "0.0.16"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-dialog = "2.9.0"
+tracing-appender = "0.2.6"
+desktop-core = { path = "crates/desktop-core" }
+# The platform folders; Tauri's path API is built on it. Same major as Tauri's, so one copy.
+dirs = "7"
 
 # Cloud server
 axum = "0.8.9"
@@ -20,7 +28,14 @@ tower-http = "0.7.1"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 
 # Desktop core
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "uuid", "migrate", "macros", "derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "runtime-tokio",
+  "sqlite-bundled",
+  "uuid",
+  "migrate",
+  "macros",
+  "derive",
+] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 uuid = { version = "1.29", features = ["v7", "v4", "serde"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1"] }

@@ -1,0 +1,41 @@
+//! Where the app keeps its files (docs/architecture/desktop.md § Data locations).
+//!
+//! | Purpose  | Windows                                    | Linux                                        |
+//! |----------|--------------------------------------------|----------------------------------------------|
+//! | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`  |
+//! | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`  |
+//!
+//! `$XDG_STATE_HOME` defaults to `~/.local/state`. The folder is named after the product, not
+//! the bundle identifier, so it does not use Tauri's `app_*_dir` helpers.
+
+use std::path::PathBuf;
+
+use tauri::{AppHandle, Manager, Runtime};
+
+/// The folder name under each platform directory.
+const APP_DIR: &str = "GameplayTimeTracker";
+
+/// The database file name.
+const DB_FILE: &str = "gtt.db";
+
+/// The database file: under the roaming data folder on Windows (`%APPDATA%`), under
+/// `$XDG_DATA_HOME` (default `~/.local/share`) on Linux.
+pub(crate) fn database<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    Ok(app.path().data_dir()?.join(APP_DIR).join(DB_FILE))
+}
+
+/// The log folder. Logging starts before Tauri does, so this uses the `dirs` crate, which Tauri's
+/// path API is built on. Tauri's API has no state folder.
+///
+/// `None` if the platform has no such folder (no home folder, for example).
+pub(crate) fn logs() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        // %LOCALAPPDATA%: logs are per machine and do not roam.
+        dirs::data_local_dir()
+    } else {
+        // $XDG_STATE_HOME, or ~/.local/state. `None` on macOS, which is not a target; fall back to
+        // the local data folder there.
+        dirs::state_dir().or_else(dirs::data_local_dir)
+    }?;
+    Some(base.join(APP_DIR).join("logs"))
+}

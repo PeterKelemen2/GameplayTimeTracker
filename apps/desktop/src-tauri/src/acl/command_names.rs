@@ -1,0 +1,31 @@
+// The app's IPC commands, by their Rust names. This file is shared:
+//
+// - `build.rs` includes it, and tauri-build generates an `allow-<command>` and a `deny-<command>`
+//   permission for each name. With this app manifest, Tauri refuses every app command that the
+//   calling window's capability does not grant.
+// - `capabilities/main.json` grants `allow-<command>` for each, to the main window only.
+// - `commands::collect` registers the same commands with tauri-specta.
+//
+// The tests in `acl.rs` fail if the three disagree, so a command cannot be added without its
+// permission, and no permission can be granted for a command that does not exist.
+
+/// Every app command, in the order of `commands::collect`.
+pub const COMMANDS: &[&str] = &[
+    "games_list",
+    "games_get",
+    "games_create_from_path",
+    "games_update",
+    "games_delete",
+    "launch_configs_list",
+    "launch_configs_create",
+    "launch_configs_update",
+    "launch_configs_delete",
+    "launch_configs_set_default",
+    "processes_list",
+    "processes_create",
+    "processes_update",
+    "processes_delete",
+    "sessions_active",
+    "settings_get_all",
+    "settings_set",
+];
