@@ -511,12 +511,35 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
      `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
    - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]),
      and a file is opened without blocking and must be a regular file.
-3. **Generated hero** (`hero_from_icon`). The core scales the icon up, blurs it and darkens it with a gradient to
-   fill a 1920×620 banner, then draws the sharp icon on top. This reproduces v2's "Hero Local" option in Rust with the
-   `image` crate. The blur runs at a small size (for example 240×78), and the result is then scaled up. It looks the
-   same, and a Gaussian blur at full size costs many times more. The pipeline is in place; the generator itself
-   (`assets::hero::generate`) is a later package and fails with `assets.unsupported` until then.
-4. **Default images** bundled with the app.
+3. **Generated hero** (`hero_from_icon`). `assets::hero::generate` makes a 1920×620 banner from the stored icon. This
+   reproduces v2's "Hero Local" option in Rust with the `image` crate:
+
+   ```mermaid
+   flowchart LR
+       icon[Icon] --> crop["Cover crop<br/>(banner aspect)"]
+       crop --> small["Scale to 240×78"]
+       small --> blur[Blur]
+       blur --> big["Scale up to 1920×620"]
+       big --> dark["Darken with a gradient"]
+       dark --> draw["Draw the sharp icon<br/>in the middle"]
+   ```
+
+   The blur runs at the small size, and the result is then scaled up. It looks the same, and a Gaussian blur at full
+   size costs many times more. The gradient is dimmer toward the bottom (where a card's text goes) and toward the left
+   and right edges, so light text on the banner stays readable. The sharp icon is centred, so it survives the centred
+   crop that a narrow card applies to the banner. It is enlarged at most 2×, and it stays inside a box of half the
+   banner's width and 60% of its height. Transparent icons are handled in premultiplied alpha, so an invisible pixel's
+   colour cannot darken the blur or leave a fringe; what the icon does not cover shows a fixed dark backdrop, because
+   the core does not know the theme. The function cannot fail, and it is bounded for every image the decoder returns
+   (1×1, a fully transparent icon, a 1×4096 strip, 8192×8192): it makes one pass over the icon's pixels without a
+   buffer of that size, and the rest works at a fixed size. It uses integer arithmetic for the blur, the gradient and
+   the compositing, so the same icon gives the same PNG, and the same file name, every time: a second refresh writes
+   no new file.
+4. **Default images**, drawn by the UI, not by the core. The default hero is the active theme's card background
+   (`--card-background`: a gradient from `colors.cardStart` to `colors.cardEnd`, or a flat `cardStart` when the theme
+   turns gradients off), so every theme gets a matching one, and text on it needs no new contrast pair. The default
+   icon is a tile with the game's first letter. The UI puts a stored hero over the default (`heroBackground()` in
+   `assets.ts`), so the default also shows when a file does not load. No picture file is bundled.
 
 **After a game is added** (`Games::create_from_picked`, for an executable or a shortcut), the core runs the automatic
 choice in the background, `Assets::populate_new_game(game_id, hint)`. It first stores the shortcut's icon hint, if
@@ -528,6 +551,19 @@ fails is logged and skipped.
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
 also set a custom image: `assets_set_custom_via_picker(game_id, kind)` opens a native picker from Rust (PNG, JPEG,
 WebP, ICO) and takes no path from the page ([ADR 0014]). `assets_clear(game_id, kind)` removes an image.
+
+**Game page.** The *Images* section of the game page shows the hero, with the icon beside it, and the actions:
+
+- **Refresh images** (a menu): *Icon from the program* (`icon_from_exe`), *Hero image from the icon*
+  (`hero_from_icon`, needs an icon) and, only when an API key is stored, *Icon and hero image from SteamGridDB*
+  (`sgdb_full`). The page learns whether a key is stored from `secrets_sgdb_key_status`.
+- **Choose icon… / Choose hero image…** (`assets_set_custom_via_picker`) and **Remove** (`assets_clear`).
+- **SteamGridDB match**, shown only with a key: the user searches (`assets_sgdb_search`, by default for the game's
+  name), chooses a result, and **reads the wrong-pick warning before** the page calls `assets_set_sgdb_id`
+  ([ADR 0005], [ADR 0020]). The same step offers to download the match's images, because setting the ID fetches none.
+  A match can also be removed. The page never sets an ID on its own.
+- The page loads the game again on `assets-changed`, so a new image shows without a reload. Settings has the toggle
+  for `assets.prefer_sgdb` ("Game images", after the key).
 
 - All image decoding, encoding and resizing runs on the blocking thread pool (`spawn_blocking`). It never runs on the
   async runtime that also runs the tracker.

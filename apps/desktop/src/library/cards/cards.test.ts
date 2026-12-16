@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import { nextTick } from 'vue'
+import { DEFAULT_HERO } from '../../assets/defaults/hero'
 import { routes } from '../../routes'
 import { resetStores, startStores } from '../../stores'
 import { commands, emit, fail, ok, resetCore } from '../../test/core'
@@ -207,13 +208,16 @@ describe.each([
     expect(w.get('a.card__link').find('img[src*="hero"]').exists()).toBe(false)
   })
 
-  it('shows the plain surface when the game has no hero', () => {
+  it('shows the default hero, made of theme tokens, when the game has no hero', () => {
     const w = mountCard(card, { game: game({ hero_file: null }) })
     expect(w.find('.card__hero').exists()).toBe(true)
     expect(w.find('.card__hero img').exists()).toBe(false)
+    expect(
+      (w.get('.card__hero').element as HTMLElement).style.getPropertyValue('--hero-default'),
+    ).toBe(DEFAULT_HERO)
   })
 
-  it('falls back to the surface when the image does not load, and tries a new file', async () => {
+  it('falls back to the default hero when the image does not load, and tries a new file', async () => {
     const w = mountCard(card, { game: game({ hero_file: '/images/g1/hero.0123abcd.png' }) })
     await w.get('.card__hero img').trigger('error')
     expect(w.find('.card__hero img').exists()).toBe(false)

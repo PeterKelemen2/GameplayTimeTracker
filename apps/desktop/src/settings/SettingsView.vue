@@ -4,6 +4,7 @@ import AppearanceSection from './AppearanceSection.vue'
 import GeneralSection from './GeneralSection.vue'
 import LayoutSection from './LayoutSection.vue'
 import SgdbKeySection from './SgdbKeySection.vue'
+import AssetsSection from './AssetsSection.vue'
 </script>
 
 <!--
@@ -21,5 +22,6 @@ import SgdbKeySection from './SgdbKeySection.vue'
     <AppearanceSection />
     <LayoutSection />
     <SgdbKeySection />
+    <AssetsSection />
   </main>
 </template>

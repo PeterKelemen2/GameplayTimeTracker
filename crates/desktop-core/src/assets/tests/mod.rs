@@ -410,9 +410,10 @@ async fn hostile_custom_files_change_nothing() {
 // ---- hero from icon ----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn hero_from_icon_needs_an_icon_and_waits_for_the_generator() {
+async fn hero_from_icon_needs_an_icon() {
     let f = fixture().await;
     let game = f.game_with_exe("Hades", 16).await;
+    let mut rx = f.core.events().subscribe();
     let error = f
         .core
         .assets()
@@ -420,19 +421,60 @@ async fn hero_from_icon_needs_an_icon_and_waits_for_the_generator() {
         .await
         .expect_err("no icon yet");
     assert_eq!(error.code(), "assets.no_image");
+    assert_eq!(f.get(game.id).await.hero_file, None);
+    assert!(asset_events(&mut rx).is_empty());
+}
+
+#[tokio::test]
+async fn hero_from_icon_stores_a_banner_and_replaces_it_on_the_next_refresh() {
+    let f = fixture().await;
+    let game = f.game_with_exe("Hades", 64).await;
     f.core
         .assets()
         .refresh(game.id, RefreshMode::IconFromExe)
         .await
         .expect("icon");
-    let error = f
+    let mut rx = f.core.events().subscribe();
+    let outcome = f
         .core
         .assets()
         .refresh(game.id, RefreshMode::HeroFromIcon)
         .await
-        .expect_err("generator stub");
-    assert_eq!(error.code(), "assets.unsupported");
-    assert_eq!(f.get(game.id).await.hero_file, None);
+        .expect("hero");
+    assert_eq!(
+        outcome,
+        RefreshOutcome {
+            icon_updated: false,
+            hero_updated: true
+        }
+    );
+    assert_eq!(asset_events(&mut rx), vec![game.id]);
+
+    let detail = f.get(game.id).await;
+    let hero = detail.hero_file.clone().expect("hero file");
+    assert_eq!(
+        image_size(&hero),
+        (hero::HERO_WIDTH, hero::HERO_HEIGHT),
+        "the banner keeps its size when it is stored"
+    );
+    let stored = f.stored_path(game.id, "hero_path").await.expect("relative");
+    assert!(
+        stored.starts_with(&format!("{}/hero.", game.id)),
+        "{stored}"
+    );
+    // The icon is untouched.
+    assert_eq!(image_size(&detail.icon_file.expect("icon")), (64, 64));
+    assert_eq!(f.files_of(game.id).len(), 2, "{:?}", f.files_of(game.id));
+
+    // The same icon gives the same banner: the file name (the hash of the PNG) does not change,
+    // and no file is left behind.
+    f.core
+        .assets()
+        .refresh(game.id, RefreshMode::HeroFromIcon)
+        .await
+        .expect("again");
+    assert_eq!(f.get(game.id).await.hero_file, Some(hero));
+    assert_eq!(f.files_of(game.id).len(), 2, "{:?}", f.files_of(game.id));
 }
 
 // ---- SteamGridDB -------------------------------------------------------------------------------
@@ -692,16 +734,19 @@ async fn a_new_game_without_a_key_takes_the_exe_icon() {
         .populate_new_game(game.id, None)
         .await
         .expect("populate");
-    assert!(outcome.icon_updated && !outcome.hero_updated);
+    // The icon from the program, and a hero made from it: SGDB is not asked without a key.
+    assert!(outcome.icon_updated && outcome.hero_updated);
     assert!(fake.calls().is_empty());
+    let detail = f.get(game.id).await;
+    assert_eq!(image_size(&detail.icon_file.expect("icon")), (24, 24));
     assert_eq!(
-        image_size(&f.get(game.id).await.icon_file.expect("icon")),
-        (24, 24)
+        image_size(&detail.hero_file.expect("hero")),
+        (hero::HERO_WIDTH, hero::HERO_HEIGHT)
     );
 }
 
 #[tokio::test]
-async fn with_sgdb_not_preferred_the_exe_icon_wins_and_sgdb_fills_the_hero() {
+async fn with_sgdb_not_preferred_the_exe_icon_and_a_generated_hero_come_first() {
     let f = fixture().await;
     f.set_key().await;
     f.core
@@ -718,14 +763,14 @@ async fn with_sgdb_not_preferred_the_exe_icon_wins_and_sgdb_fills_the_hero() {
         .await
         .expect("populate");
     assert!(outcome.icon_updated && outcome.hero_updated);
-    assert!(
-        !fake.calls().iter().any(|c| c.contains("Icon")),
-        "{:?}",
-        fake.calls()
-    );
+    // Nothing is missing after the local sources, so SGDB is not asked at all.
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     let detail = f.get(game.id).await;
     assert_eq!(image_size(&detail.icon_file.expect("icon")), (24, 24));
-    assert!(detail.hero_file.is_some());
+    assert_eq!(
+        image_size(&detail.hero_file.expect("hero")),
+        (hero::HERO_WIDTH, hero::HERO_HEIGHT)
+    );
 }
 
 #[tokio::test]
@@ -743,7 +788,9 @@ async fn a_failing_sgdb_falls_back_to_the_exe_icon() {
         .populate_new_game(game.id, None)
         .await
         .expect("populate");
-    assert!(outcome.icon_updated && !outcome.hero_updated);
+    // The icon, and the hero made from it: the failing SGDB takes nothing from the local sources.
+    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert!(f.get(game.id).await.hero_file.is_some());
 }
 
 #[tokio::test]

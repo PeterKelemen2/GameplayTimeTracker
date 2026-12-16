@@ -297,8 +297,7 @@ impl Assets {
     /// - [`IconFromExe`](RefreshMode::IconFromExe): `assets.no_image` if the game has no
     ///   executable or icon hint, or it holds no icon; `validation.invalid` (field `icon`) if
     ///   the file is missing; `assets.invalid_image` for a damaged icon
-    /// - [`HeroFromIcon`](RefreshMode::HeroFromIcon): `assets.no_image` without an icon;
-    ///   `assets.unsupported` until the generator exists
+    /// - [`HeroFromIcon`](RefreshMode::HeroFromIcon): `assets.no_image` without an icon
     pub async fn refresh(&self, game_id: GameId, mode: RefreshMode) -> CoreResult<RefreshOutcome> {
         let _lock = self.inner.locks.lock(game_id).await;
         match mode {
@@ -671,7 +670,7 @@ impl Assets {
             let bytes = store.read(&path)?;
             // The core wrote this file, but it is read back from disk: the same limits apply.
             let icon = decode::decode(&bytes, &[Format::Png])?;
-            decode::finish(hero::generate(&icon)?, ImageKind::Hero)
+            decode::finish(hero::generate(&icon), ImageKind::Hero)
         })
         .await?;
         self.save(game_id, ImageKind::Hero, png).await?;

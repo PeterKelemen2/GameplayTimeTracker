@@ -105,8 +105,9 @@ played time, the running state with the live clock, and the Play action (`usePla
   goes around the whole card.
 - **No text on an image.** An image has no known colors, so no pair of the contrast table could cover text on it. The
   hero is decoration (`aria-hidden`), a mask fades it into the card's gradient, and the text sits beside it or below
-  it. A game without a hero file shows a surface from the theme tokens. `CardHero.vue` is the one place where the
-  bundled default hero plugs in (marked `assets: default hero`).
+  it. A game without a hero file, or whose file does not load, shows the default hero: the theme's card gradient
+  (`assets/defaults/hero.ts`, made of tokens, so it needs no pair). `CardHero.vue` sets it, and `heroBackground()` in
+  `assets.ts` gives the same layering as one `background` value.
 - **Contrast.** The cards need no large-text workaround. Every pair they draw is a row of the table in
   [§ Accessibility baseline](#accessibility-baseline), and `cards/contrast.test.ts` fails when a card draws a color
   that no listed pair covers.

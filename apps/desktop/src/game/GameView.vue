@@ -3,6 +3,7 @@ import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed } from 'vue'
 import type { routes } from '../routes'
+import AssetSection from './AssetSection.vue'
 import GameHeader from './GameHeader.vue'
 import LaunchConfigSection from './LaunchConfigSection.vue'
 import MatcherSection from './MatcherSection.vue'
@@ -31,6 +32,11 @@ const detail = useGameDetail(() => id.value)
     </p>
     <template v-else>
       <GameHeader :key="detail.state.game.id" :game="detail.state.game" @changed="detail.reload" />
+      <AssetSection
+        :key="`assets-${detail.state.game.id}`"
+        :game="detail.state.game"
+        @changed="detail.reload"
+      />
       <MatcherSection
         :key="`matchers-${detail.state.game.id}`"
         :game-id="detail.state.game.id"

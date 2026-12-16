@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { assetUrl } from '../../assets'
+import { DEFAULT_HERO } from '../../assets/defaults/hero'
 
 const props = defineProps<{
   /** The absolute path of the stored hero (`hero_file`), or `null`. */
@@ -9,10 +10,10 @@ const props = defineProps<{
   fade: 'left' | 'bottom'
 }>()
 
-// assets: default hero. A game without a hero file shows the token-based surface below. The bundled default hero
-// plugs in here: `assetUrl(props.file) ?? DEFAULT_HERO_URL`.
+// A game without a hero file, or whose file does not load, shows the default hero (`assets/defaults/hero.ts`): the
+// theme's card gradient, made of tokens. The cards draw no text over it, like over a stored hero.
 const url = computed(() => assetUrl(props.file))
-// An image that does not load (removed meanwhile, or not in the asset scope) leaves the surface.
+// An image that does not load (removed meanwhile, or not in the asset scope) leaves the default hero.
 const failed = ref(false)
 watch(url, () => (failed.value = false))
 </script>
@@ -22,7 +23,12 @@ watch(url, () => (failed.value = false))
   table could cover text on it. The cards keep their text beside or below the hero instead.
 -->
 <template>
-  <span class="hero" :class="`hero--${fade}`" aria-hidden="true">
+  <span
+    class="hero"
+    :class="`hero--${fade}`"
+    :style="{ '--hero-default': DEFAULT_HERO }"
+    aria-hidden="true"
+  >
     <img
       v-if="url && !failed"
       class="hero__image"
@@ -43,7 +49,8 @@ watch(url, () => (failed.value = false))
 .hero {
   display: block;
   overflow: hidden;
-  background: var(--color-surface);
+  /* The default hero, behind the image. `--hero-default` is set from `DEFAULT_HERO`. */
+  background: var(--hero-default);
 }
 
 .hero--left {
