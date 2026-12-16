@@ -42,6 +42,10 @@ specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1"] }
 libc = "0.2.191"
 windows-sys = "0.61.2"
 tempfile = "3"
+# The OS credential store (desktop.md § Settings). `v1` picks the platform store: Windows
+# Credential Manager, or the Secret Service over zbus with pure-Rust crypto (no OpenSSL, no libdbus).
+keyring = "4.2.0"
+zeroize = "1.9.2"
 
 # SteamGridDB client: rustls with reqwest's default aws-lc-rs provider (post-quantum key exchange;
 # rustls deprecates its `ring` provider for lacking it). No OpenSSL, no gzip, no cookies, no system

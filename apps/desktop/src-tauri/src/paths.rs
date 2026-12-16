@@ -3,12 +3,13 @@
 //! | Purpose  | Windows                                    | Linux                                        |
 //! |----------|--------------------------------------------|----------------------------------------------|
 //! | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`  |
+//! | Secrets  | the Credential Manager                     | the Secret Service, or `…/secrets.json`      |
 //! | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`  |
 //!
 //! `$XDG_STATE_HOME` defaults to `~/.local/state`. The folder is named after the product, not
 //! the bundle identifier, so it does not use Tauri's `app_*_dir` helpers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -18,10 +19,19 @@ const APP_DIR: &str = "GameplayTimeTracker";
 /// The database file name.
 const DB_FILE: &str = "gtt.db";
 
+/// The secrets fallback file name.
+const SECRETS_FILE: &str = "secrets.json";
+
 /// The database file: under the roaming data folder on Windows (`%APPDATA%`), under
 /// `$XDG_DATA_HOME` (default `~/.local/share`) on Linux.
 pub(crate) fn database<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
     Ok(app.path().data_dir()?.join(APP_DIR).join(DB_FILE))
+}
+
+/// The fallback file for secrets, next to the database (desktop.md § Settings). Linux uses it only
+/// when no Secret Service answers; Windows never does.
+pub(crate) fn secrets_file(db_path: &Path) -> PathBuf {
+    db_path.with_file_name(SECRETS_FILE)
 }
 
 /// The log folder. Logging starts before Tauri does, so this uses the `dirs` crate, which Tauri's

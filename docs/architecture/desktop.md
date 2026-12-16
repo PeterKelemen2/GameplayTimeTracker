@@ -35,6 +35,7 @@ The app uses the platform's app directories (resolved through Tauri's path API),
 | Purpose  | Windows                                   | Linux                                      |
 |----------|-------------------------------------------|--------------------------------------------|
 | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`    | `~/.local/share/GameplayTimeTracker/gtt.db`|
+| Secrets  | Windows Credential Manager                | Secret Service, or `…/secrets.json`        |
 | Images   | `…\GameplayTimeTracker\images\`           | `…/GameplayTimeTracker/images/`            |
 | Backups  | configurable, default `…\backups\`        | configurable, default `…/backups/`         |
 | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`| `~/.local/state/GameplayTimeTracker/logs/` |
@@ -60,6 +61,7 @@ Commands are grouped by module. Examples:
 - `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
 - `stats_daily(game_id?, from, to, tz)`, `stats_totals`
 - `themes_*`, `settings_get_all`, `settings_set`
+- `secrets_sgdb_key_status`, `secrets_sgdb_key_set(key)`, `secrets_sgdb_key_clear`
 - `backups_*`, `transfer_export`, `transfer_import`, `legacy_detect`, `legacy_import`
 
 Events:
@@ -373,10 +375,54 @@ validation. Values are stored as JSON text.
 - **`user_settings`** holds per-user preferences: `ui.layout` (`horizontal` | `vertical` | `compact`),
   `ui.reduced_motion`, `games.quick_add`, `assets.prefer_sgdb`, `stats.week_start`.
 
-Secrets never go into either table. The SGDB API key and cloud refresh tokens go into the OS credential store
-through the `keyring` crate. On Linux systems without a Secret Service provider, they go into a `0600` file and the
-UI shows a warning. The file is created with mode `0600` in one step (`open` with `O_CREAT` and the mode). Running
-`chmod` after creating the file would leave a short window in which other users could read it.
+Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: today
+the SGDB API key (`sgdb_api_key`), later the cloud refresh tokens. It is Tauri-free, and the credential store sits
+behind a trait, so tests use an in-memory store and never touch the real one.
+
+- **OS credential store.** Through the `keyring` crate (its `v1` mode, pure Rust: no OpenSSL, no `libdbus`): the
+  Windows Credential Manager, or the Secret Service on Linux, service `GameplayTimeTracker`, one entry per name.
+- **Fallback file, Linux only.** `secrets.json` next to the database, for systems without a Secret Service provider.
+  The UI shows a warning while a key is in it. Windows never uses a file: if the Credential Manager cannot be opened,
+  saving fails with `secrets.unavailable`.
+
+The fallback is used for a save only when the credential store cannot be opened at all (no session bus, or no Secret
+Service on it). The `keyring` crate opens the store once per run, so the answer stays the same until the app
+restarts. A store that answers with an error (locked, a dismissed unlock prompt) gives `secrets.store_failed`; it is
+never a reason to write the file. The file is also where the choice is recorded: while it holds an entry, reads of
+that entry come from the file, never from the store. Saving the key again puts it into the store if one answers, then
+removes it from the file. Removing a key deletes it from both.
+
+```mermaid
+flowchart TD
+  read[Read a secret] --> inFile{Entry in the file?}
+  inFile -- yes --> fromFile[Use the file]
+  inFile -- no --> fromStore[Ask the credential store]
+  save[Save a secret] --> opens{Store can be opened?}
+  opens -- yes --> toStore[Write to the store, then remove from the file]
+  opens -- "no, Linux" --> toFile[Write the 0600 file]
+  opens -- "no, Windows" --> unavailable[secrets.unavailable]
+```
+
+The file is written atomically, and is never wider than `0600`:
+
+- Each write creates a temporary file in the same folder with one `open` call: `O_CREAT | O_EXCL | O_NOFOLLOW |
+  O_CLOEXEC` and mode `0600`. Running `chmod` after creating the file would leave a short window in which other users
+  could read it, so nothing runs `chmod`. `O_EXCL` also refuses a name that exists, a planted symlink too.
+- The core writes the temporary file, `fsync`s it, renames it over `secrets.json` and `fsync`s the folder. A reader
+  sees the old file or the new one. The rename replaces a symlink at `secrets.json`; it never writes through one.
+- Reads open the file with `O_NOFOLLOW` and check it on the open descriptor. The core **refuses** (does not repair)
+  a file that is a symlink, is not a regular file, belongs to another user, or has any group or other permission
+  bit, and also a damaged file. The error is `secrets.file_rejected`. A file that others could read may have leaked
+  the key, so the user removes the key and saves it again, ideally a new one. Saving replaces a refused file, and
+  removing deletes it.
+
+The key type never prints: its `Debug` shows `<redacted>`, it has no `Display` and no `Serialize`, and its memory is
+zeroed when it is dropped. The key is never logged, and no error message holds it. The UI sends a key once, with
+`secrets_sgdb_key_set`, and never gets it back: `secrets_sgdb_key_status` returns only `{ set, storage }`, where
+`storage` is `keyring`, `file` or `null`. Tauri's `tracing` feature, which records IPC request bodies, stays off; a
+test checks the lock file. A key the user enters is trimmed and must be 1 to 128 ASCII letters and digits
+(SteamGridDB keys have 32 hex characters); anything else is `validation.invalid`. The asset pipeline reads the key
+with `core.secrets().sgdb_api_key()`.
 
 v2's "Saving Frequency" setting is gone. Every change is written to the database when it happens.
 

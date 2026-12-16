@@ -11,6 +11,7 @@ pub mod events;
 pub mod games;
 pub mod ids;
 pub mod model;
+pub mod secrets;
 pub mod sessions;
 pub mod settings;
 pub mod tracker;

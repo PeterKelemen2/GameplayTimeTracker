@@ -5,8 +5,9 @@
 //! UI as a generic message; their detail goes to the log only.
 //!
 //! The core checks every input itself (desktop.md § Webview hardening): paths, names, matchers and
-//! setting values from the UI are never trusted here or there. No command takes or returns a
-//! secret.
+//! setting values from the UI are never trusted here or there. No command returns a secret: the
+//! SGDB API key goes from the page to the core once, in [`secrets_sgdb_key_set`], and never comes
+//! back; [`secrets_sgdb_key_status`] says only whether a key is stored and where.
 //!
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
@@ -26,6 +27,7 @@ use desktop_core::games::{
     NewLaunchConfig, NewMatcher,
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId};
+use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
 use tauri::{State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
@@ -58,6 +60,9 @@ pub(crate) fn collect() -> Commands<Wry> {
         sessions_active,
         settings_get_all,
         settings_set,
+        secrets_sgdb_key_status,
+        secrets_sgdb_key_set,
+        secrets_sgdb_key_clear,
     ]
 }
 
@@ -214,4 +219,48 @@ pub(crate) async fn settings_set(
     value: serde_json::Value,
 ) -> IpcResult<()> {
     ipc(core.settings().set(&key, value).await)
+}
+
+/// Whether an SGDB API key is stored, and where (`keyring` or `file`). Never the key.
+#[tauri::command]
+pub(crate) async fn secrets_sgdb_key_status(core: State<'_, Core>) -> IpcResult<SecretStatus> {
+    ipc(core.secrets().sgdb_key_status().await)
+}
+
+/// Validates and stores the user's SGDB API key. The key is sent once and never returned.
+// `SecretInput` prints as `<redacted>` and is zeroed when dropped; neither this function nor the
+// core logs it. Tauri's own `tracing` feature, which records request bodies, stays off: see the
+// test below.
+#[tauri::command]
+pub(crate) async fn secrets_sgdb_key_set(
+    core: State<'_, Core>,
+    key: SecretInput,
+) -> IpcResult<SecretStatus> {
+    ipc(core.secrets().set_sgdb_api_key(key).await)
+}
+
+/// Deletes the SGDB API key from the credential store and the fallback file.
+#[tauri::command]
+pub(crate) async fn secrets_sgdb_key_clear(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.secrets().clear_sgdb_api_key().await)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Tauri's `tracing` feature records every IPC request body in a trace span, and that body
+    /// holds the SGDB API key during `secrets_sgdb_key_set`. With the feature on, the lock file
+    /// lists `tracing` among `tauri`'s dependencies; this fails if any crate turns it on.
+    #[test]
+    fn tauri_tracing_stays_off_so_request_bodies_are_never_logged() {
+        let lock = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Cargo.lock");
+        let text = std::fs::read_to_string(lock).expect("read Cargo.lock");
+        let tauri = text
+            .split("[[package]]")
+            .find(|block| block.contains("\nname = \"tauri\"\n"))
+            .expect("tauri is in Cargo.lock");
+        assert!(
+            !tauri.contains("\"tracing\""),
+            "the `tracing` feature of tauri is on; it logs IPC request bodies, secrets included"
+        );
+    }
 }

@@ -55,6 +55,9 @@ const COMMAND_NAMES = [
   'sessionsActive',
   'settingsGetAll',
   'settingsSet',
+  'secretsSgdbKeyStatus',
+  'secretsSgdbKeySet',
+  'secretsSgdbKeyClear',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -68,7 +71,10 @@ export const fail = (code: string, message = code, details?: unknown) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 
-/** Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings. */
+/**
+ * Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings, no
+ * SGDB API key.
+ */
 export function resetCore(): void {
   handlers.clear()
   for (const command of Object.values(commands)) command.mockReset()
@@ -76,4 +82,5 @@ export function resetCore(): void {
   commands.gamesList.mockResolvedValue(ok([]))
   commands.sessionsActive.mockResolvedValue(ok([]))
   commands.settingsGetAll.mockResolvedValue(ok({}))
+  commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
 }

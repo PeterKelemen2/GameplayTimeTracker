@@ -12,6 +12,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
 use crate::games::Games;
 use crate::ids::LocalUserId;
+use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::tracker::{Clocks, ProcessSource, SysinfoSource, SystemClocks};
@@ -25,6 +26,10 @@ pub struct CoreConfig {
     /// The database file, for example `~/.local/share/GameplayTimeTracker/gtt.db`
     /// (desktop.md § Data locations). It and its parent directories are created if missing.
     pub db_path: PathBuf,
+    /// The fallback file for secrets on Linux systems without a Secret Service provider, next to
+    /// the database (desktop.md § Settings). `None`: no fallback, so secrets need the OS
+    /// credential store. Ignored on Windows, which never keeps a secret in a file.
+    pub secrets_file: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -32,7 +37,15 @@ impl CoreConfig {
     pub fn new(db_path: impl Into<PathBuf>) -> Self {
         Self {
             db_path: db_path.into(),
+            secrets_file: None,
         }
+    }
+
+    /// Sets [`secrets_file`](Self::secrets_file).
+    #[must_use]
+    pub fn with_secrets_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.secrets_file = Some(path.into());
+        self
     }
 }
 
@@ -51,6 +64,7 @@ struct Inner {
     settings: Settings,
     sessions: Sessions,
     games: Games,
+    secrets: Secrets,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
 }
@@ -66,17 +80,18 @@ impl Core {
     /// the sessions that a crash left running.
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
-        Self::start(pool).await
+        Self::start(pool, Secrets::new(config.secrets_file)).await
     }
 
-    /// [`open`](Self::open) on a new, empty in-memory database. For tests.
+    /// [`open`](Self::open) on a new, empty in-memory database, with secrets in an in-memory
+    /// credential store. For tests: they never touch the OS credential store.
     pub async fn open_in_memory() -> CoreResult<Self> {
         let pool = db::open_in_memory().await?;
-        Self::start(pool).await
+        Self::start(pool, Secrets::in_memory()).await
     }
 
-    async fn start(pool: SqlitePool) -> CoreResult<Self> {
-        match Self::init(pool.clone()).await {
+    async fn start(pool: SqlitePool, secrets: Secrets) -> CoreResult<Self> {
+        match Self::init(pool.clone(), secrets).await {
             Ok(core) => Ok(core),
             Err(error) => {
                 pool.close().await;
@@ -85,7 +100,7 @@ impl Core {
         }
     }
 
-    async fn init(pool: SqlitePool) -> CoreResult<Self> {
+    async fn init(pool: SqlitePool, secrets: Secrets) -> CoreResult<Self> {
         db::migrate(&pool).await?;
         crate::games::fill_target_keys(&pool).await?;
         let local_user_id = db::ensure_local_user(&pool, db::now()).await?;
@@ -104,6 +119,7 @@ impl Core {
                 settings,
                 sessions,
                 games,
+                secrets,
                 lifecycle: Mutex::default(),
             }),
         })
@@ -135,6 +151,12 @@ impl Core {
     #[must_use]
     pub fn games(&self) -> &Games {
         &self.inner.games
+    }
+
+    /// The SGDB API key and later other secrets: the OS credential store, or the fallback file.
+    #[must_use]
+    pub fn secrets(&self) -> &Secrets {
+        &self.inner.secrets
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

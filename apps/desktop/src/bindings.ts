@@ -47,6 +47,12 @@ export const commands = {
 	settingsGetAll: (options?: InvokeOptions) => typedError<{ [key in string]: Value }, ErrorPayload_Serialize>(__TAURI_INVOKE("settings_get_all", undefined, options)),
 	/** Validates and stores a setting. The core refuses unknown keys and invalid values. */
 	settingsSet: (key: string, value: Value, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("settings_set", { key, value }, options)),
+	/** Whether an SGDB API key is stored, and where (`keyring` or `file`). Never the key. */
+	secretsSgdbKeyStatus: (options?: InvokeOptions) => typedError<SecretStatus_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_status", undefined, options)),
+	/** Validates and stores the user's SGDB API key. The key is sent once and never returned. */
+	secretsSgdbKeySet: (key: SecretInput, options?: InvokeOptions) => typedError<SecretStatus_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_set", { key }, options)),
+	/** Deletes the SGDB API key from the credential store and the fallback file. */
+	secretsSgdbKeyClear: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_clear", undefined, options)),
 };
 
 /** Events */
@@ -422,6 +428,26 @@ export type NoFolderReason =
  */
 "shared_folder";
 
+/**  A secret as the webview sends it, once, to be stored: a plain string. The core validates it. */
+export type SecretInput = string;
+
+/**  Whether a secret is stored, and where. Never the secret, nor any part of it. */
+export type SecretStatus = SecretStatus_Serialize | SecretStatus_Deserialize;
+
+/**  Whether a secret is stored, and where. Never the secret, nor any part of it. */
+export type SecretStatus_Deserialize = {
+	set: boolean,
+	/**  `None` when nothing is stored. */
+	storage?: Storage | null,
+};
+
+/**  Whether a secret is stored, and where. Never the secret, nor any part of it. */
+export type SecretStatus_Serialize = {
+	set: boolean,
+	/**  `None` when nothing is stored. */
+	storage: Storage | null,
+};
+
 /**  A row of `game_session`. */
 export type Session = Session_Serialize | Session_Deserialize;
 
@@ -489,6 +515,13 @@ export type SettingsChanged = {
 
 /**  `settings-changed`: one or more settings changed. */
 export type SettingsChangedEvent = SettingsChanged;
+
+/**  Where a secret is stored. */
+export type Storage = 
+/**  The OS credential store (Windows Credential Manager, or the Secret Service). */
+"keyring" | 
+/**  The `0600` fallback file, protected only by file permissions. */
+"file";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

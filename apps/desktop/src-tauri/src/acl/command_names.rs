@@ -28,4 +28,7 @@ pub const COMMANDS: &[&str] = &[
     "sessions_active",
     "settings_get_all",
     "settings_set",
+    "secrets_sgdb_key_status",
+    "secrets_sgdb_key_set",
+    "secrets_sgdb_key_clear",
 ];

@@ -22,6 +22,9 @@
     "allow-sessions-active",
     "allow-settings-get-all",
     "allow-settings-set",
+    "allow-secrets-sgdb-key-status",
+    "allow-secrets-sgdb-key-set",
+    "allow-secrets-sgdb-key-clear",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

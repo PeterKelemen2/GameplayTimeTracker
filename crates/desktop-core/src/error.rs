@@ -92,6 +92,21 @@ pub enum CoreError {
     /// A bug in the core: a state that should not be possible. The detail stays in the log.
     #[error("Internal error")]
     Internal { detail: String },
+
+    /// No credential store can keep a secret: the OS store cannot be opened, and there is no
+    /// fallback file (Windows never uses one). See [`crate::secrets`].
+    #[error("No credential store is available on this system, so the key cannot be saved")]
+    SecretsUnavailable,
+
+    /// The OS credential store answered with an error, for example a locked keyring or a dismissed
+    /// unlock prompt. The detail (never the secret) stays in the log.
+    #[error("The system keyring refused the request. Unlock it and try again")]
+    SecretStore { detail: String },
+
+    /// The secrets file exists but is not safe to read, or is damaged. `reason` is a fixed text,
+    /// never the file's content or its path.
+    #[error("The saved key was not read because {reason}. Remove the key and save it again")]
+    SecretFileRejected { reason: &'static str },
 }
 
 impl CoreError {
@@ -141,6 +156,9 @@ impl CoreError {
             Self::Migration(_) => "internal.migration".to_owned(),
             Self::Io(_) => "internal.io".to_owned(),
             Self::Internal { .. } => "internal.unexpected".to_owned(),
+            Self::SecretsUnavailable => "secrets.unavailable".to_owned(),
+            Self::SecretStore { .. } => "secrets.store_failed".to_owned(),
+            Self::SecretFileRejected { .. } => "secrets.file_rejected".to_owned(),
         }
     }
 
@@ -149,7 +167,11 @@ impl CoreError {
     pub const fn is_internal(&self) -> bool {
         matches!(
             self,
-            Self::Database(_) | Self::Migration(_) | Self::Io(_) | Self::Internal { .. }
+            Self::Database(_)
+                | Self::Migration(_)
+                | Self::Io(_)
+                | Self::Internal { .. }
+                | Self::SecretStore { .. }
         )
     }
 
@@ -227,6 +249,9 @@ impl From<&CoreError> for ErrorPayload {
             }
             CoreError::Io(source) => tracing::error!(%code, error = %source, "i/o error"),
             CoreError::Internal { detail } => tracing::error!(%code, %detail, "internal error"),
+            CoreError::SecretStore { detail } => {
+                tracing::error!(%code, %detail, "credential store error");
+            }
             _ => {}
         }
         Self {
@@ -313,6 +338,15 @@ mod tests {
                 CoreError::Internal { detail: "x".into() },
                 "internal.unexpected",
             ),
+            (CoreError::SecretsUnavailable, "secrets.unavailable"),
+            (
+                CoreError::SecretStore { detail: "x".into() },
+                "secrets.store_failed",
+            ),
+            (
+                CoreError::SecretFileRejected { reason: "x" },
+                "secrets.file_rejected",
+            ),
         ];
         for (error, code) in &cases {
             assert_eq!(error.code(), *code, "{error:?}");
@@ -330,6 +364,9 @@ mod tests {
             CoreError::Database(sqlx::Error::Protocol("SELECT secret FROM table".into())),
             CoreError::Internal {
                 detail: "SELECT 1".into(),
+            },
+            CoreError::SecretStore {
+                detail: "/org/freedesktop/secrets SELECT".into(),
             },
         ];
         for error in &errors {

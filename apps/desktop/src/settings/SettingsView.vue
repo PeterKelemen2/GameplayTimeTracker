@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
 import GeneralSection from './GeneralSection.vue'
+import SgdbKeySection from './SgdbKeySection.vue'
 </script>
 
 <!--
@@ -15,5 +16,6 @@ import GeneralSection from './GeneralSection.vue'
     </RouterLink>
     <h1>Settings</h1>
     <GeneralSection />
+    <SgdbKeySection />
   </main>
 </template>

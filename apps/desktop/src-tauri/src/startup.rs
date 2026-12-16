@@ -34,9 +34,11 @@ const MOVE_ASIDE: &str = "Move it aside and start fresh";
 /// What runs once the core is open: the rest of the startup. Called on the main thread.
 pub(crate) type Continue = fn(&AppHandle<Wry>, Core) -> Result<(), Box<dyn std::error::Error>>;
 
-/// Opens the core (crash recovery runs inside `Core::open`), and logs a failure.
+/// Opens the core (crash recovery runs inside `Core::open`), and logs a failure. The secrets
+/// fallback file goes next to the database.
 pub(crate) fn open_core(db_path: &Path) -> Result<Core, CoreError> {
-    let result = tauri::async_runtime::block_on(Core::open(CoreConfig::new(db_path)));
+    let config = CoreConfig::new(db_path).with_secrets_file(paths::secrets_file(db_path));
+    let result = tauri::async_runtime::block_on(Core::open(config));
     if let Err(error) = &result {
         log_failure(error);
     }
