@@ -970,3 +970,97 @@ async fn the_images_root_defaults_to_a_folder_next_to_the_database() {
         PathBuf::from("/elsewhere/images")
     );
 }
+
+/// The page can set the default config's target to any path over IPC. Reading that file for an
+/// icon would put its pixels where the page can read them, so a target that is not confirmed is
+/// not read (ADR 0014, ADR 0020).
+#[tokio::test]
+async fn a_target_set_by_the_page_is_not_read_for_an_icon() {
+    let f = fixture().await;
+    let game = f.game_with_exe("Game", 32).await;
+    f.core
+        .assets()
+        .refresh(game.id, RefreshMode::IconFromExe)
+        .await
+        .expect("the picked program gives an icon");
+    let before = f.stored_path(game.id, "icon_path").await;
+    assert!(before.is_some());
+
+    // A private image elsewhere on disk that the user never picked.
+    let private = f.write("holiday-photo.png", &png(300, 200));
+    let config_id = game.launch_configs[0].id;
+    f.core
+        .games()
+        .launch_configs()
+        .update(
+            config_id,
+            crate::games::LaunchConfigPatch {
+                target: Some(private.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the page retargets the config");
+    let error = f
+        .core
+        .assets()
+        .refresh(game.id, RefreshMode::IconFromExe)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "assets.no_image");
+    assert!(error.to_string().contains("not confirmed"), "{error}");
+    assert_eq!(f.stored_path(game.id, "icon_path").await, before);
+
+    // Once the user approves the new target in the launcher's dialog, it is the game's program.
+    let stored = crate::games::load_for_launch(f.core.pool(), game.id, None)
+        .await
+        .expect("load config");
+    assert!(
+        crate::games::store_confirmation(f.core.pool(), &stored)
+            .await
+            .expect("confirm")
+    );
+    f.core
+        .assets()
+        .refresh(game.id, RefreshMode::IconFromExe)
+        .await
+        .expect("a confirmed target is read");
+    let after = f.stored_path(game.id, "icon_path").await.expect("icon");
+    let stored = f.images.path().join(after);
+    assert_eq!(image_size(stored.to_str().unwrap()), (300, 200));
+}
+
+/// The icon hint of a picked shortcut is still used when the config is not confirmed: no IPC
+/// command can set it, and the user picked the shortcut that named it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_icon_hint_of_a_picked_shortcut_still_works_unconfirmed() {
+    let f = fixture().await;
+    let icon = f.write("icon.png", &png(64, 64));
+    let program = f.write("game", b"");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let shortcut = f.write(
+        "Game.desktop",
+        format!("[Desktop Entry]\nType=Application\nName=Game\nIcon={icon}\nExec={program} --x\n")
+            .as_bytes(),
+    );
+    let (game, hint) = f
+        .core
+        .games()
+        .create_from_shortcut(&shortcut, crate::shortcuts::ShortcutFormat::Desktop)
+        .await
+        .expect("create from shortcut");
+    let outcome = f
+        .core
+        .assets()
+        .populate_new_game(game.id, hint.as_ref())
+        .await
+        .expect("populate");
+    assert!(outcome.icon_updated);
+    let path = f.stored_path(game.id, "icon_path").await.expect("icon");
+    let stored = f.images.path().join(path);
+    assert_eq!(image_size(stored.to_str().unwrap()), (64, 64));
+}

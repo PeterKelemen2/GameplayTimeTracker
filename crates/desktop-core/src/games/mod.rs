@@ -409,6 +409,30 @@ impl DefaultMatchers {
     }
 }
 
+/// Whether the default config made from a shortcut starts confirmed ([ADR 0018], [ADR 0019]):
+/// only when it is exactly what picking its program would give. That is the game's own program
+/// (no wrapper), with no arguments and a working directory that is empty or the program's folder,
+/// the rule of **Locate…** ([`launch_configs::starts_only_the_program`]). The user picked the
+/// shortcut but never saw its arguments: `python3 -c '…'`, `msiexec /i http://…` or
+/// `nohup sh -c …` are all "a program" with no wrapper, and must not start without the dialog.
+///
+/// [ADR 0018]: ../../../docs/decisions/0018-launch-confirmations.md
+/// [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+fn shortcut_confirmation(target: &ShortcutTarget, config: &NewLaunchConfig) -> Confirmed {
+    let own_program = target.is_direct_executable() && config.kind == LaunchKind::Executable;
+    if own_program
+        && launch_configs::starts_only_the_program(
+            &config.target,
+            config.launch_arguments.as_deref(),
+            config.working_directory.as_deref(),
+        )
+    {
+        Confirmed::ByNativePick
+    } else {
+        Confirmed::No
+    }
+}
+
 /// Runs `body` in a transaction: it commits if `body` succeeds, and rolls back if it fails.
 ///
 /// A transaction that is dropped rolls back later, on another task. The caller would then get its
@@ -613,7 +637,8 @@ impl Games {
             launch_arguments: None,
             working_directory: parent_folder(path),
         };
-        self.insert_new_game(&name, &config, Some(&matchers)).await
+        self.insert_new_game(&name, &config, Some(&matchers), Confirmed::ByNativePick)
+            .await
     }
 
     /// Adds the game that a shortcut file starts ([ADR 0019]). The file is read with the cap of
@@ -629,10 +654,12 @@ impl Games {
     ///
     /// An executable target must exist and be launchable, as in `create_from_path`; the duplicate
     /// check applies to the game's own program only, because many games start through one wrapper.
-    /// The config starts confirmed ([ADR 0018]) only when the target is the game's own program:
-    /// that is the same as picking the exe. The user never sees what a shortcut runs, so a wrapper
-    /// or a URI starts unconfirmed, and the first Play shows the native confirmation with the full
-    /// target, arguments and working directory, or the full URI (an allowlisted scheme opens
+    /// The config starts confirmed ([ADR 0018]) only when it is exactly what picking the program
+    /// would give ([`shortcut_confirmation`]): the game's own program, no arguments, and a working
+    /// directory that is empty or the program's folder. The user never sees what a shortcut runs,
+    /// so anything else (arguments, another working directory, a wrapper, a URI) starts
+    /// unconfirmed, and the first Play shows the native confirmation with the full target,
+    /// arguments and working directory, or the full URI (a launcher's strict game-start URI opens
     /// without one, as always). The launcher still refuses a refused URI scheme at launch.
     ///
     /// Formats follow the platform: `.lnk` on Windows, `.desktop` on Linux, `.url` on both, but a
@@ -713,22 +740,24 @@ impl Games {
                 (config, None)
             }
         };
+        let confirmed = shortcut_confirmation(&shortcut.target, &config);
         let detail = self
-            .insert_new_game(&name, &config, matchers.as_ref())
+            .insert_new_game(&name, &config, matchers.as_ref(), confirmed)
             .await?;
         Ok((detail, shortcut.icon))
     }
 
     /// Creates a game with its default launch config and its default matchers if it has any.
-    /// `matchers` is set exactly when the target is the game's own program, which the user chose
-    /// in a native dialog: the config then starts confirmed (ADR 0018) and the duplicate-target
-    /// check runs. Otherwise (a wrapper or a URI from a shortcut) the config starts unconfirmed,
-    /// and there is no duplicate check (ADR 0019).
+    /// `matchers` is set exactly when the target is the game's own program: the duplicate-target
+    /// check then runs. A wrapper or a URI from a shortcut has neither (ADR 0019). `confirmed`
+    /// is decided apart from the matchers (ADR 0018): the game's own program from a shortcut gets
+    /// matchers, but starts unconfirmed when the shortcut adds arguments or another folder.
     async fn insert_new_game(
         &self,
         name: &str,
         config: &NewLaunchConfig,
         matchers: Option<&DefaultMatchers>,
+        confirmed: Confirmed,
     ) -> CoreResult<GameDetail> {
         let id = GameId::generate();
         let now = db::now();
@@ -747,11 +776,6 @@ impl Games {
             .bind(now)
             .execute(&mut *conn)
             .await?;
-            let confirmed = if matchers.is_some() {
-                Confirmed::ByNativePick
-            } else {
-                Confirmed::No
-            };
             launch_configs::insert(conn, id, config, true, confirmed).await?;
             if let Some(m) = matchers {
                 matchers::insert(conn, id, MatcherKind::ExeName, &m.file_name).await?;

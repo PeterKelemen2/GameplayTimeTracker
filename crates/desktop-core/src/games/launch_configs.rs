@@ -68,6 +68,7 @@ macro_rules! config_columns {
 // After `config_columns!`, which the child module uses: a macro is in scope only below its definition.
 mod locate;
 
+pub(super) use self::locate::starts_only_the_program;
 pub use self::locate::{MatcherSuggestion, Relocated};
 
 /// A row of `game_launch_config`.
@@ -155,8 +156,8 @@ pub(super) async fn list_in(
 /// [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirmed {
-    /// The user chose the file in a native picker that Rust opened: what it starts is what they
-    /// picked.
+    /// The user chose the file in a native picker that Rust opened, and the config starts that
+    /// file and nothing else they did not see ([`starts_only_the_program`]).
     ByNativePick,
     /// The fields came over IPC, from a page that may be hostile.
     No,

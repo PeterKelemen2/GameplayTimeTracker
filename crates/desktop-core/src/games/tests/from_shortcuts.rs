@@ -64,7 +64,10 @@ async fn a_desktop_entry_for_the_games_own_program_gets_the_default_matchers() {
     assert_eq!(kinds(&game), [MatcherKind::ExeName, MatcherKind::ExeFolder]);
     assert_eq!(game.matchers[0].value, "game.x86_64");
     assert_eq!(game.no_folder_reason, None);
-    assert!(default_is_confirmed(&core, &game).await);
+    assert!(
+        !default_is_confirmed(&core, &game).await,
+        "the user never saw the shortcut's arguments"
+    );
 
     // The same program again is a duplicate, as when it is picked directly.
     let error = core
@@ -248,7 +251,10 @@ async fn a_lnk_to_the_games_own_program_keeps_its_arguments_and_gets_matchers() 
         Some("-windowed \"two words\"")
     );
     assert_eq!(kinds(&game), [MatcherKind::ExeName, MatcherKind::ExeFolder]);
-    assert!(default_is_confirmed(&core, &game).await);
+    assert!(
+        !default_is_confirmed(&core, &game).await,
+        "the user never saw the shortcut's arguments"
+    );
 }
 
 #[tokio::test]
@@ -263,4 +269,103 @@ async fn other_files_still_go_through_create_from_path() {
         .expect("create from path");
     assert_eq!(game.name, "Game");
     assert!(!game.matchers.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shortcut_to_just_the_program_starts_confirmed() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = exe(&dir, "game.x86_64");
+    let folder = path_text(dir.path());
+    for (name, entry) in [
+        ("a.desktop", desktop_entry(&format!("{program} %U"))),
+        (
+            "b.desktop",
+            format!("{}Path={folder}\n", desktop_entry(&program)),
+        ),
+    ] {
+        let path = write(&dir, name, entry.as_bytes());
+        let (game, _) = core
+            .games()
+            .create_from_shortcut(&path, ShortcutFormat::Desktop)
+            .await
+            .expect("create from shortcut");
+        assert!(default_is_confirmed(&core, &game).await, "{name}");
+        // Delete it, so the next one is no duplicate.
+        core.games().delete(game.id).await.expect("delete");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shortcut_with_another_working_folder_starts_unconfirmed() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let program = exe(&dir, "game.x86_64");
+    let entry = format!(
+        "{}Path={}\n",
+        desktop_entry(&program),
+        path_text(elsewhere.path())
+    );
+    let path = write(&dir, "Game.desktop", entry.as_bytes());
+    let (game, _) = core
+        .games()
+        .create_from_shortcut(&path, ShortcutFormat::Desktop)
+        .await
+        .expect("create from shortcut");
+    assert_eq!(kinds(&game), [MatcherKind::ExeName, MatcherKind::ExeFolder]);
+    assert!(!default_is_confirmed(&core, &game).await);
+}
+
+/// `.lnk` files are added on Windows only, so the decision itself is tested here on every
+/// platform: a Windows program that runs its arguments (an installer from a URL, a script host)
+/// is no wrapper, but its arguments keep it unconfirmed.
+#[test]
+fn a_lnk_with_arguments_is_never_confirmed_from_the_pick() {
+    use crate::shortcuts::tests::{LNK_PROGRAMS_THAT_RUN_THEIR_ARGUMENTS, Lnk, parse_lnk};
+    let config_of = |target: &ShortcutTarget| match target {
+        ShortcutTarget::Executable {
+            path,
+            arguments,
+            working_directory,
+            ..
+        } => NewLaunchConfig {
+            name: DEFAULT_CONFIG_NAME.to_owned(),
+            kind: LaunchKind::Executable,
+            target: path.clone(),
+            launch_arguments: arguments.clone(),
+            working_directory: working_directory.clone().or_else(|| parent_folder(path)),
+        },
+        ShortcutTarget::Uri { .. } => panic!("not an executable"),
+    };
+    for (program, arguments) in LNK_PROGRAMS_THAT_RUN_THEIR_ARGUMENTS {
+        let shortcut = parse_lnk(&Lnk::to(program).arguments(arguments).build()).unwrap();
+        let config = config_of(&shortcut.target);
+        assert_eq!(
+            shortcut_confirmation(&shortcut.target, &config),
+            Confirmed::No,
+            "{program}"
+        );
+        // The same program without arguments is what picking it would give.
+        let shortcut = parse_lnk(&Lnk::to(program).build()).unwrap();
+        let config = config_of(&shortcut.target);
+        assert_eq!(
+            shortcut_confirmation(&shortcut.target, &config),
+            Confirmed::ByNativePick,
+            "{program}"
+        );
+    }
+    let uri = ShortcutTarget::Uri {
+        uri: "steam://rungameid/570".to_owned(),
+    };
+    let config = NewLaunchConfig {
+        name: DEFAULT_CONFIG_NAME.to_owned(),
+        kind: LaunchKind::Uri,
+        target: "steam://rungameid/570".to_owned(),
+        launch_arguments: None,
+        working_directory: None,
+    };
+    assert_eq!(shortcut_confirmation(&uri, &config), Confirmed::No);
 }

@@ -894,11 +894,13 @@ impl Themes {
 /// Reads a theme file for [`Themes::import_file`]. Blocking.
 fn read_theme_file(path: &Path) -> CoreResult<Vec<u8>> {
     let not_a_file = || CoreError::invalid_field("file", "The theme file is not a regular file");
-    // Checked before `open`: opening a FIFO for reading blocks until something writes to it.
+    // Checked before `open`, so a device node or a FIFO is never opened.
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_a_file());
     }
-    let file = std::fs::File::open(path)?;
+    // Opened without blocking and checked again on the handle: a path swapped for a FIFO after
+    // the check above opens at once and is refused here, instead of hanging the import.
+    let file = crate::shortcuts::open_for_reading(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_a_file());
     }

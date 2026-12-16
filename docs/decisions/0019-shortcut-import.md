@@ -102,13 +102,19 @@ working directory if the shortcut names none), and the default matchers above. A
 be launchable, as a picked exe must.
 
 The user picks the shortcut but never sees what it runs. So the config starts **confirmed** (`Confirmed::ByNativePick`,
-[ADR 0018]) only when the target is the game's own program: that is the same as picking the exe. Every other config
-from a shortcut starts **unconfirmed**:
+[ADR 0018]) only when it is exactly what picking the program would give: the game's own program (no wrapper), no
+arguments, and a working directory that is empty or the program's folder. This is the rule of **Locate…**, and the
+core uses one function for both. A target that is "the game's own program" is not enough: the wrapper list decides
+only the default matchers, and a program it does not name can still run what its arguments say (`python3 -c '…'`,
+`nohup sh -c …`, `msiexec /i http://…`). Every other config from a shortcut starts **unconfirmed**:
 
+- The game's own program **with arguments or another working directory**: the first Play shows the native
+  confirmation with the full target, arguments and working directory. The game keeps its default matchers.
 - A **wrapper** executable (`env`, `cmd.exe`, `wine`, a game launcher, a shell, …): the first Play shows the native
   confirmation with the full target, arguments and working directory.
-- A **URI**: a scheme outside the allowlist needs the native confirmation with the full URI on the first Play. An
-  allowlisted scheme opens without one, as always; it is stored unconfirmed too, so that one rule covers every URI.
+- A **URI**: anything but a game launcher's strict game start ([ADR 0018]) needs the native confirmation with the
+  full URI on the first Play. A strict game start (`steam://rungameid/570`) opens without one, as always; it is
+  stored unconfirmed too, so that one rule covers every URI.
 
 After an approval the launcher stores the confirmation hash, as for any config. The launcher refuses a scheme on its
 refused list at launch, confirmed or not.
@@ -146,9 +152,9 @@ reader. The parsers refuse a larger input too, whoever calls them.
   The user can still pick the program itself.
 - A `.lnk` to a shell item without a file path (a Store app) or to a network share is refused.
 - `Terminal=true` in a `.desktop` file is ignored: the launcher starts no terminal.
-- What a shortcut runs is shown before it first runs, unless it is the game's own program: a wrapper or a URI outside
-  the allowlist asks once, in the native dialog. A shortcut to the game's own exe starts at once, as the exe picked
-  directly does.
+- What a shortcut runs is shown before it first runs, unless it is just the game's own program: arguments, another
+  working directory, a wrapper, or a URI that is not a strict game start asks once, in the native dialog. A shortcut
+  to just the game's own exe starts at once, as the exe picked directly does.
 - The icon hint goes to the asset pipeline from one call site in `Games::create_from_picked`.
 
 [ADR 0014]: 0014-file-paths-from-native-pickers.md

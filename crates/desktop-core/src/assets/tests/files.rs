@@ -413,6 +413,28 @@ fn a_fifo_is_refused_without_blocking() {
     assert_eq!(code(local::read_image_file(path)), "validation.invalid");
 }
 
+#[cfg(unix)]
+#[test]
+fn device_nodes_and_folders_are_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for path in [
+        "/dev/null",
+        "/dev/zero",
+        dir.path().to_str().expect("utf-8"),
+    ] {
+        assert_eq!(
+            code(local::icon_from_file(path, 0)),
+            "validation.invalid",
+            "{path}"
+        );
+        assert_eq!(
+            code(local::read_image_file(path)),
+            "validation.invalid",
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn icon_hints_are_checked_as_text() {
     let absolute = if cfg!(windows) {

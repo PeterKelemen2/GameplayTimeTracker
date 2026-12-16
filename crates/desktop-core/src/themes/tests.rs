@@ -819,3 +819,30 @@ async fn import_does_not_block_on_a_fifo() {
     .expect("returns without blocking");
     assert_eq!(result.expect_err("fifo").code(), "validation.invalid");
 }
+
+/// The reader itself: a FIFO, a device node and a folder are refused without blocking and
+/// without reading. A FIFO that slips past the `stat` check opens without blocking
+/// (`O_NONBLOCK`), and the check on the opened handle refuses it.
+#[cfg(unix)]
+#[test]
+fn the_theme_reader_takes_regular_files_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo = dir.path().join("pipe.json");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    for path in [
+        fifo.as_path(),
+        Path::new("/dev/zero"),
+        Path::new("/dev/null"),
+        dir.path(),
+    ] {
+        let error = read_theme_file(path).expect_err("not a regular file");
+        assert_eq!(error.code(), "validation.invalid", "{}", path.display());
+    }
+    // The shared opener does not block on a FIFO either.
+    let file = crate::shortcuts::open_for_reading(&fifo).expect("opens at once");
+    assert!(!file.metadata().expect("fstat").is_file());
+}

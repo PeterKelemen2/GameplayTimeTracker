@@ -5,8 +5,10 @@
 //! text first, like a typed launch target ([ADR 0014]): absolute, no UNC or device path on
 //! Windows, no control or invisible characters. Only then does the core open it:
 //!
-//! - On Linux the file is opened without blocking and must be a regular file, so a FIFO cannot hang
-//!   the reader.
+//! - The path must name a regular file before it is opened, so a device node is never opened (an
+//!   open alone can have effects on one). On Linux the file is then opened without blocking, and
+//!   the opened handle must be a regular file too, so a FIFO cannot hang the reader and a file
+//!   swapped after the first check is still refused.
 //! - A PE file is read in parts ([`pe`](super::pe)); an image file is read whole, at most
 //!   [`MAX_IMAGE_FILE_BYTES`]; any other file (a native ELF program, a script, an SVG) has no icon
 //!   the core can use.
@@ -31,7 +33,7 @@ use super::decode::{self, Format};
 use super::pe;
 use crate::error::{CoreError, CoreResult};
 use crate::games::validate;
-use crate::shortcuts::IconHint;
+use crate::shortcuts::{IconHint, open_for_reading};
 
 /// The largest image file read: the same cap as an SGDB download.
 pub(crate) const MAX_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
@@ -234,32 +236,23 @@ fn read_up_to(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(filled)
 }
 
-/// Opens a regular file for reading and returns it with its length.
+/// Opens a regular file for reading and returns it with its length. The path is checked with
+/// `stat` first, so a device node, a FIFO or a folder is never opened; the opened handle is
+/// checked again with `fstat`, in case the path changed in between.
 fn open_regular(field: &str, path: &str) -> CoreResult<(File, u64)> {
+    let not_regular = || CoreError::invalid_field(field, "The path is not a regular file");
+    let before = std::fs::metadata(path)
+        .map_err(|error| validate::file_error(field, error, validate::Platform::NATIVE))?;
+    if !before.is_file() {
+        return Err(not_regular());
+    }
     let file = open_for_reading(path)
         .map_err(|error| validate::file_error(field, error, validate::Platform::NATIVE))?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(CoreError::invalid_field(
-            field,
-            "The path is not a regular file",
-        ));
+        return Err(not_regular());
     }
     Ok((file, metadata.len()))
-}
-
-#[cfg(unix)]
-fn open_for_reading(path: &str) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_for_reading(path: &str) -> std::io::Result<File> {
-    File::open(path)
 }
 
 /// The folders searched for icon themes, in order: `$XDG_DATA_HOME/icons` (default

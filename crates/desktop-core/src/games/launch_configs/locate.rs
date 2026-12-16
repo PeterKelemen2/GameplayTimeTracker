@@ -157,10 +157,11 @@ impl LaunchConfigs {
 
             let working_directory = moved_working_directory(&current, &new.picked);
             let confirmed = current.is_confirmed()
-                || (current.launch_arguments.as_deref().is_none_or(is_blank)
-                    && working_directory.as_deref().is_none_or(|directory| {
-                        is_blank(directory) || is_folder_of(&new.picked, directory)
-                    }));
+                || starts_only_the_program(
+                    &new.picked,
+                    current.launch_arguments.as_deref(),
+                    working_directory.as_deref(),
+                );
             let hash = confirmed.then(|| {
                 confirmation_hash(
                     LaunchKind::Executable,
@@ -238,6 +239,24 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|e| CoreError::Internal {
             detail: e.to_string(),
         })
+}
+
+/// Whether a config with these fields starts exactly what picking `program` in a native dialog
+/// would give: no arguments, and a working directory that is empty or the program's own folder
+/// ([ADR 0018]). Then the picked file is all there is to start, and the config may be confirmed
+/// without the launcher's dialog. **Locate…** and a shortcut to the game's own program
+/// (`Games::create_from_shortcut`) share this rule: in both, the user saw the program only, never
+/// the other fields.
+///
+/// [ADR 0018]: ../../../../../docs/decisions/0018-launch-confirmations.md
+pub(crate) fn starts_only_the_program(
+    program: &str,
+    arguments: Option<&str>,
+    working_directory: Option<&str>,
+) -> bool {
+    arguments.is_none_or(is_blank)
+        && working_directory
+            .is_none_or(|directory| is_blank(directory) || is_folder_of(program, directory))
 }
 
 fn is_blank(text: &str) -> bool {

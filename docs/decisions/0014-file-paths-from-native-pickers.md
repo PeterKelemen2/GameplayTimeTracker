@@ -33,9 +33,10 @@ user later starts by clicking Play.
   - no control or Unicode format characters (bidi overrides, zero-width characters)
 - **Launch time (M2).** The launcher trusts no stored launch config:
   - It checks the target again: a regular file, `.exe` on Windows or executable on Linux, no UNC.
-  - It spawns executables with an argument vector, never through a shell, and opens URIs through the OS only for
-    schemes on the allowlist.
-  - Any other scheme, and an executable target that changed since its last confirmed launch, needs a confirmation in
+  - It spawns executables with an argument vector, never through a shell. It opens a URI through the OS without
+    asking only when the whole URI is a game launcher's "start this game" form
+    ([ADR 0018](0018-launch-confirmations.md)).
+  - Any other URI, and an executable target that changed since its last confirmed launch, needs a confirmation in
     a **native** dialog opened from Rust. It shows the full target, arguments and working directory.
   - The core stores the confirmation as a hash of (kind, target, arguments, working directory). It cannot be set over
     IPC, and any change to the config voids it.

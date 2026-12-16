@@ -16,7 +16,8 @@
 //! 6. starts the program detached, or hands the URI to the OS, never through a shell ([`system`]).
 //!
 //! **Confirmation.** It is needed for an executable whose stored confirmation does not match its
-//! current fields, and for a URI whose scheme is neither allowed nor refused. The confirmation is
+//! current fields, and for a URI that is not refused and not a game launcher's strict game start
+//! ([`schemes::policy_for_uri`]), again unless its stored confirmation matches. The confirmation is
 //! the [`confirmation_hash`] of the fields. The shell implements [`LaunchConfirmer`] with a native
 //! dialog opened from Rust; the webview never sees it. Only one confirmation is open at a time: a
 //! launch that would need a second one while the first is open returns
@@ -80,6 +81,9 @@ pub enum ConfirmReason {
     UnconfirmedProgram,
     /// A URI whose scheme is not a known game launcher's.
     UnknownScheme,
+    /// A URI of a game launcher's scheme that is not its strict "start this game" form: it may
+    /// open a web page, pass options to the game, or drive the launcher.
+    LauncherCommand,
 }
 
 /// What a confirmation shows: everything that will start. Every text passed the config checks, so
@@ -248,7 +252,7 @@ impl Launcher {
     ) -> CoreResult<LaunchOutcome> {
         let uri = checked.target;
         let scheme = schemes::scheme_of(&uri).to_ascii_lowercase();
-        match schemes::policy(&scheme) {
+        match schemes::policy_for_uri(&uri) {
             SchemePolicy::Refused => {
                 return Err(CoreError::Launch {
                     failure: LaunchFailure::SchemeRefused,
@@ -263,8 +267,13 @@ impl Launcher {
                 });
             }
             SchemePolicy::Confirm if !config.is_confirmed() => {
+                let reason = if schemes::policy(&scheme) == SchemePolicy::Allowed {
+                    ConfirmReason::LauncherCommand
+                } else {
+                    ConfirmReason::UnknownScheme
+                };
                 let request = ConfirmRequest {
-                    reason: ConfirmReason::UnknownScheme,
+                    reason,
                     game_name: config.game_name.clone(),
                     config_name: config.name.clone(),
                     kind: LaunchKind::Uri,

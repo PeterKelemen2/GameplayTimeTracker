@@ -49,10 +49,20 @@ use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{AssetsChanged, EventBus, GamesChanged};
 use crate::ids::GameId;
+use crate::launcher::confirmation_hash;
 use crate::model::LaunchKind;
 use crate::secrets::Secrets;
 use crate::settings::{self, Settings};
 use crate::shortcuts::IconHint;
+
+/// The fields of a default executable config that its confirmation covers.
+#[derive(sqlx::FromRow)]
+struct DefaultExecutable {
+    target: String,
+    launch_arguments: Option<String>,
+    working_directory: Option<String>,
+    confirmed_hash: Option<Vec<u8>>,
+}
 
 /// The most search results returned to the UI.
 pub const MAX_SGDB_CANDIDATES: usize = 20;
@@ -274,16 +284,33 @@ impl Assets {
         .ok_or_else(|| CoreError::not_found(Entity::Game, game_id))
     }
 
-    /// The target of the game's default launch config, if it is an executable.
-    async fn default_executable(&self, game_id: GameId) -> CoreResult<Option<String>> {
-        Ok(sqlx::query_scalar(
-            "SELECT target FROM game_launch_config
-             WHERE game_id = ?1 AND is_default = 1 AND kind = ?2",
+    /// The default launch config's executable, if the game has one, and whether its stored
+    /// confirmation matches its current fields.
+    ///
+    /// The page can set a config's target to any path over IPC (`launch_configs_update`), and an
+    /// icon read from it ends up as pixels the page can read. So the icon is read only from a
+    /// target the user chose or approved natively: picked, located, or confirmed in the
+    /// launcher's dialog ([ADR 0014], [ADR 0020]). Any change over IPC voids the confirmation.
+    async fn default_executable(&self, game_id: GameId) -> CoreResult<Option<(String, bool)>> {
+        let row: Option<DefaultExecutable> = sqlx::query_as(
+            "SELECT target, launch_arguments, working_directory, confirmed_hash
+                 FROM game_launch_config
+                 WHERE game_id = ?1 AND is_default = 1 AND kind = ?2",
         )
         .bind(game_id)
         .bind(LaunchKind::Executable)
         .fetch_optional(&self.inner.pool)
-        .await?)
+        .await?;
+        Ok(row.map(|row| {
+            let current = confirmation_hash(
+                LaunchKind::Executable,
+                &row.target,
+                row.launch_arguments.as_deref(),
+                row.working_directory.as_deref(),
+            );
+            let confirmed = row.confirmed_hash.as_deref() == Some(current.as_slice());
+            (row.target, confirmed)
+        }))
     }
 
     /// Fetches or makes images of a game (`assets_refresh`).
@@ -295,8 +322,9 @@ impl Assets {
     ///   if SGDB has no game, icon or hero for it; any other `sgdb.*` code of the client;
     ///   `assets.invalid_image` if neither download could be used
     /// - [`IconFromExe`](RefreshMode::IconFromExe): `assets.no_image` if the game has no
-    ///   executable or icon hint, or it holds no icon; `validation.invalid` (field `icon`) if
-    ///   the file is missing; `assets.invalid_image` for a damaged icon
+    ///   executable or icon hint, its executable is not confirmed (changed over IPC and not yet
+    ///   approved in the launcher's dialog), or it holds no icon; `validation.invalid` (field
+    ///   `icon`) if the file is missing; `assets.invalid_image` for a damaged icon
     /// - [`HeroFromIcon`](RefreshMode::HeroFromIcon): `assets.no_image` without an icon
     pub async fn refresh(&self, game_id: GameId, mode: RefreshMode) -> CoreResult<RefreshOutcome> {
         let _lock = self.inner.locks.lock(game_id).await;
@@ -630,8 +658,9 @@ impl Assets {
         self.save(game_id, kind, png).await
     }
 
-    /// The icon of the game's stored icon hint, else of its default executable. Call it with the
-    /// game's lock held.
+    /// The icon of the game's stored icon hint, else of its default executable if that is
+    /// confirmed ([`default_executable`](Self::default_executable)). Call it with the game's lock
+    /// held. The hint comes only from a shortcut the user picked natively; no IPC command sets it.
     async fn icon_from_exe(&self, game_id: GameId) -> CoreResult<RefreshOutcome> {
         let row = self.game_row(game_id).await?;
         let mut sources: Vec<IconSource> = row
@@ -640,11 +669,19 @@ impl Assets {
             .and_then(IconSource::from_stored)
             .into_iter()
             .collect();
-        if let Some(target) = self.default_executable(game_id).await? {
-            sources.push(IconSource::File {
+        match self.default_executable(game_id).await? {
+            Some((target, true)) => sources.push(IconSource::File {
                 path: target,
                 index: 0,
-            });
+            }),
+            Some((_, false)) if sources.is_empty() => {
+                tracing::debug!(%game_id, "not reading an unconfirmed launch target for an icon");
+                return Err(CoreError::NoImage {
+                    reason: "The game's program is not confirmed yet: start it once with Play, \
+                             then try again",
+                });
+            }
+            Some((_, false)) | None => {}
         }
         let png =
             blocking(move || decode::finish(local::first_icon(&sources)?, ImageKind::Icon)).await?;

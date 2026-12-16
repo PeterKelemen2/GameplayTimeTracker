@@ -355,22 +355,26 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 | `uri`        | Opens a URI through the OS (`steam://rungameid/…`, `heroic://…`). Tracking then depends only on matchers. |
 
 - **URI schemes** ([ADR 0018]). The OS hands a URI to whatever program registered its scheme, and some built-in
-  handlers are dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens schemes from an allowlist of game
-  launchers without asking: `steam`, `heroic`, `com.epicgames.launcher`, `lutris`, `itch`, `uplay`, `goggalaxy`,
-  `origin2`, `origin`, `battlenet`, `amazon-games`. It never opens a refused list of schemes that run code or open
+  handlers are dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens a game launcher's URI without asking
+  only when the whole URI is that launcher's strict "start or show this game" form, with nothing after the ID
+  (`steam://rungameid/<digits>`, `steam://run/<digits>`, `heroic://launch/<runner>/<app>`, `lutris:rungameid/<digits>`,
+  …; the list is in [ADR 0018]). Every other URI of a launcher scheme (`steam://openurl/…`, `steam://run/<id>//<args>`)
+  asks like an unknown scheme, and so does every Epic, EA and Origin URI, which have no strict form. It never opens a refused list of schemes that run code or open
   files (`ms-msdt`, `search-ms`, `shell`, `file`, …), not even after a confirmation (`launcher.scheme_refused`). Any
   other scheme, `http` and `https` included, needs a one-time confirmation for each launch config, and the
   confirmation shows the full URI. Linux opens it with `xdg-open` and the URI as its only argument; Windows with
   `ShellExecuteW`.
 - **Confirmation** ([ADR 0014], [ADR 0018]). Any confirmation the launcher asks for is a native dialog opened from
-  Rust, modal to the main window, never a webview modal. It is needed for a scheme outside the allowlist, and for an
-  executable whose stored confirmation does not match its current fields. It shows the game, the config, and the full
-  target, the arguments and the working directory, each on its own labelled line. The core stores it in
+  Rust, modal to the main window, never a webview modal. It is needed for a URI that is not a strict game start, and
+  for any config whose stored confirmation does not match its current fields. It shows the full target, the
+  arguments and the working directory, then the game and the config, each on its own labelled line. The core stores it in
   `confirmed_hash` as a SHA-256 over the config's kind, target, arguments and working directory, each length-prefixed.
   It cannot be read or set over IPC, and any change through `launch_configs_update` clears it.
   - A config that Rust creates from a native pick (the default config of `games_add_via_picker`) starts confirmed.
-    From a picked shortcut, only a config that starts the game's own program does; a wrapper or a URI starts
-    unconfirmed, because the user never saw what the shortcut runs ([ADR 0019]). A config created over IPC starts
+    From a picked shortcut, only a config that is exactly what picking its program would give does: the game's own
+    program, no arguments, and a working directory that is empty or the program's folder (the **Locate…** rule).
+    Arguments, another folder, a wrapper or a URI start unconfirmed, because the user never saw what the shortcut
+    runs ([ADR 0019]). A config created over IPC starts
     unconfirmed. **Locate…** keeps or gives a confirmation under the rule in [Missing executable](#missing-executable).
   - Only one confirmation is open at a time. A declined confirmation returns the outcome `declined`, which is no
     error.
@@ -402,8 +406,9 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   - Every value gets the text checks of a typed launch config ([§ Webview hardening](#webview-hardening)). The files
     are read with a cap: 1 MiB for `.lnk`, 64 KiB for `.url` and `.desktop`.
   - The game is named after the `.desktop` `Name`, else the shortcut's file name. Its one default config starts
-    confirmed only if it starts the game's own program, like a picked exe's. A wrapper asks on the first Play, with
-    the full target, arguments and working directory; a URI asks if its scheme is outside the allowlist.
+    confirmed only if it is what picking the program would give (no wrapper, no arguments, no other working
+    directory). Anything else asks on the first Play, with the full target, arguments and working directory; a URI
+    asks unless it is a strict game start.
   - A shortcut to the game's own exe gets the default matchers of a picked exe ([§ Matchers](#matchers)), and the same
     duplicate check. A wrapper (`env`, `flatpak`, `wine`, `gamemoderun`, a game launcher, a shell) or a URI gets no
     matcher and no duplicate check. While such a game has no matcher, the game page says why
@@ -517,7 +522,10 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
    to the wrong shared stats.
 2. **Local icon** (the mode `icon_from_exe`). First the icon hint of the shortcut the game was added from, kept in
-   `game.icon_source` ([ADR 0019], [ADR 0020]); then the default launch config's executable.
+   `game.icon_source` ([ADR 0019], [ADR 0020]); then the default launch config's executable, but only while its
+   stored confirmation matches its fields (picked, located, or approved in the launcher's dialog). The page can set
+   a target over IPC, and the icon's pixels reach the page, so an unconfirmed target is not read
+   (`assets.no_image`).
    - A PE file (`.exe`, `.dll`, also on Linux) is read with `pelite`: the group icon at the hint's index (the first
      group without one), and in it the largest entry, then the highest bit depth. The core reads only the headers
      (64 KiB) and the resource section (at most 32 MiB), never the whole file and never through a memory map. Each
@@ -528,8 +536,9 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    - An icon theme name (from a `.desktop` file, Linux only) is looked up in the `hicolor` theme, PNG sizes from
      512×512 down to 32×32, under `$XDG_DATA_HOME/icons` and at most 16 `$XDG_DATA_DIRS` entries, then
      `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
-   - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]),
-     and a file is opened without blocking and must be a regular file.
+   - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]).
+     It must name a regular file before it is opened, so a device node is never opened; then it is opened without
+     blocking, and the opened handle must be a regular file too.
 3. **Generated hero** (the mode `hero_from_icon`). `assets::hero::generate` makes a 1920×620 banner from the stored icon. This
    reproduces v2's "Hero Local" option in Rust with the `image` crate:
 

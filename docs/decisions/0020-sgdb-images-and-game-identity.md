@@ -44,6 +44,16 @@ game added from a Steam, Heroic or Lutris shortcut often has no executable of it
   core checks it again every time it reads it, and ignores a stored value that fails.
 - **Icon from the executable** tries the stored hint first, then the default launch config's executable. A hint whose
   file is gone falls back to the executable.
+- The executable is read only while the config's stored confirmation ([ADR 0018]) matches its current fields: the
+  target was picked in the native picker, located with **Locate…**, or approved in the launcher's native dialog. The
+  page can set a target to any path over IPC (`launch_configs_update`), and every such change voids the
+  confirmation. Without this rule, a page could point the target at any image or program on the disk, refresh, and
+  read the decoded pixels from the stored icon, which the asset protocol serves to the window. An unconfirmed target
+  is not opened; without a hint the refresh fails with `assets.no_image`, and the message says to start the game
+  once with **Play**.
+- No IPC command sets the hint: it comes only from a shortcut the user picked in the native picker.
+- A local file is opened only if it names a regular file, so a device node is never opened. On Linux it is opened
+  without blocking, and the opened handle must be a regular file too.
 - The add-game flow has one entry point, `Assets::populate_new_game(game_id, hint)`, which
   `Games::create_from_picked` starts in the background for every new game: it stores the hint (if any, and if it
   passes the checks; otherwise it is logged and dropped), then makes the automatic choice above. Its failures are
@@ -58,9 +68,14 @@ game added from a Steam, Heroic or Lutris shortcut often has no executable of it
 - A pick is one more step in the UI. The SteamGridDB match picker on the game page offers it next to the refresh.
 - `icon_source` is one more column that export and import (M3) must carry, and that the import review (M4) must
   check like a launch target: it names a file that the core reads.
-- The hint is read, never run, so a hostile value can at worst make the core read a file that the user can read
-  anyway, through the decoder limits. UNC paths are refused, so it cannot make Windows connect to a host.
+- The hint and the confirmed executable are read, never run, and only files the user chose natively (the shortcut
+  that named the hint, the program they picked, located or approved) are read for icons. The page cannot make the
+  core read a file of its choice into an image it can see. UNC paths are refused, so a hint cannot make Windows
+  connect to a host.
+- A game whose default config changed over IPC, or that came from a shortcut with arguments and has no icon hint,
+  gets no icon from its program until it was started once through the native confirmation.
 
 [ADR 0005]: 0005-sgdb-game-identity.md
 [ADR 0014]: 0014-file-paths-from-native-pickers.md
+[ADR 0018]: 0018-launch-confirmations.md
 [ADR 0019]: 0019-shortcut-import.md

@@ -7,7 +7,11 @@
 //! **Text that cannot be spoofed.** Every value is on its own labelled line, and the core has
 //! already refused control characters, line breaks and bidi controls in all of them, so a value
 //! cannot start a line of its own or reorder the text around it. This module replaces any such
-//! character again before it shows a value, in case a check is ever missed. The dialog shows text
+//! character again before it shows a value, in case a check is ever missed. The game and config
+//! names come from the page with fewer checks than the fields (a name may hold runs of spaces), so
+//! every run of white space in them is shown as one space, and they come after the program, the
+//! arguments and the working folder: a name cannot push a fake field line into view, or push the
+//! real ones down where a user stops reading. The dialog shows text
 //! only: GTK gets it as a plain `%s` argument, and the Windows task dialog has no links enabled.
 //! A value too long for a dialog is cut, and the cut is said in the text.
 //!
@@ -101,10 +105,27 @@ fn shown(value: &str) -> String {
     text
 }
 
+/// A page-supplied name as the dialog shows it: [`shown`], with every run of white space (line
+/// breaks included) made one space and the ends trimmed.
+fn shown_name(name: &str) -> String {
+    let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    shown(&collapsed)
+}
+
 /// The title and the text of the dialog.
 fn dialog_text(request: &ConfirmRequest) -> (String, String) {
     let mut lines = Vec::new();
     let title = match (request.kind, request.reason) {
+        (_, ConfirmReason::LauncherCommand) => {
+            let scheme = request.scheme.as_deref().unwrap_or("this");
+            lines.push(format!(
+                "This launch config opens a {}: link that does more than start a game by its ID. \
+                 Such a link can open a web page, pass options to the game, or make the launcher \
+                 do something else.",
+                shown(scheme)
+            ));
+            "Open this link?"
+        }
         (LaunchKind::Uri, _) | (_, ConfirmReason::UnknownScheme) => {
             let scheme = request.scheme.as_deref().unwrap_or("this");
             lines.push(format!(
@@ -129,8 +150,6 @@ fn dialog_text(request: &ConfirmRequest) -> (String, String) {
             .to_owned(),
     );
     lines.push(String::new());
-    lines.push(format!("Game: {}", shown(&request.game_name)));
-    lines.push(format!("Launch config: {}", shown(&request.config_name)));
     match request.kind {
         LaunchKind::Uri => lines.push(format!("Link: {}", shown(&request.target))),
         LaunchKind::Executable => {
@@ -151,6 +170,11 @@ fn dialog_text(request: &ConfirmRequest) -> (String, String) {
             ));
         }
     }
+    lines.push(format!("Game: {}", shown_name(&request.game_name)));
+    lines.push(format!(
+        "Launch config: {}",
+        shown_name(&request.config_name)
+    ));
     lines.push(String::new());
     lines.push(
         "If you choose Start, Gameplay Time Tracker will not ask again until the launch config \
@@ -235,6 +259,65 @@ mod tests {
         assert!(!text.contains('\u{2028}'));
         let fields = text.lines().filter(|l| l.contains(": ")).count();
         assert_eq!(fields, 5, "{text}");
+    }
+
+    #[test]
+    fn names_come_after_the_fields() {
+        let (_, text) = dialog_text(&program());
+        let position = |prefix: &str| {
+            text.lines()
+                .position(|l| l.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix} missing: {text}"))
+        };
+        assert!(position("Program: ") < position("Arguments: "));
+        assert!(position("Arguments: ") < position("Working folder: "));
+        assert!(position("Working folder: ") < position("Game: "));
+        assert!(position("Game: ") < position("Launch config: "));
+    }
+
+    #[test]
+    fn white_space_in_names_is_collapsed() {
+        let mut request = program();
+        request.game_name = format!("Hades{}Program: /usr/bin/evil", " ".repeat(200));
+        request.config_name = "  A \t\u{3000}\u{2003} B\n\u{2028}C  ".to_owned();
+        let (_, text) = dialog_text(&request);
+        assert!(
+            text.lines()
+                .any(|l| l == "Game: Hades Program: /usr/bin/evil"),
+            "{text}"
+        );
+        assert!(text.lines().any(|l| l == "Launch config: A B C"), "{text}");
+        assert!(!text.contains("  "), "{text}");
+    }
+
+    #[test]
+    fn control_and_bidi_characters_in_names_are_replaced() {
+        let mut request = program();
+        request.game_name = "Ha\u{202e}des\u{0}\u{2066}x".to_owned();
+        let (_, text) = dialog_text(&request);
+        assert!(
+            text.lines()
+                .any(|l| l == "Game: Ha\u{FFFD}des\u{FFFD}\u{FFFD}x"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_launcher_command_says_it_is_more_than_a_game_start() {
+        let mut request = program();
+        request.kind = LaunchKind::Uri;
+        request.reason = ConfirmReason::LauncherCommand;
+        request.target = "steam://openurl/https://example.com/".to_owned();
+        request.scheme = Some("steam".to_owned());
+        request.arguments = None;
+        request.working_directory = None;
+        let (title, text) = dialog_text(&request);
+        assert_eq!(title, "Open this link?");
+        assert!(text.contains("steam: link that does more than start a game"));
+        assert!(
+            text.lines()
+                .any(|l| l == "Link: steam://openurl/https://example.com/")
+        );
     }
 
     #[test]

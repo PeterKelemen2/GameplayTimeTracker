@@ -306,17 +306,27 @@ pub fn read_capped(path: &str, max_bytes: u64) -> CoreResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Opens a file for reading without blocking on it: on Linux with `O_NONBLOCK`, so a FIFO opens
+/// at once instead of waiting for a writer, and `O_NOCTTY`, so a terminal never becomes GTT's.
+/// The caller must still check that the handle is a regular file (`fstat` through
+/// [`File::metadata`](std::fs::File::metadata)) before it reads. Shared by every reader of a
+/// path that came from outside: shortcuts, local icons and images, theme files.
 #[cfg(unix)]
-fn open_for_reading(path: &str) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_for_reading(
+    path: impl AsRef<std::path::Path>,
+) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
 }
 
+/// See the Linux version. Windows has no FIFOs to hang on through a file path.
 #[cfg(not(unix))]
-fn open_for_reading(path: &str) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_for_reading(
+    path: impl AsRef<std::path::Path>,
+) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
