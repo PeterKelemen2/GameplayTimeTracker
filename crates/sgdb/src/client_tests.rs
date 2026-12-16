@@ -283,7 +283,16 @@ async fn connection_refused_is_a_network_error() {
     )
     .unwrap();
     let error = client.search("x").await.unwrap_err();
-    assert_eq!(error, SgdbError::Network);
+    // Windows retries a refused connection for about two seconds, so the connect timeout of the
+    // test limits can fire first. Either way the user sees a network problem, not a crash.
+    if cfg!(windows) {
+        assert!(
+            matches!(error, SgdbError::Network | SgdbError::Timeout),
+            "{error:?}"
+        );
+    } else {
+        assert_eq!(error, SgdbError::Network);
+    }
     assert_safe(&error);
 }
 
