@@ -4,6 +4,7 @@
 //! [ADR 0019]: ../../../../../docs/decisions/0019-shortcut-import.md
 
 use super::*;
+#[cfg(unix)]
 use crate::launcher::args::split_native;
 use crate::shortcuts::{IconHint, MAX_TEXT_SHORTCUT_BYTES};
 

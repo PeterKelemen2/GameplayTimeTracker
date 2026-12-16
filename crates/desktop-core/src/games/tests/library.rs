@@ -745,6 +745,8 @@ async fn file_errors_that_the_path_causes_are_validation_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
     let base = path_text(dir.path());
     let sep = std::path::MAIN_SEPARATOR;
+    // Only the Unix cases below add to the list.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut paths = vec![
         // A name longer than any file system allows.
         format!("{base}{sep}{}.exe", "a".repeat(300)),
