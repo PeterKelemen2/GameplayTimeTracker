@@ -43,6 +43,11 @@ libc = "0.2.191"
 windows-sys = "0.61.2"
 tempfile = "3"
 
+# SteamGridDB client: rustls with reqwest's default aws-lc-rs provider (post-quantum key exchange;
+# rustls deprecates its `ring` provider for lacking it). No OpenSSL, no gzip, no cookies, no system
+# proxy lookup: the client only talks to SGDB and its CDN.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+
 # Shared
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"

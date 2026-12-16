@@ -335,6 +335,34 @@ also set a custom image file.
   memory). A broken or hostile file, such as a decompression bomb, then cannot exhaust memory.
 - SGDB downloads stop after 20 MiB.
 
+**SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy will use it
+too. Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
+user's key through one interface. The client treats every response as untrusted input:
+
+- **Key.** The API key goes only in the `Authorization: Bearer` header, marked sensitive. It is never in a URL, a
+  log line, an error message or a `Debug` output. Image downloads do not send it.
+- **TLS.** rustls with the platform certificate store (no OpenSSL). The API base URL is a constant,
+  `https://www.steamgriddb.com/api/v2/`. Only test builds can set another base URL or use plain HTTP, and then only
+  to loopback.
+- **Image hosts.** An image URL must use HTTPS, the default port and no user info. Its host must be exactly
+  `cdn2.steamgriddb.com` (the CDN of current assets) or `cdn.steamgriddb.com` (the older CDN name of some old
+  assets). The client does not trust a URL because the API sent it: it checks the URL when it reads a list, before
+  the download, at each redirect and on the final URL. A list item with another host is dropped.
+- **Redirects.** API calls follow no redirects. A download follows at most 3, each to an allowed host.
+- **Caps.** API JSON: 2 MiB. Images: 20 MiB. The client refuses a larger `Content-Length` before it reads the body,
+  and it counts the bytes of the stream, so a false length cannot pass the cap.
+- **Timeouts.** Connect 10 s, API call 20 s, download 60 s. Each limit covers the whole call, the body included.
+- **Filters.** Lists ask for static images with no NSFW, humor or epilepsy flag. Icons are PNG or ICO, heroes PNG,
+  JPEG or WebP. The client checks each item again and drops the items that fail. A download must have an allowed
+  `Content-Type`, and its first bytes must match an allowed format. The client does not decode the image.
+- **Best image.** Icon: square first, then the largest, then PNG before ICO, then the SGDB score. Hero: the aspect
+  ratio nearest to 1920×620, then a width of at least 1920 (the smallest such), then the score.
+- **Errors** have stable codes: `sgdb.unauthorized`, `sgdb.not_found`, `sgdb.rate_limited` (with `Retry-After`),
+  `sgdb.timeout`, `sgdb.network`, `sgdb.too_large`, `sgdb.disallowed_host`, `sgdb.disallowed_scheme`,
+  `sgdb.bad_response`, `sgdb.server_error` and `sgdb.invalid_input`. Their text has no key and no URL.
+- **Search terms** are trimmed and can be at most 100 characters long, with no control characters. The term is
+  sent as one percent-encoded path segment.
+
 ## Settings
 
 Settings are typed in Rust. A registry declares, for each setting, its key, scope, type, default value and
