@@ -17,7 +17,7 @@ Table local_users {
   avatar_path varchar [null, note: 'relative to images/']
   avatar_updated_at timestamp [null]
   is_deleted boolean [not null, default: false]
-  active_theme_profile_id uuid [null]
+  active_theme_profile_id uuid [null, note: 'NULL = System: built-in Dark or Light, following the OS']
   last_startup_at timestamp
   created_at timestamp [not null]
   updated_at timestamp
@@ -261,7 +261,8 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 ## Notes
 
 - **Circular reference.** `local_users.active_theme_profile_id` and `theme_profile.local_user_id` refer to each
-  other. Insert the user first with a `NULL` theme, seed the built-in themes, then set the active theme.
+  other. Insert the user first with a `NULL` theme, then seed the built-in themes. A new install keeps `NULL`, which
+  means System mode ([ADR 0017]).
 - **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
   and history survive an accidental delete. Purging is a separate action that the user must confirm.
 - **Hash cache for backups.** The previous snapshot's `(relative_path, size, mtime) → sha256` rows act as the hash
@@ -272,3 +273,4 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
+[ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md

@@ -1,6 +1,6 @@
 # 0012: The Dark theme keeps v2's footer colors below AA, for now
 
-**Status:** Accepted (2026-12-15)
+**Status:** Superseded by [0017](0017-built-in-dark-and-light-themes.md) (2026-12-16)
 
 ## Context
 

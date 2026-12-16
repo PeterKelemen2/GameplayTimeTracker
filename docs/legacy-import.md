@@ -129,8 +129,8 @@ the entry's `exePath` matches an existing launch config. Running the import twic
 | `Display Type`                 | `ui.layout`                               | Serialized as a number: `0` horizontal, `1` vertical, `2` compact      |
 | `Saving Frequency`             | dropped                                   | Every change is now written as it happens                             |
 | `Remote Saving Enabled`, `Remote Machine` | **not imported**               | The SFTP remote is replaced by GTT Cloud. The importer never copies the stored password; the summary tells the user it was left behind in `settings.json`. |
-| `Theme List`                   | one `theme_profile` per theme             | Themes named `Dark` or `Pink` are imported as `Dark (v2)` and `Pink (v2)`, so they do not clash with the built-in themes |
-| `Current Theme`                | `local_users.active_theme_profile_id`     | Matched by `Theme Name`                                               |
+| `Theme List`                   | one `theme_profile` per theme             | Themes named `Dark` or `Light` are imported as `Dark (v2)` and `Light (v2)`, so they do not clash with the built-in themes. `Pink` keeps its name ([ADR 0017]) |
+| `Current Theme`                | `local_users.active_theme_profile_id`     | Matched by `Theme Name`. This pins the theme and ends System mode     |
 
 ### Theme colors
 
@@ -154,7 +154,8 @@ The importer must move the alpha byte from the front to the back.
 | `Shadow`          | `shadow`         |
 | `Transparent`     | dropped          |
 
-New tokens with no v2 equivalent take their values from the built-in `Dark` theme.
+New tokens with no v2 equivalent take their values from the built-in theme with the same color scheme: `Light` for a
+theme with a light background, `Dark` otherwise ([desktop.md § Themes](architecture/desktop.md#themes)).
 
 ## Testing
 
@@ -175,3 +176,4 @@ and test the importer against each of them. The fixtures should include:
 
 [ADR 0009]: decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: decisions/0010-rankings-count-every-source.md
+[ADR 0017]: decisions/0017-built-in-dark-and-light-themes.md

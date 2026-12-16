@@ -75,6 +75,8 @@ Rules:
 - Reduced motion turns on when the theme sets `motion.enabled = false`, when the user turns on `ui.reduced_motion`, or
   when the OS reports `prefers-reduced-motion`. It replaces v2's "Performance Mode".
 - Theme changes apply live, with no reload.
+- The engine sets `color-scheme: light` or `color-scheme: dark` on `:root`, from the theme's background
+  ([desktop.md § Themes](desktop.md#themes)), so scrollbars, selects and other native controls match the theme.
 
 The cloud web UI uses the same engine with a fixed default theme. Per-user web themes are out of scope for v1.
 
@@ -108,9 +110,20 @@ Each one is a separate card component that takes the same props. The setting `ui
 ## Accessibility baseline
 
 - Every action works with the keyboard, and focus rings stay visible.
-- Each theme meets WCAG AA contrast for body text. The theme editor warns when a color pair fails. `Dark` has two
-  pairs that pass only for large text ([ADR 0012]).
+- Each built-in theme meets WCAG AA contrast for every pair below, at any text size ([ADR 0017]). The pairs are data
+  next to `tokens.ts`. A test checks the built-in themes against them, and the theme editor warns when a pair in a
+  custom theme fails.
+
+  | Foreground                                  | Background                                         | Minimum |
+  |---------------------------------------------|----------------------------------------------------|---------|
+  | `text`, `textMuted`, `running`              | `background`, `surface`, `cardStart`, `cardEnd`    | 4.5:1   |
+  | `button` (the link color)                   | `background`, `surface`                            | 4.5:1   |
+  | `buttonText`                                | `button`, `buttonPositive`, `buttonNegative`       | 4.5:1   |
+  | `footerText`                                | `footer`                                           | 4.5:1   |
+  | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
+
+  A new token that is drawn as text or as a meaningful mark on another token adds its pairs here.
 - Icon-only buttons have an `aria-label`.
 
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
-[ADR 0012]: ../decisions/0012-dark-footer-contrast-accepted.md
+[ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md

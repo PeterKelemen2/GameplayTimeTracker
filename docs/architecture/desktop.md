@@ -354,7 +354,7 @@ v2's "Saving Frequency" setting is gone. Every change is written to the database
 
 ## Themes
 
-A theme profile is a versioned JSON document in `theme_profile.settings`:
+A theme profile is a versioned JSON document in `theme_profile.settings`. This example is the built-in `Dark` theme:
 
 ```jsonc
 {
@@ -364,14 +364,14 @@ A theme profile is a versioned JSON document in `theme_profile.settings`:
     "cardStart": "#414769",
     "cardEnd": "#2E324A",
     "text": "#DAE4FF",
-    "textMuted": "#9AA3C7",
+    "textMuted": "#B0B8D9",
     "progressStart": "#89ACF2",
     "progressEnd": "#B7BDF8",
     "running": "#C3E88D",
     "button": "#3BC9E3",
     "buttonPositive": "#90EE90",
     "buttonNegative": "#ED0C0C",
-    "footer": "#3377A6",
+    "footer": "#2C6893",
     "footerText": "#DAE4FF",
     "shadow": "#151515"
     // …one entry per themable surface; see frontend.md for the full token list
@@ -384,6 +384,9 @@ A theme profile is a versioned JSON document in `theme_profile.settings`:
 
 - The core validates the document against the current version and migrates older versions forward. Unknown keys are
   dropped, and missing keys take the built-in default.
+- **Built-in default.** A missing or invalid value comes from the built-in theme with the same `color-scheme` as the
+  document: `Light` when the document's background is light, `Dark` otherwise (see **Color scheme** below). If the
+  background itself is missing or invalid, the document is dark and takes `Dark`'s values.
 - **Value validation.** The core also checks each value, not only each key:
   - colors must match `#RGB`, `#RRGGBB` or `#RRGGBBAA`
   - numbers must be inside their range
@@ -392,10 +395,21 @@ A theme profile is a versioned JSON document in `theme_profile.settings`:
   A value that fails takes the built-in default. Values become CSS custom properties. A free-form string such as
   `red; background: url(https://…)` could load remote content or style things it should not. Theme files can be at
   most 256 KiB.
-- The built-in themes `Dark` and `Pink`, ported from v2, are seeded and read-only. To change one, the user duplicates
-  it.
-- `local_users.active_theme_profile_id` selects the active theme. The UI turns the document into CSS custom
-  properties ([frontend.md § Theming](frontend.md#theming)).
+- **Built-in themes** ([ADR 0017]). `Dark` (v2's dark theme, with two colors changed to meet AA) and `Light` are
+  seeded and read-only. They are re-seeded on upgrade, and each has a fixed UUID. To change one, the user duplicates
+  it. Both documents live in `packages/ui/src/theme/builtin/` (`dark.json`, `light.json`). The UI imports them, and
+  the core embeds them with `include_str!`, so both sides read one source.
+- **Active theme.** `local_users.active_theme_profile_id` selects the active theme. The UI turns the document into CSS
+  custom properties ([frontend.md § Theming](frontend.md#theming)).
+- **System mode.** `NULL` means System: the app shows `Dark` or `Light`, whichever matches the OS setting, and
+  switches live when the OS setting changes. A new install starts in System mode. Picking a theme pins it, and the
+  **System** entry in the theme picker sets the value back to `NULL`. The shell reads the OS setting from Tauri's
+  window `theme()` and `ThemeChanged` event, not from the webview, and shows `Dark` when the OS setting is unknown.
+- **Color scheme.** A theme is light when its background has a relative luminance above 0.179 (black text then has
+  more contrast on it than white text), and dark otherwise. The theme engine sets `color-scheme` on `:root` to match,
+  so native controls follow the theme. The shell sets the native window theme to the same value (in System mode it
+  sets none), and gives the window the theme's background color before the window is shown, so a light theme never
+  opens with a dark frame.
 - The user can export a theme to a `.gtt-theme.json` file and import it. Theme files contain no secrets and no paths.
 
 ## Local save backups
@@ -513,3 +527,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
 [ADR 0016]: ../decisions/0016-most-specific-matcher-wins.md
+[ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
