@@ -36,6 +36,7 @@ use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
+use desktop_core::stats::{DailyStats, StatsTotals};
 use desktop_core::themes::{ActiveTheme, ImportedTheme, ThemePatch, ThemeProfile, ThemeSummary};
 use tauri::{State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
@@ -88,6 +89,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         assets_clear,
         assets_sgdb_search,
         assets_set_sgdb_id,
+        stats_daily,
+        stats_totals,
     ]
 }
 
@@ -497,6 +500,27 @@ pub(crate) async fn assets_set_sgdb_id(
 ) -> IpcResult<GameDetail> {
     ipc(core.assets().set_sgdb_id(game_id, sgdb_id).await)?;
     ipc(core.games().get(game_id).await)
+}
+
+/// Playtime per local day from `from` to `to` (`YYYY-MM-DD`, both included, at most 366 days) in
+/// the IANA zone `time_zone`, for every game or for `game_id` only (ADR 0022). A running session
+/// counts up to the returned `as_of`.
+#[tauri::command]
+pub(crate) async fn stats_daily(
+    core: State<'_, Core>,
+    from: String,
+    to: String,
+    time_zone: String,
+    game_id: Option<GameId>,
+) -> IpcResult<DailyStats> {
+    ipc(core.stats().daily(&from, &to, &time_zone, game_id).await)
+}
+
+/// The all-time totals of every game that is not deleted, and their sum. Ended sessions and
+/// imported playtime only; the UI adds the running time from its clock.
+#[tauri::command]
+pub(crate) async fn stats_totals(core: State<'_, Core>) -> IpcResult<StatsTotals> {
+    ipc(core.stats().totals().await)
 }
 
 #[cfg(test)]

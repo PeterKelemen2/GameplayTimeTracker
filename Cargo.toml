@@ -56,6 +56,14 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # resource section into memory, with caps.
 pelite = { version = "0.10.0", default-features = false, features = ["std"] }
 sgdb = { path = "crates/sgdb" }
+# Time zones for the daily stats (ADR 0022): the system's IANA database on Unix, a bundled copy
+# (`jiff-tzdb`, about 230 KB of data) only on Windows. No `tz-fat` and no `tzdb-concatenated` (Android).
+jiff = { version = "1.0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+  "tzdb-bundle-platform",
+] }
 
 # SteamGridDB client: rustls with reqwest's default aws-lc-rs provider (post-quantum key exchange;
 # rustls deprecates its `ring` provider for lacking it). No OpenSSL, no gzip, no cookies, no system

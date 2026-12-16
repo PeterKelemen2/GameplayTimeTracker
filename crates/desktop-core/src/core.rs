@@ -18,6 +18,7 @@ use crate::launcher::Launcher;
 use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
+use crate::stats::Stats;
 use crate::themes::Themes;
 use crate::tracker::{Clocks, ProcessSource, SysinfoSource, SystemClocks};
 use crate::tracking::Tracking;
@@ -131,6 +132,7 @@ struct Inner {
     themes: Themes,
     assets: Assets,
     db_backups: DbBackups,
+    stats: Stats,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -231,6 +233,7 @@ impl Core {
         let launcher = Launcher::new(pool.clone());
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
+        let stats = Stats::new(pool.clone(), local_user_id);
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -245,6 +248,7 @@ impl Core {
                 themes,
                 assets,
                 db_backups,
+                stats,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -309,6 +313,12 @@ impl Core {
     #[must_use]
     pub fn db_backups(&self) -> &DbBackups {
         &self.inner.db_backups
+    }
+
+    /// The daily chart and the all-time totals (desktop.md § Stats).
+    #[must_use]
+    pub fn stats(&self) -> &Stats {
+        &self.inner.stats
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

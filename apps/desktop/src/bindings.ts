@@ -125,6 +125,17 @@ export const commands = {
 	 * the game's identity for shared stats later (ADR 0005); the UI warns before it calls this.
 	 */
 	assetsSetSgdbId: (gameId: GameId, sgdbId: number | null, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_set_sgdb_id", { gameId, sgdbId }, options)),
+	/**
+	 * Playtime per local day from `from` to `to` (`YYYY-MM-DD`, both included, at most 366 days) in
+	 * the IANA zone `time_zone`, for every game or for `game_id` only (ADR 0022). A running session
+	 * counts up to the returned `as_of`.
+	 */
+	statsDaily: (from: string, to: string, timeZone: string, gameId: GameId | null, options?: InvokeOptions) => typedError<DailyStats, ErrorPayload_Serialize>(__TAURI_INVOKE("stats_daily", { from, to, timeZone, gameId }, options)),
+	/**
+	 * The all-time totals of every game that is not deleted, and their sum. Ended sessions and
+	 * imported playtime only; the UI adds the running time from its clock.
+	 */
+	statsTotals: (options?: InvokeOptions) => typedError<StatsTotals, ErrorPayload_Serialize>(__TAURI_INVOKE("stats_totals", undefined, options)),
 };
 
 /** Events */
@@ -220,6 +231,22 @@ export type ColorScheme = "light" | "dark";
 
 /**  `core-resync`: events were missed. Reload everything: running sessions, games and settings. */
 export type CoreResync = null;
+
+/**  The result of `stats_daily`. */
+export type DailyStats = {
+	/**  The time a running session counted up to, in epoch milliseconds. */
+	as_of: number,
+	/**  One entry per date from `from` to `to`, in order, also for days with no playtime. */
+	days: DayPlaytime[],
+};
+
+/**  The playtime of one local day. */
+export type DayPlaytime = {
+	/**  The local date, `YYYY-MM-DD`. */
+	date: string,
+	/**  The milliseconds played on that day. The UI rounds only when it shows them. */
+	ms: number,
+};
 
 /**
  *  The error as the UI receives it: `{ code, message, details? }`. The Tauri shell sends it across
@@ -393,6 +420,20 @@ export type GameSummary_Serialize = {
 	icon_file: string | null,
 	/**  As [`icon_file`](Self::icon_file), for the hero image. */
 	hero_file: string | null,
+};
+
+/**  One row of the `game_totals` view. `total_seconds = session_seconds + imported_seconds`. */
+export type GameTotals = {
+	game_id: GameId,
+	total_seconds: number,
+	/**  The ended sessions, summed in milliseconds and then truncated to whole seconds once. */
+	session_seconds: number,
+	/**
+	 *  The legacy playtime with no sessions behind it ([ADR 0009]).
+	 * 
+	 *  [ADR 0009]: ../../../docs/decisions/0009-legacy-import-v2-only-with-last-session.md
+	 */
+	imported_seconds: number,
 };
 
 /**  `games-changed`: games, launch configs or process matchers changed. */
@@ -809,6 +850,14 @@ export type SgdbCandidate_Serialize = {
 	year: number | null,
 	/**  True if SGDB's moderators verified the entry. */
 	verified: boolean,
+};
+
+/**  The result of `stats_totals`: every game that is not deleted, and their sum. */
+export type StatsTotals = {
+	total_seconds: number,
+	session_seconds: number,
+	imported_seconds: number,
+	games: GameTotals[],
 };
 
 /**  Where a secret is stored. */

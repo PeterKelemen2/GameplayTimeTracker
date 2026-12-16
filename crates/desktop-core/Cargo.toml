@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 image.workspace = true
+jiff.workspace = true
 keyring.workspace = true
 pelite.workspace = true
 serde.workspace = true

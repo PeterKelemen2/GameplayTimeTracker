@@ -42,6 +42,8 @@
     "allow-assets-clear",
     "allow-assets-sgdb-search",
     "allow-assets-set-sgdb-id",
+    "allow-stats-daily",
+    "allow-stats-totals",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
