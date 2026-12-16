@@ -1,0 +1,4 @@
+# Every text file is checked out with LF line endings on every platform. Windows runners and
+# clones otherwise turn them into CRLF, and tests that compare committed files (bindings.ts,
+# Cargo.lock, tokens.json) against generated LF text would fail there.
+* text=auto eol=lf

@@ -60,7 +60,10 @@ mod tests {
         let fresh = dir.path().join("bindings.ts");
         export(&builder(), &fresh).expect("export bindings");
         let fresh = std::fs::read_to_string(&fresh).expect("read fresh bindings");
-        let current = std::fs::read_to_string(committed).unwrap_or_default();
+        // A Windows checkout may have CRLF line endings; the export writes LF.
+        let current = std::fs::read_to_string(committed)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             fresh == current,
             "apps/desktop/src/bindings.ts is stale. Run the app in a debug build, or \

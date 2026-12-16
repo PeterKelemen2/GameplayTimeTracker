@@ -507,7 +507,10 @@ mod tests {
     #[test]
     fn tauri_tracing_stays_off_so_request_bodies_are_never_logged() {
         let lock = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Cargo.lock");
-        let text = std::fs::read_to_string(lock).expect("read Cargo.lock");
+        // A Windows checkout may have CRLF line endings.
+        let text = std::fs::read_to_string(lock)
+            .expect("read Cargo.lock")
+            .replace("\r\n", "\n");
         let tauri = text
             .split("[[package]]")
             .find(|block| block.contains("\nname = \"tauri\"\n"))
