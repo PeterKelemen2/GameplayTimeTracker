@@ -125,37 +125,80 @@ trait:
     memory. Doing that for 300 processes every 2 s would cost more than everything else the tracker does.
   - The command line is read only while at least one `cmdline_contains` matcher exists. On Linux, the tracker reads
     it for every new process anyway, because `argv[0]` comes from it and the read is cheap.
+  - On Linux, a process whose `argv[0]` starts with a drive letter is a Wine or Proton process. While at least one
+    `exe_path` or `exe_folder` matcher exists, the tracker also finds its Wine prefix and converts `argv[0]` to a Linux
+    path ([§ Matchers](#matchers)). This is read once and cached with the rest of the process.
 - The tracker leaves its own process out of every snapshot.
 - On Windows, the cache key also carries the process's listed image name, so a reused PID that runs another program
   is read again.
 - Tests use a scripted fake.
 
-The tracker matches each process against `game_processes` rows. Each row is a matcher:
+### Matchers
 
-| Matcher kind      | Matches when                                                            |
-|-------------------|-------------------------------------------------------------------------|
-| `exe_name`        | The executable file name equals the value. Default kind; case-insensitive on Windows. |
-| `exe_path`        | The full executable path equals the value                               |
-| `cmdline_contains`| The command line contains the value (for launchers, Java, Wine/Proton)  |
+The tracker matches each process against `game_processes` rows. Each row is a matcher
+([ADR 0015] for the kinds, the defaults and the Wine rules):
+
+| Matcher kind       | UI label              | Matches when                                                               |
+|--------------------|-----------------------|----------------------------------------------------------------------------|
+| `exe_name`         | Program name          | A file name of the process (see below) equals the value                    |
+| `exe_path`         | Program path          | A path of the process equals the value                                     |
+| `exe_folder`       | Program folder        | A path of the process is in the folder or in a folder below it             |
+| `cmdline_contains` | Command line contains | The command line contains the value (for Java and similar hosts)           |
+
+**Names and paths of a process.**
+
+- Windows: the image path and its file name.
+- Linux: the `/proc/<pid>/exe` link and its file name, and `argv[0]`:
+  - An absolute Linux path in `argv[0]` is used as it is.
+  - A drive-letter path in `argv[0]` (`C:\...`, `C:/...`, with or without a `\\?\` prefix) comes from Wine or Proton,
+    whose `exe` link is the Wine loader. The tracker takes the prefix from `WINEPREFIX` in `/proc/<pid>/environ`, else
+    `STEAM_COMPAT_DATA_PATH` + `/pfx`, else `~/.wine`. It resolves `<prefix>/dosdevices/<letter>:` and appends the
+    rest of the path with `/`. It reads no other environment variable, and it never stores or logs the environment.
+    Drive letters are resolved for each new process, because Proton adds letters at launch time.
+  - A file name with no folder in `argv[0]` gives a file name but no path.
+- Do not match on `/proc/<pid>/comm`. The kernel cuts it to 15 characters, and programs rename it (Chromium-based
+  launchers use `CrRendererMain`, games use thread names such as `GameThread`).
+
+**Letter case.** On Windows, all names and paths compare without regard to case. On Linux they compare exactly, except
+names and paths that come from a drive-letter `argv[0]`: Wine ignores case, so these compare without regard to case.
+
+**Path and folder matches come first.** For each process, the tracker first collects the games that match by
+`exe_path` or `exe_folder`. If there is at least one, only those games count for that process. Otherwise the games that
+match by `exe_name` or `cmdline_contains` count. So two copies of a game in different folders count separately, and
+`exe_name` still matches when no path can be read (a protected process on Windows).
+
+**Default matchers.** Adding a game from an executable gives it two matchers: `exe_name` with the file name, and
+`exe_folder` with the folder of the file. The exe that a user picks is often a stub that starts the real game from the
+same folder or a folder below it, and the folder matcher catches both. There is no default folder matcher when the
+folder is too broad, and the game page says why:
+
+- a file-system root, a drive root, or a Wine prefix's `drive_c`
+- the user's home folder
+- a folder inside `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/etc` on Linux, or inside a `windows` folder at the top
+  of a drive or of a `drive_c`
+- a `Program Files` or `Program Files (x86)` folder itself
+- a folder that contains, or is inside, another game's `exe_folder` value
+
+`cmdline_contains` is never a default. On Linux the launch processes of Steam, Heroic and Lutris carry the game's path
+in their command lines, and they start before the game.
 
 Limits keep the matcher index small, so a hostile page cannot slow every poll: at most 32 matchers and 16 launch
 configs per game, at most 64 `cmdline_contains` matchers in total, and at most 1024 characters per matcher value. A
-`cmdline_contains` value needs at least 3 characters.
+`cmdline_contains` value needs at least 3 characters. An `exe_path` or `exe_folder` value gets the same text checks as
+a launch target ([§ Webview hardening](#webview-hardening)).
 
 The tracker keeps an index of the matchers, and rebuilds it on `games-changed`:
 
-- a hash map from the lower-cased executable name to games
+- a hash map from the executable name to games (lower-cased where names compare without case)
 - a hash map for exact paths
+- a hash map for folders: the tracker looks up each folder above a process path, so the cost grows with the depth of
+  the path, not with the number of folder matchers
 - a short list of command-line matchers
 
 Each poll is then one pass over the processes, not processes × matchers.
 
-On Linux, do not match only on `/proc/<pid>/comm`, because the kernel truncates it to 15 characters. Match on the
-basename of `/proc/<pid>/exe` and on `argv[0]`. A Proton or Wine game usually shows up as `Game.exe` in `argv[0]`, while
-its `exe` link points at the Wine loader. Test with real Proton titles before the first release.
-
 v2 matched on the executable name without its extension. The legacy importer converts each old entry into an `exe_name`
-matcher.
+matcher only, because v2 stored no path.
 
 ### Session state machine
 
@@ -248,7 +291,8 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   POSIX shell-word rules on Linux. Nothing runs through a shell.
 - **Missing executable.** If the target no longer exists when the user clicks Play, an error modal says so and offers
   **Locate…**. The file picker opens in the nearest folder that still exists. The chosen file updates the launch
-  config's `target`. If the file name changed, the modal also offers to update the matching `exe_name` matcher.
+  config's `target`. If the file name or the folder changed, the modal also offers to update the matching `exe_name`
+  and `exe_folder` matchers.
 
 ## Assets (icons and hero images)
 
@@ -455,3 +499,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
 [ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md
+[ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md

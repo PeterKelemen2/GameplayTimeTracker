@@ -129,7 +129,7 @@ Table game_launch_config {
 Table game_processes {
   id uuid [primary key]
   game_id uuid [not null]
-  match_kind varchar [not null, default: 'exe_name', note: 'exe_name | exe_path | cmdline_contains']
+  match_kind varchar [not null, default: 'exe_name', note: 'exe_name | exe_path | exe_folder | cmdline_contains (ADR 0015)']
   value varchar [not null]
 
   indexes {
@@ -252,7 +252,7 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 | `game_launch_config.kind`, `executable_path` → `target` | changed | Supports URI launches (`steam://…`) next to executables                         |
 | `game_launch_config.is_default`                  | added     | The Play button needs a default; a partial unique index allows one per game             |
 | `game_launch_config.target_key`                  | added     | Two spellings of one path (`/a/./b`, `C:/A/B` and `c:\a\b`) must count as one game. Rust normalises the path, because SQLite cannot |
-| `game_processes.process_name` → `match_kind` + `value` | changed | Linux and Proton need path and cmdline matching, not only the exe name           |
+| `game_processes.process_name` → `match_kind` + `value` | changed | Linux and Proton need path, folder and cmdline matching, not only the exe name ([ADR 0015]) |
 | `game_backup_config`                             | new       | Per-game save path and triggers, as in v2's remote backup settings. Separate auto and manual retention: newest N and/or newer than X days |
 | `backup_blob`, `backup_snapshot`, `backup_snapshot_file` | new | Content-addressed local backups ([ADR 0006])                                       |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
@@ -271,3 +271,4 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md

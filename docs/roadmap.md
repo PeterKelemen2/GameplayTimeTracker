@@ -34,8 +34,15 @@ public release (M4) before any cloud work starts.
 - Record what `exe`, `argv[0]` and the command line look like for each one.
 - Decide the default matcher for games added from a Wine prefix, and record the result in an ADR.
 
+**Done:** see the [Proton and Wine investigation](proton-wine-investigation.md) and
+[ADR 0015](decisions/0015-default-matchers-name-and-folder.md).
+
 ## M2: Parity with v2, part 1
 
+- Matchers ([ADR 0015](decisions/0015-default-matchers-name-and-folder.md)): the `exe_folder` kind and its
+  migration, the two default matchers, path and folder matches before name matches, and `argv[0]` converted to a
+  Linux path for Wine processes. Scripted-process tests for every `argv[0]` form in the investigation, and a Linux run
+  of the poll benchmark.
 - Launcher: executables, URIs, `.lnk` and `.url` on Windows, `.desktop` on Linux.
 - Assets: exe icon extraction, hero generation, direct SGDB with the API key in the OS keyring.
 - Themes: built-in themes, editor generated from the token list, shadows, radius and motion options,
