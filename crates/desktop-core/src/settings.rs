@@ -210,6 +210,13 @@ pub const STARTUP_START_MINIMIZED: Setting<bool> = Setting::new(&SettingDef {
     kind: SettingKind::Bool { default: false },
 });
 
+/// Start GTT when the user logs in. The shell applies it to the OS through the autostart plugin.
+pub const STARTUP_LAUNCH_ON_LOGIN: Setting<bool> = Setting::new(&SettingDef {
+    key: "startup.launch_on_login",
+    scope: SettingScope::Application,
+    kind: SettingKind::Bool { default: false },
+});
+
 /// The library layout.
 pub const UI_LAYOUT: Setting<Layout> = Setting::new(&SettingDef {
     key: "ui.layout",
@@ -227,6 +234,14 @@ pub const UI_REDUCED_MOTION: Setting<bool> = Setting::new(&SettingDef {
     kind: SettingKind::Bool { default: false },
 });
 
+/// Fetch icons and heroes from SteamGridDB first, before the executable's icon and the generated
+/// hero (desktop.md § Assets).
+pub const ASSETS_PREFER_SGDB: Setting<bool> = Setting::new(&SettingDef {
+    key: "assets.prefer_sgdb",
+    scope: SettingScope::User,
+    kind: SettingKind::Bool { default: true },
+});
+
 /// Every setting this version knows.
 pub const REGISTRY: &[&SettingDef] = &[
     TRACKING_POLL_INTERVAL_MS.def,
@@ -235,8 +250,10 @@ pub const REGISTRY: &[&SettingDef] = &[
     TRACKING_MIN_SESSION_S.def,
     WINDOW_CLOSE_TO_TRAY.def,
     STARTUP_START_MINIMIZED.def,
+    STARTUP_LAUNCH_ON_LOGIN.def,
     UI_LAYOUT.def,
     UI_REDUCED_MOTION.def,
+    ASSETS_PREFER_SGDB.def,
 ];
 
 /// The registered setting with this key.
@@ -443,8 +460,10 @@ mod tests {
                 "tracking.min_session_s",
                 "window.close_to_tray",
                 "startup.start_minimized",
+                "startup.launch_on_login",
                 "ui.layout",
                 "ui.reduced_motion",
+                "assets.prefer_sgdb",
             ])
         );
     }

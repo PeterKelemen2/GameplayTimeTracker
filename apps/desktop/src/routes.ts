@@ -1,10 +1,12 @@
 import { defineRoutes, type TypedRouterLink } from '@gtt/ui/router'
 import GameView from './game/GameView.vue'
 import LibraryView from './library/LibraryView.vue'
+import SettingsView from './settings/SettingsView.vue'
 
 export const routes = defineRoutes({
   library: { path: '/', component: LibraryView },
   game: { path: '/games/:id', component: GameView },
+  settings: { path: '/settings', component: SettingsView },
 })
 
 // Types the `<RouterLink to params>` of every template against this route table.

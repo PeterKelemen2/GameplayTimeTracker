@@ -14,10 +14,13 @@ const add = useAddGame()
   <main class="page">
     <header class="page-header">
       <h1>Library</h1>
-      <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">
-        <PlusIcon class="icon" />
-        Add game
-      </button>
+      <div class="page-header__actions">
+        <RouterLink to="settings">Settings</RouterLink>
+        <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">
+          <PlusIcon class="icon" />
+          Add game
+        </button>
+      </div>
     </header>
 
     <p v-if="add.state.error" class="alert" role="alert">{{ add.state.error }}</p>
@@ -61,6 +64,12 @@ const add = useAddGame()
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
 }
 
 .empty {

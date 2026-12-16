@@ -45,8 +45,15 @@ export function createSettings() {
     started = undefined
   }
 
+  /** Stores a setting through the core, which validates it, then reloads. Throws an `IpcError` when refused. */
+  async function set(key: string, value: Value): Promise<void> {
+    await unwrap(commands.settingsSet(key, value))
+    await reload()
+  }
+
   return {
     state,
+    set,
     start,
     stop,
     reload,
