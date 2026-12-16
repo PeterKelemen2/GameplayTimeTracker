@@ -577,6 +577,8 @@ mod tests {
         )
     }
 
+    // Wine processes and Linux argv[0] paths exist only off Windows (source.rs `linux_argv0_path`).
+    #[cfg(not(windows))]
     #[test]
     fn wine_paths_are_looked_up_once_and_only_while_needed() {
         let mut src = source(

@@ -1208,7 +1208,7 @@ async fn the_hash_column_takes_32_bytes_or_null() {
 #[tokio::test]
 async fn a_launcher_command_from_the_page_asks_first() {
     let f = fixture().await;
-    let game = f.picked_game("game").await;
+    let game = f.picked_game("game.exe").await;
     for uri in [
         "steam://openurl/https://evil.example/c?d=SECRET_FROM_PAGE",
         "steam://openurl_external/https://evil.example/",

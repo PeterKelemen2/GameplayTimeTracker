@@ -316,6 +316,8 @@ mod tests {
         assert!(src.snapshot(Needs::NONE).is_ok());
     }
 
+    // A Linux argv[0] counts as a path only off Windows.
+    #[cfg(not(windows))]
     #[test]
     fn fake_source_hides_converted_wine_paths_unless_asked() {
         let fake = FakeSource::new();

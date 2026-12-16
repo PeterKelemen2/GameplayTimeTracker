@@ -871,6 +871,7 @@ fn exe_folder(game: GameId, value: &str) -> Matcher {
 
 /// A Wine process as the production source reports it on Linux: the loader as its exe, a
 /// drive-letter argv[0], and the Linux path converted from it (ADR 0015).
+#[cfg(not(windows))]
 fn wine(pid: u32, argv0: &str, linux: &str) -> ProcessInfo {
     ProcessInfo::new(pid, 1_000 + u64::from(pid))
         .with_exe("/usr/lib/wine/x86_64-unix/wine-preloader")
@@ -878,6 +879,8 @@ fn wine(pid: u32, argv0: &str, linux: &str) -> ProcessInfo {
         .with_argv0_path(linux)
 }
 
+// Wine processes with Linux folder matchers exist only off Windows.
+#[cfg(not(windows))]
 #[tokio::test(start_paused = true)]
 async fn a_stub_that_hands_over_to_a_game_in_a_subfolder_is_tracked_by_the_folder() {
     // Cyberpunk 2077 through Heroic (case 3): the picked exe is a stub that runs for a few
@@ -927,6 +930,8 @@ async fn a_stub_that_hands_over_to_a_game_in_a_subfolder_is_tracked_by_the_folde
     assert_eq!(e[0].ended_at, W + 80_000);
 }
 
+// Wine processes with Linux folder matchers exist only off Windows.
+#[cfg(not(windows))]
 #[tokio::test(start_paused = true)]
 async fn a_stub_with_only_a_name_matcher_records_nothing() {
     // AC Revelations before ADR 0015: the stub runs for 2 s, Ubisoft Connect starts ACRSP.exe

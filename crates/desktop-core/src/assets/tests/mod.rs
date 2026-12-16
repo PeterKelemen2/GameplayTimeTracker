@@ -986,8 +986,14 @@ async fn a_target_set_by_the_page_is_not_read_for_an_icon() {
     let before = f.stored_path(game.id, "icon_path").await;
     assert!(before.is_some());
 
-    // A private image elsewhere on disk that the user never picked.
-    let private = f.write("holiday-photo.png", &png(300, 200));
+    // A private image elsewhere on disk that the user never picked. On Windows a target must end
+    // in `.exe`, so the page names it that way; the reader goes by the content, not the name.
+    let name = if cfg!(windows) {
+        "holiday-photo.exe"
+    } else {
+        "holiday-photo.png"
+    };
+    let private = f.write(name, &png(300, 200));
     let config_id = game.launch_configs[0].id;
     f.core
         .games()
