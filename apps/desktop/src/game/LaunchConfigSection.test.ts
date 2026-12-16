@@ -62,11 +62,10 @@ describe('launch configs: reading', () => {
     expect(steam.textContent).toContain('steam://rungameid/1145360')
   })
 
-  it('offers "Make default" on the configs that are not the default, and no Play button', async () => {
+  it('offers "Make default" on the configs that are not the default, and says what Play starts', async () => {
     expect(hasButton(/^Make default launch config Steam/)).toBe(true)
     expect(hasButton(/^Make default launch config Main/)).toBe(false)
-    expect(hasButton(/Play/)).toBe(false)
-    expect(text()).toContain('Play button arrives in a later version')
+    expect(text()).toContain('Play starts the default one.')
   })
 
   it('shows arguments when a config has them', async () => {

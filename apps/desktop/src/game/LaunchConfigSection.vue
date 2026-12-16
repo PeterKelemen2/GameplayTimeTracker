@@ -47,8 +47,9 @@ const remove = (config: LaunchConfig) =>
     <h2 id="configs-title">Launch configs</h2>
     <p>
       A launch config says how to start the game: a program with its arguments, or a link that a
-      game launcher opens. The default one will start the game when the Play button arrives in a
-      later version. You can set them up now.
+      game launcher opens. Play starts the default one. A program you typed here, and a link to
+      something other than a known game launcher, start only after you confirm them in a system
+      dialog.
     </p>
 
     <p v-if="configs.length === 0" class="notice">This game has no launch config yet.</p>

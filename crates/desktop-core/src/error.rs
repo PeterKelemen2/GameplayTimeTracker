@@ -46,6 +46,44 @@ impl Entity {
     }
 }
 
+/// Why the launcher could not start a game (docs/architecture/desktop.md § Launcher, ADR 0018). The
+/// second part of a `launcher.*` code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LaunchFailure {
+    /// The game has no launch config, so there is no default to start.
+    NoLaunchConfig,
+    /// The stored config no longer passes the checks of a saved config (it may have been written
+    /// by a hostile page, or by an older version), or its arguments cannot be split.
+    InvalidConfig,
+    /// The executable does not exist. The UI offers **Locate…** for this one.
+    TargetMissing,
+    /// The target exists but is no program this PC can run: a folder, a file without an execute
+    /// bit, or a file the system refuses to run.
+    NotExecutable,
+    /// The working directory of the config does not exist or is no folder.
+    WorkingDirectoryMissing,
+    /// The URI's scheme is one that the launcher never opens (`ms-msdt:`, `search-ms:`, …).
+    SchemeRefused,
+    /// Starting the process or opening the URI failed for another reason.
+    SpawnFailed,
+}
+
+impl LaunchFailure {
+    /// The name used in error codes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoLaunchConfig => "no_launch_config",
+            Self::InvalidConfig => "invalid_config",
+            Self::TargetMissing => "target_missing",
+            Self::NotExecutable => "not_executable",
+            Self::WorkingDirectoryMissing => "working_directory_missing",
+            Self::SchemeRefused => "scheme_refused",
+            Self::SpawnFailed => "spawn_failed",
+        }
+    }
+}
+
 /// An error from the desktop core.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -74,6 +112,16 @@ pub enum CoreError {
     Conflict {
         entity: Entity,
         id: Option<String>,
+        message: String,
+    },
+
+    /// The launcher could not start a game. `details` names the launch config
+    /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
+    /// message never holds the target: it can be a path.
+    #[error("{message}")]
+    Launch {
+        failure: LaunchFailure,
+        details: serde_json::Value,
         message: String,
     },
 
@@ -152,6 +200,7 @@ impl CoreError {
             Self::UnknownSetting { .. } => "settings.unknown_key".to_owned(),
             Self::InvalidSetting { .. } => "settings.invalid_value".to_owned(),
             Self::Conflict { entity, .. } => format!("{}.conflict", entity.as_str()),
+            Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
             Self::Migration(_) => "internal.migration".to_owned(),
             Self::Io(_) => "internal.io".to_owned(),
@@ -218,6 +267,7 @@ impl CoreError {
             Self::UnknownSetting { key } | Self::InvalidSetting { key, .. } => {
                 Some(serde_json::json!({ "key": key }))
             }
+            Self::Launch { details, .. } => Some(details.clone()),
             _ => None,
         }
     }
@@ -274,6 +324,14 @@ pub type CoreResult<T> = Result<T, CoreError>;
 mod tests {
     use super::*;
 
+    fn launch(failure: LaunchFailure) -> CoreError {
+        CoreError::Launch {
+            failure,
+            details: serde_json::json!({ "launch_config_id": "c" }),
+            message: "m".into(),
+        }
+    }
+
     /// Every code the core can send. These are an IPC contract: change one only together with the UI,
     /// and on purpose.
     #[test]
@@ -329,6 +387,31 @@ mod tests {
                 CoreError::Database(sqlx::Error::PoolClosed),
                 "internal.database",
             ),
+            (
+                launch(LaunchFailure::NoLaunchConfig),
+                "launcher.no_launch_config",
+            ),
+            (
+                launch(LaunchFailure::InvalidConfig),
+                "launcher.invalid_config",
+            ),
+            (
+                launch(LaunchFailure::TargetMissing),
+                "launcher.target_missing",
+            ),
+            (
+                launch(LaunchFailure::NotExecutable),
+                "launcher.not_executable",
+            ),
+            (
+                launch(LaunchFailure::WorkingDirectoryMissing),
+                "launcher.working_directory_missing",
+            ),
+            (
+                launch(LaunchFailure::SchemeRefused),
+                "launcher.scheme_refused",
+            ),
+            (launch(LaunchFailure::SpawnFailed), "launcher.spawn_failed"),
             (
                 CoreError::Migration(sqlx::migrate::MigrateError::VersionMissing(1)),
                 "internal.migration",
@@ -396,6 +479,19 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({ "code": "validation.invalid", "message": "Bad" })
+        );
+    }
+
+    #[test]
+    fn launch_errors_carry_their_details() {
+        let payload = ErrorPayload::from(launch(LaunchFailure::TargetMissing));
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap_or_default(),
+            serde_json::json!({
+                "code": "launcher.target_missing",
+                "message": "m",
+                "details": { "launch_config_id": "c" },
+            })
         );
     }
 

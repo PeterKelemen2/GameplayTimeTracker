@@ -4,7 +4,7 @@ import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
 import { alerts, button, field, hasButton, text } from '../test/dom'
 import { commands, fail, ok, resetCore } from '../test/core'
-import { detail } from '../test/fixtures'
+import { detail, runningSession } from '../test/fixtures'
 
 vi.mock('../bindings', () => import('../test/core'))
 
@@ -161,5 +161,78 @@ describe('deleting', () => {
     await button('Confirm delete').trigger('click')
     await flushPromises()
     expect(app.router.route.name).toBe('library')
+  })
+})
+
+describe('playing', () => {
+  it('starts the default config and shows nothing when it launched', async () => {
+    commands.launcherLaunch.mockResolvedValue(ok('launched'))
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(commands.launcherLaunch).toHaveBeenCalledWith('g1', null)
+    expect(alerts()).toEqual([])
+  })
+
+  it('shows nothing when the user declines the confirmation', async () => {
+    commands.launcherLaunch.mockResolvedValue(ok('declined'))
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([])
+    expect(button('Play').attributes('disabled')).toBeUndefined()
+  })
+
+  it('is disabled while the launch waits for the core', async () => {
+    let answer!: (value: unknown) => void
+    commands.launcherLaunch.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await button('Play').trigger('click')
+    expect(button('Play').attributes('disabled')).toBeDefined()
+    await button('Play').trigger('click')
+    expect(commands.launcherLaunch).toHaveBeenCalledTimes(1)
+    answer(ok('launched'))
+    await flushPromises()
+    expect(button('Play').attributes('disabled')).toBeUndefined()
+  })
+
+  it('says when the program is missing, next to the button', async () => {
+    commands.launcherLaunch.mockResolvedValue(
+      fail('launcher.target_missing', 'x', { launch_config_id: 'c1', game_id: 'g1' }),
+    )
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([
+      "The game's program was not found. It may have been moved or deleted, or its drive is not connected.",
+    ])
+    expect(button('Play').attributes('aria-describedby')).toBe(
+      app.wrapper.get('[role="alert"]').attributes('id'),
+    )
+  })
+
+  it('shows the core message for other launch failures, and clears it on the next try', async () => {
+    commands.launcherLaunch.mockResolvedValue(
+      fail('launcher.scheme_refused', 'GTT never opens ms-msdt: links.'),
+    )
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual(['The game could not be started. GTT never opens ms-msdt: links.'])
+
+    commands.launcherLaunch.mockResolvedValue(ok('launched'))
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([])
+  })
+
+  it('says Running and does not start a second copy while the game runs', async () => {
+    app.wrapper.unmount()
+    resetStores()
+    resetCore()
+    commands.gamesGet.mockResolvedValue(ok(detail({ name: 'Hades' })))
+    commands.sessionsActive.mockResolvedValue(ok([runningSession()]))
+    app = await mountApp('/games/g1')
+    expect(hasButton('Play')).toBe(false)
+    expect(button('Running').attributes('disabled')).toBeDefined()
   })
 })

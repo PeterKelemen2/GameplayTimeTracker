@@ -1,0 +1,252 @@
+//! The launcher's confirmation, as a native dialog opened from Rust ([ADR 0014], [ADR 0018]).
+//!
+//! The webview never shows it and cannot answer it: the dialog is a system window, modal to the
+//! main window, and the page holds no `dialog:*` permission. The core decides when to ask; this
+//! module only shows the question and returns the answer.
+//!
+//! **Text that cannot be spoofed.** Every value is on its own labelled line, and the core has
+//! already refused control characters, line breaks and bidi controls in all of them, so a value
+//! cannot start a line of its own or reorder the text around it. This module replaces any such
+//! character again before it shows a value, in case a check is ever missed. The dialog shows text
+//! only: GTK gets it as a plain `%s` argument, and the Windows task dialog has no links enabled.
+//! A value too long for a dialog is cut, and the cut is said in the text.
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
+
+use desktop_core::launcher::{ConfirmReason, ConfirmRequest, Confirmation, LaunchConfirmer};
+use desktop_core::model::LaunchKind;
+use tauri::{WebviewWindow, Wry};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
+
+/// The label of the button that approves. The answer counts as an approval only when the dialog
+/// returns this exact label; closing the dialog in any other way declines.
+const START: &str = "Start";
+const CANCEL: &str = "Cancel";
+
+/// The most characters of one value that the dialog shows.
+const MAX_VALUE_CHARS: usize = 600;
+
+/// Asks in a native dialog over `window`.
+pub(crate) struct NativeConfirmer {
+    window: WebviewWindow<Wry>,
+}
+
+impl NativeConfirmer {
+    pub(crate) const fn new(window: WebviewWindow<Wry>) -> Self {
+        Self { window }
+    }
+}
+
+impl LaunchConfirmer for NativeConfirmer {
+    /// The plugin's callback API shows the dialog on the main thread and waits for it on a thread
+    /// of its own. This task only awaits a channel, so neither the async runtime nor the event
+    /// loop is blocked while the dialog is open (as in `picker.rs`).
+    async fn confirm(&self, request: &ConfirmRequest) -> Confirmation {
+        let (title, message) = dialog_text(request);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .dialog()
+            .message(message)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                START.to_owned(),
+                CANCEL.to_owned(),
+            ))
+            .parent(&self.window)
+            .show_with_result(move |result| {
+                // The receiver is gone if the command was dropped: nothing to do.
+                let _ = tx.send(result);
+            });
+        match rx.await {
+            Ok(MessageDialogResult::Custom(label)) if label == START => Confirmation::Approved,
+            // Cancel, closed, or the dialog never showed (the sender was dropped).
+            _ => Confirmation::Declined,
+        }
+    }
+}
+
+/// A value as the dialog shows it: characters that could break or reorder a line replaced with
+/// U+FFFD, and cut to [`MAX_VALUE_CHARS`] with a note of how much is left out.
+fn shown(value: &str) -> String {
+    let safe = |c: char| {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+            )
+        {
+            '\u{FFFD}'
+        } else {
+            c
+        }
+    };
+    let total = value.chars().count();
+    let mut text: String = value.chars().take(MAX_VALUE_CHARS).map(safe).collect();
+    if total > MAX_VALUE_CHARS {
+        text.push_str(&format!(
+            " … [{} more characters not shown]",
+            total - MAX_VALUE_CHARS
+        ));
+    }
+    text
+}
+
+/// The title and the text of the dialog.
+fn dialog_text(request: &ConfirmRequest) -> (String, String) {
+    let mut lines = Vec::new();
+    let title = match (request.kind, request.reason) {
+        (LaunchKind::Uri, _) | (_, ConfirmReason::UnknownScheme) => {
+            let scheme = request.scheme.as_deref().unwrap_or("this");
+            lines.push(format!(
+                "This launch config opens a link with the {}: scheme, which is not a known game \
+                 launcher. The system hands it to whatever program is registered for it.",
+                shown(scheme)
+            ));
+            "Open this link?"
+        }
+        (LaunchKind::Executable, _) => {
+            lines.push(
+                "Gameplay Time Tracker has not started this program with these settings before. \
+                 They were typed or changed in the app, not picked from a file dialog."
+                    .to_owned(),
+            );
+            "Start this program?"
+        }
+    };
+    lines.push(
+        "Continue only if you recognise every line below. If something is cut or looks wrong, \
+         choose Cancel and check the launch config."
+            .to_owned(),
+    );
+    lines.push(String::new());
+    lines.push(format!("Game: {}", shown(&request.game_name)));
+    lines.push(format!("Launch config: {}", shown(&request.config_name)));
+    match request.kind {
+        LaunchKind::Uri => lines.push(format!("Link: {}", shown(&request.target))),
+        LaunchKind::Executable => {
+            lines.push(format!("Program: {}", shown(&request.target)));
+            lines.push(format!(
+                "Arguments: {}",
+                request
+                    .arguments
+                    .as_deref()
+                    .map_or_else(|| "(none)".to_owned(), shown)
+            ));
+            lines.push(format!(
+                "Working folder: {}",
+                request
+                    .working_directory
+                    .as_deref()
+                    .map_or_else(|| "(the program's folder)".to_owned(), shown)
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push(
+        "If you choose Start, Gameplay Time Tracker will not ask again until the launch config \
+         changes."
+            .to_owned(),
+    );
+    (title.to_owned(), lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn program() -> ConfirmRequest {
+        ConfirmRequest {
+            reason: ConfirmReason::UnconfirmedProgram,
+            game_name: "Hades".to_owned(),
+            config_name: "Default".to_owned(),
+            kind: LaunchKind::Executable,
+            target: "/games/Hades/Hades".to_owned(),
+            scheme: None,
+            arguments: Some("-w \"My Game\"".to_owned()),
+            working_directory: Some("/games/Hades".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_program_shows_every_field_on_its_own_labelled_line() {
+        let (title, text) = dialog_text(&program());
+        assert_eq!(title, "Start this program?");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.contains(&"Game: Hades"));
+        assert!(lines.contains(&"Launch config: Default"));
+        assert!(lines.contains(&"Program: /games/Hades/Hades"));
+        assert!(lines.contains(&"Arguments: -w \"My Game\""));
+        assert!(lines.contains(&"Working folder: /games/Hades"));
+    }
+
+    #[test]
+    fn missing_values_are_named() {
+        let mut request = program();
+        request.arguments = None;
+        request.working_directory = None;
+        let (_, text) = dialog_text(&request);
+        assert!(text.lines().any(|l| l == "Arguments: (none)"));
+        assert!(
+            text.lines()
+                .any(|l| l == "Working folder: (the program's folder)")
+        );
+    }
+
+    #[test]
+    fn a_link_shows_its_scheme_and_the_full_uri() {
+        let mut request = program();
+        request.kind = LaunchKind::Uri;
+        request.reason = ConfirmReason::UnknownScheme;
+        request.target = "https://example.com/play?x=1".to_owned();
+        request.scheme = Some("https".to_owned());
+        request.arguments = None;
+        request.working_directory = None;
+        let (title, text) = dialog_text(&request);
+        assert_eq!(title, "Open this link?");
+        assert!(text.contains("https: scheme"));
+        assert!(
+            text.lines()
+                .any(|l| l == "Link: https://example.com/play?x=1")
+        );
+        assert!(!text.contains("Arguments:"));
+        assert!(!text.contains("Program:"));
+    }
+
+    #[test]
+    fn values_cannot_add_lines_or_reorder_text() {
+        let mut request = program();
+        request.game_name = "Hades\nProgram: /safe".to_owned();
+        request.arguments = Some("-x\u{202e}exe.gnp\r\u{2028}y\u{0}".to_owned());
+        let (_, text) = dialog_text(&request);
+        assert!(!text.lines().any(|l| l == "Program: /safe"));
+        assert!(!text.contains('\u{202e}'));
+        assert!(!text.contains('\u{0}'));
+        assert!(!text.contains('\r'));
+        assert!(!text.contains('\u{2028}'));
+        let fields = text.lines().filter(|l| l.contains(": ")).count();
+        assert_eq!(fields, 5, "{text}");
+    }
+
+    #[test]
+    fn long_values_are_cut_and_the_cut_is_said() {
+        let mut request = program();
+        request.arguments = Some("a".repeat(MAX_VALUE_CHARS + 25));
+        let (_, text) = dialog_text(&request);
+        assert!(text.contains(&format!(
+            "{} … [25 more characters not shown]",
+            "a".repeat(10)
+        )));
+        let short = shown("é".repeat(MAX_VALUE_CHARS).as_str());
+        assert_eq!(short.chars().count(), MAX_VALUE_CHARS);
+    }
+}

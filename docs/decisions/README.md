@@ -23,6 +23,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0015 | [A game added from an exe matches on its file name and its folder; Wine paths come from `argv[0]`](0015-default-matchers-name-and-folder.md) | Accepted, amended by 0016 |
 | 0016 | [The most specific matcher wins; a game in a shared folder matches on its path](0016-most-specific-matcher-wins.md) | Accepted |
 | 0017 | [The built-in themes are Dark and Light, a new install follows the OS, and both meet AA](0017-built-in-dark-and-light-themes.md) | Accepted |
+| 0018 | [Launch confirmations: what asks, what starts confirmed, the hash, the scheme lists](0018-launch-confirmations.md) | Accepted |
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

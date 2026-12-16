@@ -58,6 +58,7 @@ const COMMAND_NAMES = [
   'secretsSgdbKeyStatus',
   'secretsSgdbKeySet',
   'secretsSgdbKeyClear',
+  'launcherLaunch',
 ] as const
 
 export const commands = Object.fromEntries(

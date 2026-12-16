@@ -25,6 +25,7 @@
     "allow-secrets-sgdb-key-status",
     "allow-secrets-sgdb-key-set",
     "allow-secrets-sgdb-key-clear",
+    "allow-launcher-launch",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

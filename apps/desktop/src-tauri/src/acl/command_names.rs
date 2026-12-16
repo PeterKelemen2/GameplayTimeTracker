@@ -31,4 +31,5 @@ pub const COMMANDS: &[&str] = &[
     "secrets_sgdb_key_status",
     "secrets_sgdb_key_set",
     "secrets_sgdb_key_clear",
+    "launcher_launch",
 ];

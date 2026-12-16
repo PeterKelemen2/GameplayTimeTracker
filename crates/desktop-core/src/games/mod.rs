@@ -34,6 +34,7 @@
 //! [ADR 0008]: ../../../docs/decisions/0008-single-local-user.md
 //! [ADR 0009]: ../../../docs/decisions/0009-legacy-import-v2-only-with-last-session.md
 //! [ADR 0014]: ../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//! [ADR 0018]: ../../../docs/decisions/0018-launch-confirmations.md
 
 mod launch_configs;
 mod matchers;
@@ -47,6 +48,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use self::launch_configs::Confirmed;
+pub(crate) use self::launch_configs::{
+    CheckedFields, StoredLaunchConfig, load_for_launch, store_confirmation,
+};
 pub use self::launch_configs::{
     LaunchConfig, LaunchConfigPatch, LaunchConfigs, MAX_LAUNCH_CONFIGS_PER_GAME, NewLaunchConfig,
 };
@@ -384,6 +389,9 @@ impl Games {
     ///   the file's path instead (ADR 0016). On Linux, both use the path with symbolic links
     ///   resolved, as the tracker sees processes; the launch config keeps the path as given.
     ///
+    /// The launch config starts confirmed ([ADR 0018]): the user chose the file in a native dialog,
+    /// so the first Play starts it without asking.
+    ///
     /// The path is first checked as text, before anything touches the file system: it must be
     /// absolute, and on Windows no UNC or device path (see the `validate` module). Then it must
     /// name an existing regular file that is launchable and is not this app's own executable. On
@@ -475,7 +483,9 @@ impl Games {
             .bind(now)
             .execute(&mut *conn)
             .await?;
-            launch_configs::insert(conn, id, &config, true).await?;
+            // The user picked the file in the native picker: the config starts confirmed, and
+            // the first Play does not ask (ADR 0018).
+            launch_configs::insert(conn, id, &config, true, Confirmed::ByNativePick).await?;
             matchers::insert(conn, id, MatcherKind::ExeName, file_name).await?;
             if let Some(folder) = &folder {
                 if !folder_of_another_game(conn, None, folder).await? {

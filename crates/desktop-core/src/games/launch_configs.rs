@@ -1,7 +1,7 @@
 //! Launch configs: the ways to start a game (docs/architecture/desktop.md § Launcher).
 //!
-//! This service stores them and checks them when they are saved. The launcher itself is M2, and it
-//! checks again when it starts something:
+//! This service stores them and checks them when they are saved. The launcher
+//! ([`crate::launcher`]) checks them again when it starts something:
 //!
 //! - An `executable` target must be an absolute path, but it does not have to exist. A game on a
 //!   drive that is not mounted, or a file that moved, is a normal state: the launcher offers
@@ -25,16 +25,25 @@
 //! Each executable config stores its `target_key` ([`validate::target_key`]) next to the target,
 //! for the duplicate check of [`Games::create_from_path`](super::Games::create_from_path).
 //!
+//! **Confirmation** ([ADR 0018]). Each config stores `confirmed_hash`: the
+//! [`confirmation_hash`](crate::launcher::confirmation_hash) of the fields the user last approved
+//! in the launcher's native dialog. A config that [`Games::create_from_path`](super::Games::create_from_path)
+//! makes from a native pick starts confirmed; one created over IPC starts unconfirmed, and
+//! [`LaunchConfigs::update`] clears it. No IPC command reads or sets it: the launcher reads it with
+//! [`load_for_launch`] and stores it with [`store_confirmation`].
+//!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{emit_changed, read_tx, require_game, validate, write_tx};
 use crate::db;
-use crate::error::{CoreError, CoreResult, Entity};
+use crate::error::{CoreError, CoreResult, Entity, LaunchFailure};
 use crate::events::EventBus;
 use crate::ids::{GameId, LaunchConfigId};
+use crate::launcher::confirmation_hash;
 use crate::model::LaunchKind;
 
 /// The most launch configs one game may have.
@@ -136,20 +145,42 @@ pub(super) async fn list_in(
     Ok(configs)
 }
 
+/// Whether a new config starts confirmed ([ADR 0018]).
+///
+/// [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Confirmed {
+    /// The user chose the file in a native picker that Rust opened: what it starts is what they
+    /// picked.
+    ByNativePick,
+    /// The fields came over IPC, from a page that may be hostile.
+    No,
+}
+
 /// Inserts a launch config that is already checked. The caller checks the game and decides
-/// `is_default` (the partial unique index refuses a second default).
+/// `is_default` (the partial unique index refuses a second default) and `confirmed`.
 pub(super) async fn insert(
     conn: &mut SqliteConnection,
     game_id: GameId,
     new: &NewLaunchConfig,
     is_default: bool,
+    confirmed: Confirmed,
 ) -> CoreResult<LaunchConfig> {
     let now = db::now();
+    let confirmed_hash = (confirmed == Confirmed::ByNativePick).then(|| {
+        confirmation_hash(
+            new.kind,
+            &new.target,
+            new.launch_arguments.as_deref(),
+            new.working_directory.as_deref(),
+        )
+        .to_vec()
+    });
     let config = sqlx::query_as(concat!(
         "INSERT INTO game_launch_config (id, game_id, name, kind, target, launch_arguments,
                                          working_directory, is_default, created_at, updated_at,
-                                         target_key)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+                                         target_key, confirmed_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)
          RETURNING ",
         config_columns!()
     ))
@@ -163,6 +194,7 @@ pub(super) async fn insert(
     .bind(is_default)
     .bind(now)
     .bind(target_key(new.kind, &new.target))
+    .bind(confirmed_hash)
     .fetch_one(conn)
     .await?;
     Ok(config)
@@ -242,7 +274,8 @@ impl LaunchConfigs {
                     "A game can have at most {MAX_LAUNCH_CONFIGS_PER_GAME} launch configs"
                 )));
             }
-            insert(conn, game_id, &new, existing == 0).await
+            // Fields from the page: the launcher asks before it first starts them (ADR 0018).
+            insert(conn, game_id, &new, existing == 0, Confirmed::No).await
         })
         .await?;
         tracing::debug!(%game_id, config_id = %config.id, "launch config created");
@@ -253,6 +286,11 @@ impl LaunchConfigs {
     /// Changes a launch config (`launch_configs_update`) and returns it. A patch with no field
     /// changes nothing and emits no event. It never changes which config is the default: see
     /// [`set_default`](Self::set_default).
+    ///
+    /// Any change clears the config's confirmation ([ADR 0018]): the launcher asks again before it
+    /// starts it.
+    ///
+    /// [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
     ///
     /// # Errors
     ///
@@ -291,7 +329,8 @@ impl LaunchConfigs {
             let updated: LaunchConfig = sqlx::query_as(concat!(
                 "UPDATE game_launch_config
                  SET name = ?2, kind = ?3, target = ?4, launch_arguments = ?5,
-                     working_directory = ?6, updated_at = ?7, target_key = ?8
+                     working_directory = ?6, updated_at = ?7, target_key = ?8,
+                     confirmed_hash = NULL
                  WHERE id = ?1
                  RETURNING ",
                 config_columns!()
@@ -389,4 +428,133 @@ impl LaunchConfigs {
         }
         Ok(config)
     }
+}
+
+/// A launch config as the launcher reads it: the stored fields, the game's name for the
+/// confirmation dialog, and the stored confirmation. Never sent over IPC.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub(crate) struct StoredLaunchConfig {
+    pub(crate) id: LaunchConfigId,
+    pub(crate) game_id: GameId,
+    pub(crate) game_name: String,
+    pub(crate) name: String,
+    pub(crate) kind: LaunchKind,
+    pub(crate) target: String,
+    pub(crate) launch_arguments: Option<String>,
+    pub(crate) working_directory: Option<String>,
+    pub(crate) confirmed_hash: Option<Vec<u8>>,
+}
+
+impl StoredLaunchConfig {
+    /// The [`confirmation_hash`] of the current fields.
+    pub(crate) fn current_hash(&self) -> [u8; 32] {
+        confirmation_hash(
+            self.kind,
+            &self.target,
+            self.launch_arguments.as_deref(),
+            self.working_directory.as_deref(),
+        )
+    }
+
+    /// Whether the user confirmed exactly the current fields. A hash stored for other fields never
+    /// matches.
+    pub(crate) fn is_confirmed(&self) -> bool {
+        self.confirmed_hash.as_deref() == Some(self.current_hash().as_slice())
+    }
+
+    /// Checks the stored fields again with the rules of a saved config ([ADR 0014]): a stored
+    /// config may have been written by a hostile page, by an older version, or by hand. Text checks
+    /// only; the launcher checks the file system itself. Returns the fields to use, as a saved
+    /// config would store them: a URI trimmed, blank arguments and working directory as `None`.
+    ///
+    /// # Errors
+    ///
+    /// `validation.invalid` with the field, as when the config is saved.
+    ///
+    /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+    pub(crate) fn recheck(&self) -> CoreResult<CheckedFields> {
+        Ok(CheckedFields {
+            target: validate::launch_target(self.kind, &self.target)?,
+            arguments: validate::arguments(self.launch_arguments.as_deref())?,
+            working_directory: validate::optional_path(
+                "working_directory",
+                self.working_directory.as_deref(),
+            )?,
+        })
+    }
+}
+
+/// The fields of a [`StoredLaunchConfig`] after [`StoredLaunchConfig::recheck`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckedFields {
+    pub(crate) target: String,
+    pub(crate) arguments: Option<String>,
+    pub(crate) working_directory: Option<String>,
+}
+
+/// The config that `launcher_launch` starts: `config_id` if given, else the game's default.
+///
+/// # Errors
+///
+/// - `game.not_found` if the game does not exist or is deleted
+/// - `launch_config.not_found` if `config_id` names no config of this game
+/// - `launcher.no_launch_config` (details: `game_id`) if `config_id` is `None` and the game has no
+///   config
+pub(crate) async fn load_for_launch(
+    pool: &SqlitePool,
+    game_id: GameId,
+    config_id: Option<LaunchConfigId>,
+) -> CoreResult<StoredLaunchConfig> {
+    read_tx(pool, async |conn| {
+        require_game(conn, game_id).await?;
+        let config: Option<StoredLaunchConfig> = sqlx::query_as(
+            "SELECT c.id, c.game_id, g.name AS game_name, c.name, c.kind, c.target,
+                    c.launch_arguments, c.working_directory, c.confirmed_hash
+             FROM game_launch_config AS c
+             JOIN game AS g ON g.id = c.game_id
+             WHERE c.game_id = ?1 AND (c.id = ?2 OR (?2 IS NULL AND c.is_default = 1))",
+        )
+        .bind(game_id)
+        .bind(config_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        config.ok_or_else(|| match config_id {
+            Some(id) => CoreError::not_found(Entity::LaunchConfig, id),
+            None => CoreError::Launch {
+                failure: LaunchFailure::NoLaunchConfig,
+                details: serde_json::json!({ "game_id": game_id.to_string() }),
+                message: "This game has no launch config yet: add one on the game page".to_owned(),
+            },
+        })
+    })
+    .await
+}
+
+/// Stores the confirmation of `config` after the user approved it in the native dialog. The row
+/// changes only if its fields are still the ones the user saw: if the page changed the config
+/// while the dialog was open, nothing is stored and `false` is returned. Not a change the UI sees,
+/// so no event and no new `updated_at`.
+pub(crate) async fn store_confirmation(
+    pool: &SqlitePool,
+    config: &StoredLaunchConfig,
+) -> CoreResult<bool> {
+    let hash = config.current_hash();
+    let updated = write_tx(pool, async |conn| {
+        Ok(sqlx::query(
+            "UPDATE game_launch_config SET confirmed_hash = ?6
+             WHERE id = ?1 AND kind = ?2 AND target = ?3
+               AND launch_arguments IS ?4 AND working_directory IS ?5",
+        )
+        .bind(config.id)
+        .bind(config.kind)
+        .bind(&config.target)
+        .bind(&config.launch_arguments)
+        .bind(&config.working_directory)
+        .bind(hash.as_slice())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected())
+    })
+    .await?;
+    Ok(updated == 1)
 }

@@ -271,9 +271,15 @@ async fn only_executable_configs_count_for_the_duplicate_check() {
     // The service would refuse a `uri` config with a path as its target, so the row is written
     // directly.
     let mut conn = core.pool().acquire().await.expect("connection");
-    launch_configs::insert(&mut conn, other.id, &new_uri("Odd", &path), false)
-        .await
-        .expect("insert");
+    launch_configs::insert(
+        &mut conn,
+        other.id,
+        &new_uri("Odd", &path),
+        false,
+        launch_configs::Confirmed::No,
+    )
+    .await
+    .expect("insert");
     drop(conn);
     core.games().create_from_path(&path).await.expect("create");
 }

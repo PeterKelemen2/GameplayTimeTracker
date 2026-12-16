@@ -12,6 +12,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
 use crate::games::Games;
 use crate::ids::LocalUserId;
+use crate::launcher::Launcher;
 use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -65,6 +66,7 @@ struct Inner {
     sessions: Sessions,
     games: Games,
     secrets: Secrets,
+    launcher: Launcher,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
 }
@@ -110,6 +112,7 @@ impl Core {
         sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
         let games = Games::new(pool.clone(), local_user_id, events.clone());
+        let launcher = Launcher::new(pool.clone());
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -120,6 +123,7 @@ impl Core {
                 sessions,
                 games,
                 secrets,
+                launcher,
                 lifecycle: Mutex::default(),
             }),
         })
@@ -157,6 +161,12 @@ impl Core {
     #[must_use]
     pub fn secrets(&self) -> &Secrets {
         &self.inner.secrets
+    }
+
+    /// The launcher (`launcher_launch`, desktop.md § Launcher).
+    #[must_use]
+    pub fn launcher(&self) -> &Launcher {
+        &self.inner.launcher
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

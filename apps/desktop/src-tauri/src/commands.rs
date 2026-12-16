@@ -13,7 +13,11 @@
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`].
 //!
+//! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
+//! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
+//!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 //!
 //! A new command needs three changes: the function here, its entry in [`collect`], and its name in
 //! `command_names.rs`, which build.rs turns into a permission that capabilities/main.json grants.
@@ -27,6 +31,7 @@ use desktop_core::games::{
     NewLaunchConfig, NewMatcher,
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId};
+use desktop_core::launcher::LaunchOutcome;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
 use tauri::{State, WebviewWindow, Wry};
@@ -63,6 +68,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         secrets_sgdb_key_status,
         secrets_sgdb_key_set,
         secrets_sgdb_key_clear,
+        launcher_launch,
     ]
 }
 
@@ -219,6 +225,23 @@ pub(crate) async fn settings_set(
     value: serde_json::Value,
 ) -> IpcResult<()> {
     ipc(core.settings().set(&key, value).await)
+}
+
+/// Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.
+/// Returns `declined` when the user declined the native confirmation (or another one was open):
+/// that is no error. The page cannot answer or skip the confirmation.
+#[tauri::command]
+pub(crate) async fn launcher_launch(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    game_id: GameId,
+    launch_config_id: Option<LaunchConfigId>,
+) -> IpcResult<LaunchOutcome> {
+    let confirmer = crate::confirm::NativeConfirmer::new(window);
+    ipc(core
+        .launcher()
+        .launch(game_id, launch_config_id, &confirmer)
+        .await)
 }
 
 /// Whether an SGDB API key is stored, and where (`keyring` or `file`). Never the key.

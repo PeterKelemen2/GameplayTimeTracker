@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
 import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
+import PlayIcon from '@gtt/ui/icons/play.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import XIcon from '@gtt/ui/icons/x.svg?component'
 import { useRouter } from '@gtt/ui/router'
@@ -14,6 +15,7 @@ import type { routes } from '../routes'
 import { useCoarseNow } from '../stores/now'
 import { useGameClock } from '../stores/playtime'
 import { describeError, invalidField } from './errors'
+import { usePlay } from './usePlay'
 
 const props = defineProps<{ game: GameDetail }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -27,6 +29,10 @@ const { running, elapsedSeconds, totalWithRunning } = useGameClock(
 const lastPlayed = computed(() =>
   running.value ? 'now' : formatRelative(props.game.last_played_at, now.value),
 )
+
+// Play. The core asks any confirmation in a native dialog; the page only learns the outcome.
+const playing = usePlay(() => props.game.id)
+const playErrorId = useId()
 
 // Rename
 const nameId = useId()
@@ -136,6 +142,20 @@ async function confirmDelete(): Promise<void> {
     </div>
     <p v-if="renameError" :id="errorId" class="alert" role="alert">
       {{ describeError(renameError, 'The game could not be renamed.') }}
+    </p>
+
+    <button
+      type="button"
+      class="btn btn--positive"
+      :disabled="playing.state.busy || running"
+      :aria-describedby="playing.state.message ? playErrorId : undefined"
+      @click="playing.play()"
+    >
+      <PlayIcon class="icon" />
+      {{ running ? 'Running' : 'Play' }}
+    </button>
+    <p v-if="playing.state.message" :id="playErrorId" class="alert" role="alert">
+      {{ playing.state.message }}
     </p>
 
     <p class="header__stats">

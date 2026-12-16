@@ -117,6 +117,7 @@ Table game_launch_config {
   working_directory varchar
   is_default boolean [not null, default: false]
   target_key varchar [null, note: 'executable target normalised as text, for the duplicate check; NULL for uri']
+  confirmed_hash blob [null, note: 'SHA-256 of the fields the user confirmed for launch (ADR 0018); NULL = not confirmed']
   created_at timestamp [not null]
   updated_at timestamp
 
@@ -252,6 +253,7 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 | `game_launch_config.kind`, `executable_path` → `target` | changed | Supports URI launches (`steam://…`) next to executables                         |
 | `game_launch_config.is_default`                  | added     | The Play button needs a default; a partial unique index allows one per game             |
 | `game_launch_config.target_key`                  | added     | Two spellings of one path (`/a/./b`, `C:/A/B` and `c:\a\b`) must count as one game. Rust normalises the path, because SQLite cannot |
+| `game_launch_config.confirmed_hash`              | added     | The launcher starts a new or changed config only after a native confirmation; the hash records what the user approved, and the page cannot set it ([ADR 0018]) |
 | `game_processes.process_name` → `match_kind` + `value` | changed | Linux and Proton need path, folder and cmdline matching, not only the exe name ([ADR 0015]) |
 | `game_backup_config`                             | new       | Per-game save path and triggers, as in v2's remote backup settings. Separate auto and manual retention: newest N and/or newer than X days |
 | `backup_blob`, `backup_snapshot`, `backup_snapshot_file` | new | Content-addressed local backups ([ADR 0006])                                       |
@@ -274,3 +276,4 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
+[ADR 0018]: ../decisions/0018-launch-confirmations.md

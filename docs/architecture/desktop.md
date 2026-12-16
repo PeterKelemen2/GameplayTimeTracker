@@ -286,16 +286,35 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 | `executable` | Spawns `target` with the parsed `launch_arguments` in `working_directory`. The child is detached, so closing GTT does not kill the game. |
 | `uri`        | Opens a URI through the OS (`steam://rungameid/…`, `heroic://…`). Tracking then depends only on matchers. |
 
-- **URI schemes.** The OS hands a URI to whatever program registered its scheme, and some built-in handlers are
-  dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens schemes from an allowlist of game launchers
-  without asking: `steam`, `heroic`, `com.epicgames.launcher`, `lutris`, `itch`, `uplay`, `goggalaxy` and others. Any
-  other scheme needs a one-time confirmation for each launch config, and the confirmation shows the full URI.
-- **Confirmation** ([ADR 0014]). Any confirmation the launcher asks for is a native dialog opened from Rust, never a
-  webview modal. It is needed for a scheme outside the allowlist, and for an executable target that changed since
-  its last confirmed launch. The core stores it as a hash of the config's kind, target, arguments and working
-  directory. It cannot be set over IPC, and any change to the config voids it.
-- **Checked again at launch.** The target must still be a regular file, `.exe` on Windows or executable on Linux, and
-  not a UNC path. A stored launch config may have been written by a hostile page.
+- **URI schemes** ([ADR 0018]). The OS hands a URI to whatever program registered its scheme, and some built-in
+  handlers are dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens schemes from an allowlist of game
+  launchers without asking: `steam`, `heroic`, `com.epicgames.launcher`, `lutris`, `itch`, `uplay`, `goggalaxy`,
+  `origin2`, `origin`, `battlenet`, `amazon-games`. It never opens a refused list of schemes that run code or open
+  files (`ms-msdt`, `search-ms`, `shell`, `file`, …), not even after a confirmation (`launcher.scheme_refused`). Any
+  other scheme, `http` and `https` included, needs a one-time confirmation for each launch config, and the
+  confirmation shows the full URI. Linux opens it with `xdg-open` and the URI as its only argument; Windows with
+  `ShellExecuteW`.
+- **Confirmation** ([ADR 0014], [ADR 0018]). Any confirmation the launcher asks for is a native dialog opened from
+  Rust, modal to the main window, never a webview modal. It is needed for a scheme outside the allowlist, and for an
+  executable whose stored confirmation does not match its current fields. It shows the game, the config, and the full
+  target, the arguments and the working directory, each on its own labelled line. The core stores it in
+  `confirmed_hash` as a SHA-256 over the config's kind, target, arguments and working directory, each length-prefixed.
+  It cannot be read or set over IPC, and any change through `launch_configs_update` clears it.
+  - A config that Rust creates from a native pick (the default config of `games_add_via_picker`; later **Locate…** and
+    the shortcut import) starts confirmed. A config created over IPC starts unconfirmed.
+  - Only one confirmation is open at a time. A declined confirmation returns the outcome `declined`, which is no
+    error.
+- **Checked again at launch.** A stored launch config may have been written by a hostile page, so the launcher runs
+  the text checks of a saved config again (absolute, no UNC or device path, `.exe` on Windows, no control or format
+  characters, a valid URI). Then the target must be a regular file, with an execute bit on Linux, and the working
+  directory, if set, an existing folder. The default working directory is the target's folder.
+- **Detached.** On Linux the child starts in a new session with its standard handles on `/dev/null` and every other
+  inherited descriptor close-on-exec; a thread reaps it, so no zombie stays while GTT runs. On Windows it gets a new
+  process group and breaks away from GTT's job object when the job allows it. Closing GTT does not end the game.
+- **Errors.** `launcher_launch(game_id, launch_config_id?)` returns `launched` or `declined`, or fails with one of
+  `launcher.no_launch_config`, `launcher.invalid_config`, `launcher.target_missing`, `launcher.not_executable`,
+  `launcher.working_directory_missing`, `launcher.scheme_refused` or `launcher.spawn_failed`. The details name the
+  `launch_config_id` and the `game_id`; messages never hold the target.
 
 - **Shortcuts** ([ADR 0019]). Adding a shortcut file resolves it to an executable (path, arguments, working
   directory) or to a URI. The add-game flow offers `.lnk` and `.url` files on Windows, and `.desktop` and `.url` files
@@ -314,11 +333,13 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
     (`env`, `flatpak`, `wine`, `gamemoderun`, a game launcher, a shell) or a URI gets none, and the game page says why.
   - The shortcut's icon (an icon file and index, or a `.desktop` icon theme name) is a hint for
     [§ Assets](#assets-icons-and-hero-images).
-- **Argument parsing.** Arguments are stored as the user typed them, and split with Windows rules on Windows and
-  POSIX shell-word rules on Linux. Nothing runs through a shell.
-- **Missing executable.** If the target no longer exists when the user clicks Play, an error modal says so and offers
-  **Locate…**. The file picker opens in the nearest folder that still exists. The chosen file updates the launch
-  config's `target`. If the file name or the folder changed, the modal also offers to update the matching `exe_name`
+- **Argument parsing** ([ADR 0018]). Arguments are stored as the user typed them, and split at launch: on Windows
+  with the Microsoft C runtime rules (quotes and backslashes as most programs read them), on Linux as POSIX shell
+  words without any expansion (an unclosed quote is `launcher.invalid_config`). Nothing runs through a shell: `$VAR`,
+  `;`, `|` and globs reach the program as plain text.
+- **Missing executable.** If the target no longer exists when the user clicks Play, the launcher fails with
+  `launcher.target_missing`, and an error modal says so and offers **Locate…**. The file picker opens in the nearest
+  folder that still exists. The chosen file updates the launch config's `target`. If the file name or the folder changed, the modal also offers to update the matching `exe_name`
   and `exe_folder` matchers.
 
 ## Assets (icons and hero images)
@@ -615,4 +636,5 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
 [ADR 0016]: ../decisions/0016-most-specific-matcher-wins.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
+[ADR 0018]: ../decisions/0018-launch-confirmations.md
 [ADR 0019]: ../decisions/0019-shortcut-import.md

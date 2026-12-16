@@ -53,6 +53,12 @@ export const commands = {
 	secretsSgdbKeySet: (key: SecretInput, options?: InvokeOptions) => typedError<SecretStatus_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_set", { key }, options)),
 	/** Deletes the SGDB API key from the credential store and the fallback file. */
 	secretsSgdbKeyClear: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_clear", undefined, options)),
+	/**
+	 * Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.
+	 * Returns `declined` when the user declined the native confirmation (or another one was open):
+	 * that is no error. The page cannot answer or skip the confirmation.
+	 */
+	launcherLaunch: (gameId: GameId, launchConfigId: LaunchConfigId | null, options?: InvokeOptions) => typedError<LaunchOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("launcher_launch", { gameId, launchConfigId }, options)),
 };
 
 /** Events */
@@ -321,6 +327,16 @@ export type LaunchConfig_Serialize = {
 
 /**  What a launch config starts. */
 export type LaunchKind = "executable" | "uri";
+
+/**  What `launcher_launch` did. */
+export type LaunchOutcome = 
+/**  The program started, or the OS took the URI. */
+"launched" | 
+/**
+ *  The user declined the confirmation, or another confirmation was already open. Nothing
+ *  started, and nothing failed.
+ */
+"declined";
 
 /**  A row of `game_processes`. */
 export type Matcher = {

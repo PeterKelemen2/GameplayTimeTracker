@@ -10,6 +10,7 @@ pub mod error;
 pub mod events;
 pub mod games;
 pub mod ids;
+pub mod launcher;
 pub mod model;
 pub mod secrets;
 pub mod sessions;
