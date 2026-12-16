@@ -81,6 +81,9 @@ or a confirmation. The Windows code paths are not tested on Windows yet.
   updater still signs its update packages with its own key, which costs nothing. The release notes explain the
   SmartScreen warning on Windows.
 - The `v2.0.0` release notes link to the new app and to the import guide.
+- On Linux, when Play fails with `launcher.not_executable` on a Windows `.exe`, the message says what works instead:
+  add the game through its launcher's link (Steam, Heroic, Lutris and others) or through the `.desktop` shortcut
+  that Wine made for it. Launching through Wine itself is in the [Backlog](#backlog).
 
 ## M5: Cloud foundation
 
@@ -126,6 +129,12 @@ These items are not scheduled. Each one needs its own design round before it is 
 - **1.x data converter.** Do this only if users ask for it. It would be a static public web page that converts a 1.x
   `data.json` to the v2.0.0 format, so the desktop app never needs 1.x code.
 - **S3-compatible blob storage** (MinIO, R2) behind the `BlobStore` trait. The local volume is enough for v1.
+- **Launching Windows games through Wine on Linux.** A Windows `.exe` picked on Linux has no execute bit, so Play
+  fails with `launcher.not_executable` ([ADR 0018](decisions/0018-launch-confirmations.md)). Games from a launcher
+  start through its link, and a plain Wine install through its `.desktop` shortcut; only an `.exe` picked directly
+  has no way to start. The design round needs an ADR for: which prefix and which `wine` or Proton binary to use, how
+  a prefix becomes trusted without the webview naming a path
+  ([ADR 0014](decisions/0014-file-paths-from-native-pickers.md)), and what the confirmation hash covers.
 - **Federation and multiple servers.** Connecting one desktop install to several servers at the same time, and
   sharing catalog data between servers. The schema allows several `cloud_accounts`, but nothing is designed beyond
   that.
