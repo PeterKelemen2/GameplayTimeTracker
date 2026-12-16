@@ -480,7 +480,8 @@ impl Assets {
         self.save(game_id, kind, png).await
     }
 
-    /// Removes the game's `kind` image (`assets_clear`). The UI then shows the bundled default.
+    /// Removes the game's `kind` image (`assets_clear`). The UI then shows its default: the initial
+    /// tile for an icon, the theme's card background for a hero.
     ///
     /// # Errors
     ///
