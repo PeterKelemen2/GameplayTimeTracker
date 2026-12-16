@@ -111,5 +111,5 @@ flowchart TD
   matchers; there are no released installs to migrate.
 - A game that hangs with no window still counts as running. This ADR does not change that.
 - [desktop.md § Matchers](../architecture/desktop.md#matchers) and the `match_kind` note in
-  [desktop-schema.md](../data/desktop-schema.md) describe the result. The implementation is the first task of M2
-  ([roadmap](../roadmap.md#m2-parity-with-v2-part-1)).
+  [desktop-schema.md](../data/desktop-schema.md) describe the result. The implementation is the last task of M1
+  ([roadmap](../roadmap.md#m1-tracking-core)).

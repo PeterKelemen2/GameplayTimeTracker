@@ -37,12 +37,17 @@ public release (M4) before any cloud work starts.
 **Done:** see the [Proton and Wine investigation](proton-wine-investigation.md) and
 [ADR 0015](decisions/0015-default-matchers-name-and-folder.md).
 
+**Implement ADR 0015.** M1 ends with this, so that M2 starts on a tracker that works for Wine and Proton games.
+
+- The `exe_folder` matcher kind and its migration, and the two default matchers (name and folder) with the checks for
+  folders that are too broad.
+- Path and folder matches before name matches.
+- On Linux, `argv[0]` converted to a Linux path for Wine processes, through the prefix's `dosdevices`.
+- The UI label and help for "Program folder", and the note on the game page when a game gets no folder matcher.
+- Scripted-process tests for every `argv[0]` form in the investigation, and a Linux run of the poll benchmark.
+
 ## M2: Parity with v2, part 1
 
-- Matchers ([ADR 0015](decisions/0015-default-matchers-name-and-folder.md)): the `exe_folder` kind and its
-  migration, the two default matchers, path and folder matches before name matches, and `argv[0]` converted to a
-  Linux path for Wine processes. Scripted-process tests for every `argv[0]` form in the investigation, and a Linux run
-  of the poll benchmark.
 - Launcher: executables, URIs, `.lnk` and `.url` on Windows, `.desktop` on Linux.
 - Assets: exe icon extraction, hero generation, direct SGDB with the API key in the OS keyring.
 - Themes: built-in themes, editor generated from the token list, shadows, radius and motion options,
