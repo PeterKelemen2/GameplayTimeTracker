@@ -2,7 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "include": ["src", "build", "vitest.config.ts"],
   "compilerOptions": {
-    "types": ["node"],
-    "allowImportingTsExtensions": true
+    "types": ["node"]
   }
 }

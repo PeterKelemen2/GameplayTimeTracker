@@ -1,0 +1,68 @@
+<script setup lang="ts">
+import PlusIcon from '@gtt/ui/icons/plus.svg?component'
+import { useGames } from '../stores'
+import { useCoarseNow } from '../stores/now'
+import GameCard from './GameCard.vue'
+import { useAddGame } from './useAddGame'
+
+const games = useGames()
+const now = useCoarseNow()
+const add = useAddGame()
+</script>
+
+<template>
+  <main class="page">
+    <header class="page-header">
+      <h1>Library</h1>
+      <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">
+        <PlusIcon class="icon" />
+        Add game
+      </button>
+    </header>
+
+    <p v-if="add.state.error" class="alert" role="alert">{{ add.state.error }}</p>
+    <p v-else-if="add.state.added" class="notice" role="status">
+      Added “{{ add.state.added.name }}”.
+      <RouterLink to="game" :params="{ id: add.state.added.id }">Open it</RouterLink>
+      to check how GTT recognises its process.
+    </p>
+
+    <p v-if="!games.state.loaded && games.state.error" class="alert" role="alert">
+      Your games could not be loaded. {{ games.state.error.message }}
+      <button type="button" class="btn btn--quiet" @click="games.reload">Try again</button>
+    </p>
+    <p v-else-if="!games.state.loaded" class="muted">Loading your games…</p>
+    <section v-else-if="games.state.games.length === 0" class="panel empty">
+      <h2>No games yet</h2>
+      <p>
+        Press <strong>Add game</strong> and choose the program that starts your game: an
+        <code>.exe</code> file on Windows, or the game's executable on Linux (a Wine or Proton game
+        is an <code>.exe</code> file too). GTT then counts the time while that program runs.
+      </p>
+      <p>
+        GTT recognises a game by its process. After you add one, open it to see or change its
+        process matchers.
+      </p>
+    </section>
+    <ul v-else class="grid">
+      <li v-for="game in games.state.games" :key="game.id">
+        <GameCard :game="game" :now="now" />
+      </li>
+    </ul>
+  </main>
+</template>
+
+<style scoped>
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.empty {
+  max-width: 40rem;
+}
+</style>

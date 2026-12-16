@@ -1,0 +1,165 @@
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetStores } from '../stores'
+import { mountApp } from '../test/app'
+import { alerts, button, field, hasButton, text } from '../test/dom'
+import { commands, fail, ok, resetCore } from '../test/core'
+import { detail } from '../test/fixtures'
+
+vi.mock('../bindings', () => import('../test/core'))
+
+let app: Awaited<ReturnType<typeof mountApp>>
+beforeEach(async () => {
+  resetCore()
+  commands.gamesGet.mockResolvedValue(ok(detail({ name: 'Hades' })))
+  app = await mountApp('/games/g1')
+})
+afterEach(() => {
+  app.wrapper.unmount()
+  resetStores()
+})
+
+const startRename = async () => {
+  await button('Rename game').trigger('click')
+  await flushPromises()
+}
+
+describe('renaming', () => {
+  it('turns the name into a field with the name in it, focused', async () => {
+    await startRename()
+    const input = field('Game name')
+    expect((input.element as HTMLInputElement).value).toBe('Hades')
+    expect(document.activeElement).toBe(input.element)
+    expect(hasButton('Rename game')).toBe(false)
+  })
+
+  it('saves the new name, shows it, and puts the focus back on the rename button', async () => {
+    await startRename()
+    commands.gamesUpdate.mockResolvedValue(ok(detail({ name: 'Hades II' })))
+    commands.gamesGet.mockResolvedValue(ok(detail({ name: 'Hades II' })))
+    await field('Game name').setValue('Hades II')
+    await button('Save').trigger('click')
+    await flushPromises()
+
+    expect(commands.gamesUpdate).toHaveBeenCalledWith('g1', { name: 'Hades II' })
+    expect(text()).toContain('Hades II')
+    expect(hasButton('Save')).toBe(false)
+    expect(document.activeElement).toBe(button('Rename game').element)
+  })
+
+  it('saves with Enter', async () => {
+    await startRename()
+    commands.gamesUpdate.mockResolvedValue(ok(detail({ name: 'Zelda' })))
+    await field('Game name').setValue('Zelda')
+    await app.wrapper.get('form.rename').trigger('submit')
+    await flushPromises()
+    expect(commands.gamesUpdate).toHaveBeenCalledWith('g1', { name: 'Zelda' })
+  })
+
+  it('shows a validation error next to the field, and stays in edit mode', async () => {
+    await startRename()
+    commands.gamesUpdate.mockResolvedValue(
+      fail('validation.invalid', 'The name must have 1 to 200 characters', { field: 'name' }),
+    )
+    await field('Game name').setValue('   ')
+    await button('Save').trigger('click')
+    await flushPromises()
+
+    expect(alerts()).toEqual(['The name must have 1 to 200 characters'])
+    expect(field('Game name').attributes('aria-invalid')).toBe('true')
+    expect(field('Game name').attributes('aria-describedby')).toBe(
+      app.wrapper.get('[role="alert"]').attributes('id'),
+    )
+    expect(hasButton('Save')).toBe(true)
+  })
+
+  it('says the game is gone for game.not_found', async () => {
+    await startRename()
+    commands.gamesUpdate.mockResolvedValue(fail('game.not_found', 'Game not found'))
+    await field('Game name').setValue('X')
+    await button('Save').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual(['This game no longer exists. It may have been deleted.'])
+  })
+
+  it('shows a generic text with the message for any other error', async () => {
+    await startRename()
+    commands.gamesUpdate.mockResolvedValue(fail('internal.database', 'Database error'))
+    await field('Game name').setValue('X')
+    await button('Save').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual(['The game could not be renamed. Database error'])
+  })
+
+  it('does not call the core when the name did not change', async () => {
+    await startRename()
+    await button('Save').trigger('click')
+    await flushPromises()
+    expect(commands.gamesUpdate).not.toHaveBeenCalled()
+    expect(hasButton('Save')).toBe(false)
+  })
+
+  it('cancels with the button and with Escape, without calling the core', async () => {
+    await startRename()
+    await field('Game name').setValue('Changed')
+    await button('Cancel').trigger('click')
+    await flushPromises()
+    expect(text()).toContain('Hades')
+    expect(commands.gamesUpdate).not.toHaveBeenCalled()
+
+    await startRename()
+    expect((field('Game name').element as HTMLInputElement).value).toBe('Hades') // The draft starts again.
+    await field('Game name').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(hasButton('Save')).toBe(false)
+    expect(commands.gamesUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('deleting', () => {
+  it('asks first, and does not call the core until the user confirms', async () => {
+    await button('Delete game').trigger('click')
+    await flushPromises()
+    expect(text()).toContain('Delete “Hades”?')
+    expect(commands.gamesDelete).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(button('Cancel').element) // The safe choice has the focus.
+    expect(hasButton('Delete game')).toBe(false)
+  })
+
+  it('goes back to asking nothing when the user cancels', async () => {
+    await button('Delete game').trigger('click')
+    await button('Cancel').trigger('click')
+    expect(hasButton('Confirm delete')).toBe(false)
+    expect(hasButton('Delete game')).toBe(true)
+    expect(commands.gamesDelete).not.toHaveBeenCalled()
+  })
+
+  it('deletes after the confirm and shows the library', async () => {
+    commands.gamesDelete.mockResolvedValue(ok(null))
+    await button('Delete game').trigger('click')
+    await button('Confirm delete').trigger('click')
+    await flushPromises()
+
+    expect(commands.gamesDelete).toHaveBeenCalledWith('g1')
+    expect(app.router.route.name).toBe('library')
+    expect(text()).toContain('Library')
+    expect(text()).not.toContain('Delete game')
+  })
+
+  it('shows the error and stays when the core refuses', async () => {
+    commands.gamesDelete.mockResolvedValue(fail('internal.database', 'Database error'))
+    await button('Delete game').trigger('click')
+    await button('Confirm delete').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual(['The game could not be deleted. Database error'])
+    expect(app.router.route.name).toBe('game')
+  })
+
+  it('leaves the page when the game is already gone', async () => {
+    commands.gamesDelete.mockResolvedValue(fail('game.not_found', 'Game not found'))
+    await button('Delete game').trigger('click')
+    await button('Confirm delete').trigger('click')
+    await flushPromises()
+    expect(app.router.route.name).toBe('library')
+  })
+})
