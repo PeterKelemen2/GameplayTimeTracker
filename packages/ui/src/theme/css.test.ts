@@ -7,7 +7,7 @@ import {
   THEME_CSS_VARS,
   themeToCssVars,
 } from './css.ts'
-import { DEFAULT_THEME, parseTheme, type Theme } from './parse.ts'
+import { DEFAULT_THEME, LIGHT_THEME, parseTheme, type Theme } from './parse.ts'
 import { DERIVED_TOKENS, TOKENS } from './tokens.ts'
 
 function theme(edit: (t: Theme) => void = () => {}): Theme {
@@ -34,7 +34,7 @@ describe('themeToCssVars', () => {
       ['--color-border', '#3a3f5c'],
       ['--color-focus-ring', '#89acf2'],
       ['--color-text', '#dae4ff'],
-      ['--color-text-muted', '#9aa3c7'],
+      ['--color-text-muted', '#b0b8d9'],
       ['--color-card-start', '#414769'],
       ['--color-card-end', '#2e324a'],
       ['--color-running', '#c3e88d'],
@@ -44,7 +44,7 @@ describe('themeToCssVars', () => {
       ['--color-button-positive', '#90ee90'],
       ['--color-button-negative', '#ed0c0c'],
       ['--color-button-text', '#000000'],
-      ['--color-footer', '#3377a6'],
+      ['--color-footer', '#2c6893'],
       ['--color-footer-text', '#dae4ff'],
       ['--radius-sm', '4px'],
       ['--radius-md', '8px'],
@@ -188,7 +188,7 @@ describe('applyTheme', () => {
 
   it('writes exactly the known names and their values', () => {
     applyTheme(DEFAULT_THEME, {}, target)
-    expect(styleNames(target)).toEqual([...THEME_CSS_VARS].toSorted())
+    expect(styleNames(target)).toEqual([...THEME_CSS_VARS, 'color-scheme'].toSorted())
     const written = THEME_CSS_VARS.map((name) => [name, target.style.getPropertyValue(name)])
     expect(written).toEqual(themeToCssVars(DEFAULT_THEME))
   })
@@ -237,7 +237,37 @@ describe('applyTheme', () => {
     expect(SHADOW_VARS.map((name) => target.style.getPropertyValue(name))).toEqual(
       SHADOW_VARS.map(() => 'none'),
     )
-    expect(styleNames(target)).toEqual([...THEME_CSS_VARS].toSorted())
+    expect(styleNames(target)).toEqual([...THEME_CSS_VARS, 'color-scheme'].toSorted())
+  })
+
+  it('sets color-scheme from the background, and clearTheme removes it', () => {
+    applyTheme(DEFAULT_THEME, {}, target)
+    expect(target.style.getPropertyValue('color-scheme')).toBe('dark')
+    applyTheme(LIGHT_THEME, {}, target)
+    expect(target.style.getPropertyValue('color-scheme')).toBe('light')
+    // The threshold is a relative luminance of 0.179: #757575 is just below, #767676 just above.
+    applyTheme(
+      theme((t) => (t.colors.background = '#757575')),
+      {},
+      target,
+    )
+    expect(target.style.getPropertyValue('color-scheme')).toBe('dark')
+    applyTheme(
+      theme((t) => (t.colors.background = '#767676')),
+      {},
+      target,
+    )
+    expect(target.style.getPropertyValue('color-scheme')).toBe('light')
+    clearTheme(target)
+    expect(target.style.getPropertyValue('color-scheme')).toBe('')
+  })
+
+  it('never writes theme text into color-scheme', () => {
+    const hostile = theme()
+    ;(hostile.colors as Record<string, unknown>).background = 'light; background: url(https://x)'
+    applyTheme(hostile, {}, target)
+    expect(target.style.getPropertyValue('color-scheme')).toBe('dark')
+    expect(target.style.getPropertyValue('--color-background')).toBe('#1e2030')
   })
 
   it('sets --motion-scale to 0 for motion off, the user setting and the OS preference', () => {

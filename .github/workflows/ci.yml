@@ -69,6 +69,9 @@ jobs:
               - *ci
               - 'crates/**'
               - 'apps/desktop/src-tauri/**'
+              # desktop-core embeds these with include_str! (ADR 0017, ADR 0021).
+              - 'packages/ui/src/theme/builtin/**'
+              - 'packages/ui/src/theme/tokens.json'
 
             # lint, fmt:check, typecheck, test and build run on the whole pnpm workspace.
             # oxfmt also checks the YAML and JSON files of .github, docker and src-tauri.

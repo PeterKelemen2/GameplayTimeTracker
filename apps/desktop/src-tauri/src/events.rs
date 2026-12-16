@@ -7,7 +7,8 @@
 //!
 //! If the forwarder falls behind the bus, the missed events are gone. It then sends
 //! [`CoreResync`], after which the UI reads its whole state again (`sessions_active`,
-//! `games_list`, `settings_get_all`).
+//! `games_list`, `settings_get_all`, `themes_active`), and the shell applies the active theme to
+//! the window again.
 //!
 //! The webview may listen to these events, but it may not emit any: the capability grants
 //! `core:event:allow-listen` and `allow-unlisten` only, so a script in the page cannot fake a
@@ -50,6 +51,13 @@ pub(crate) struct GamesChangedEvent(core_events::GamesChanged);
 #[tauri_specta(event_name = "settings-changed")]
 pub(crate) struct SettingsChangedEvent(core_events::SettingsChanged);
 
+/// `theme-changed`: the active theme or its document changed. The UI calls `themes_active`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "theme-changed")]
+pub(crate) struct ThemeChangedEvent(core_events::ThemeChanged);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -62,6 +70,7 @@ pub(crate) fn collect() -> Events {
         SessionEndedEvent,
         GamesChangedEvent,
         SettingsChangedEvent,
+        ThemeChangedEvent,
         CoreResync,
     ]
 }
@@ -83,6 +92,7 @@ pub(crate) fn spawn_forwarder(app: AppHandle<Wry>, mut events: broadcast::Receiv
                         tracing::warn!(%error, "cannot send core-resync");
                     }
                     window::reload_settings(&app).await;
+                    window::apply_theme(&app).await;
                     tray::refresh(&app).await;
                 }
                 Err(RecvError::Closed) => break,
@@ -99,6 +109,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::SessionEnded(payload) => SessionEndedEvent(payload).emit(app),
         CoreEvent::GamesChanged(payload) => GamesChangedEvent(payload).emit(app),
         CoreEvent::SettingsChanged(payload) => SettingsChangedEvent(payload).emit(app),
+        CoreEvent::ThemeChanged(payload) => ThemeChangedEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -121,5 +132,7 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
                 window::reload_settings(app).await;
             }
         }
+        // The native window follows the active theme: its theme and its background color.
+        CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
     }
 }

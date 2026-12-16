@@ -32,4 +32,12 @@ pub const COMMANDS: &[&str] = &[
     "secrets_sgdb_key_set",
     "secrets_sgdb_key_clear",
     "launcher_launch",
+    "themes_list",
+    "themes_get",
+    "themes_active",
+    "themes_set_active",
+    "themes_create",
+    "themes_update",
+    "themes_duplicate",
+    "themes_delete",
 ];

@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_THEME, parseTheme, parseThemeJson, type Theme, type ThemeIssue } from './parse.ts'
+import {
+  colorSchemeOf,
+  DARK_THEME,
+  DEFAULT_THEME,
+  LIGHT_THEME,
+  parseTheme,
+  parseThemeJson,
+  type Theme,
+  type ThemeIssue,
+} from './parse.ts'
 import { MAX_THEME_BYTES, TOKENS } from './tokens.ts'
 
 /** A plain, editable copy of the default theme as a document. */
@@ -155,16 +164,70 @@ describe('parseTheme', () => {
 
   it('drops unknown keys and reports them', () => {
     const input = doc() as Record<string, unknown>
-    input['name'] = 'Mine'
+    input['author'] = 'Me'
     ;(input['colors'] as Record<string, unknown>)['sidebar'] = '#fff'
     const { theme, issues } = parseTheme(input)
     expect(theme).toEqual(DEFAULT_THEME)
-    expect(Object.keys(theme)).not.toContain('name')
+    expect(Object.keys(theme)).not.toContain('author')
     expect(Object.keys(theme.colors)).not.toContain('sidebar')
     expect(issues.map((i) => [i.path, i.code])).toEqual([
-      ['name', 'unknown-key'],
+      ['author', 'unknown-key'],
       ['colors.sidebar', 'unknown-key'],
     ])
+  })
+
+  it('accepts the name of an exported theme file without a report, and drops it', () => {
+    const input = doc() as Record<string, unknown>
+    input['name'] = 'Mine'
+    const { theme, issues } = parseTheme(input)
+    expect(issues).toEqual([])
+    expect(Object.keys(theme)).not.toContain('name')
+  })
+
+  describe('missing and invalid values come from the built-in theme with the same color scheme', () => {
+    it('fills a light document from Light', () => {
+      const { theme, issues } = parseTheme({ version: 1, colors: { background: '#FAFAFA' } })
+      expect(issues.length).toBeGreaterThan(0)
+      expect(theme.colors.background).toBe('#FAFAFA')
+      expect(theme.colors.text).toBe(LIGHT_THEME.colors.text)
+      expect(theme.colors.buttonText).toBe(LIGHT_THEME.colors.buttonText)
+      expect(theme.effects.shadowStrength).toBe(LIGHT_THEME.effects.shadowStrength)
+      expect(colorSchemeOf(theme)).toBe('light')
+    })
+
+    it('fills a dark document from Dark', () => {
+      const { theme } = parseTheme({ version: 1, colors: { background: '#101010', text: 'red' } })
+      expect(theme.colors.background).toBe('#101010')
+      expect(theme.colors.text).toBe(DARK_THEME.colors.text)
+      expect(theme.colors.surface).toBe(DARK_THEME.colors.surface)
+    })
+
+    it.each([
+      ['missing', undefined],
+      ['invalid', 'white'],
+      ['not a string', 0xffffff],
+    ])('treats a document whose background is %s as dark', (_, background) => {
+      const colors: Record<string, unknown> = { text: '#000000' }
+      if (background !== undefined) colors['background'] = background
+      const { theme } = parseTheme({ version: 1, colors })
+      expect(theme.colors.background).toBe(DARK_THEME.colors.background)
+      expect(theme.colors.text).toBe('#000000')
+      expect(theme.colors.surface).toBe(DARK_THEME.colors.surface)
+    })
+
+    it('uses the luminance threshold of 0.179', () => {
+      expect(
+        colorSchemeOf(parseTheme({ version: 1, colors: { background: '#757575' } }).theme),
+      ).toBe('dark')
+      expect(
+        colorSchemeOf(parseTheme({ version: 1, colors: { background: '#767676' } }).theme),
+      ).toBe('light')
+    })
+
+    it('uses Dark for a document it cannot read', () => {
+      const light = { version: 2, colors: { background: '#FFFFFF' } }
+      expect(parseTheme(light).theme).toEqual(DARK_THEME)
+    })
   })
 
   it('removes control and bidi characters from reported keys, and never splits a surrogate pair', () => {

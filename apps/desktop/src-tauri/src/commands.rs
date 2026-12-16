@@ -30,10 +30,11 @@ use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
     NewLaunchConfig, NewMatcher,
 };
-use desktop_core::ids::{GameId, LaunchConfigId, MatcherId};
+use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
+use desktop_core::themes::{ActiveTheme, ThemePatch, ThemeProfile, ThemeSummary};
 use tauri::{State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
 
@@ -69,6 +70,14 @@ pub(crate) fn collect() -> Commands<Wry> {
         secrets_sgdb_key_set,
         secrets_sgdb_key_clear,
         launcher_launch,
+        themes_list,
+        themes_get,
+        themes_active,
+        themes_set_active,
+        themes_create,
+        themes_update,
+        themes_duplicate,
+        themes_delete,
     ]
 }
 
@@ -225,6 +234,73 @@ pub(crate) async fn settings_set(
     value: serde_json::Value,
 ) -> IpcResult<()> {
     ipc(core.settings().set(&key, value).await)
+}
+
+/// Every theme: the built-in ones first, then the others by name.
+#[tauri::command]
+pub(crate) async fn themes_list(core: State<'_, Core>) -> IpcResult<Vec<ThemeSummary>> {
+    ipc(core.themes().list().await)
+}
+
+/// One theme with its validated document.
+#[tauri::command]
+pub(crate) async fn themes_get(
+    core: State<'_, Core>,
+    id: ThemeProfileId,
+) -> IpcResult<ThemeProfile> {
+    ipc(core.themes().get(id).await)
+}
+
+/// The theme the app shows now: the mode, the pinned theme if any, and the resolved theme with
+/// its validated document and color scheme.
+#[tauri::command]
+pub(crate) async fn themes_active(core: State<'_, Core>) -> IpcResult<ActiveTheme> {
+    ipc(core.themes().active().await)
+}
+
+/// Pins a theme, or with `null` returns to System mode.
+#[tauri::command]
+pub(crate) async fn themes_set_active(
+    core: State<'_, Core>,
+    id: Option<ThemeProfileId>,
+) -> IpcResult<()> {
+    ipc(core.themes().set_active(id).await)
+}
+
+/// Creates a theme. The core validates the document; nothing unvalidated is stored.
+#[tauri::command]
+pub(crate) async fn themes_create(
+    core: State<'_, Core>,
+    name: String,
+    document: serde_json::Value,
+) -> IpcResult<ThemeProfile> {
+    ipc(core.themes().create(&name, &document).await)
+}
+
+/// Changes a custom theme's name or document. Built-in themes are read-only.
+#[tauri::command]
+pub(crate) async fn themes_update(
+    core: State<'_, Core>,
+    id: ThemeProfileId,
+    patch: ThemePatch,
+) -> IpcResult<ThemeProfile> {
+    ipc(core.themes().update(id, patch).await)
+}
+
+/// Copies a theme as a new custom theme, named `name` or "<name> (copy)".
+#[tauri::command]
+pub(crate) async fn themes_duplicate(
+    core: State<'_, Core>,
+    id: ThemeProfileId,
+    name: Option<String>,
+) -> IpcResult<ThemeProfile> {
+    ipc(core.themes().duplicate(id, name.as_deref()).await)
+}
+
+/// Deletes a custom theme. Deleting the pinned theme returns to System mode.
+#[tauri::command]
+pub(crate) async fn themes_delete(core: State<'_, Core>, id: ThemeProfileId) -> IpcResult<()> {
+    ipc(core.themes().delete(id).await)
 }
 
 /// Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.

@@ -1,14 +1,15 @@
 //! The core's internal event bus. The Tauri shell subscribes and forwards each event to the webview
 //! (docs/architecture/desktop.md § IPC surface).
 //!
-//! The payloads match the events table in desktop.md. This file has the M1 events only; later
-//! milestones add `assets-changed`, `backup-progress` and `sync-status`.
+//! The payloads match the events table in desktop.md. Later milestones add `assets-changed`,
+//! `backup-progress` and `sync-status`.
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::ids::{GameId, SessionId};
+use crate::ids::{GameId, SessionId, ThemeProfileId};
 use crate::model::Timestamp;
+use crate::themes::{ColorScheme, ThemeMode};
 
 /// How many events the bus keeps for a subscriber that has not read them yet. Events are rare (a few
 /// per session or per user action), so a subscriber lags only if it stops reading.
@@ -45,6 +46,17 @@ pub struct SettingsChanged {
     pub keys: Vec<String>,
 }
 
+/// `theme-changed`: the active theme, or the document it resolves to, changed: a theme was pinned
+/// or System mode chosen, the pinned theme was edited or deleted, or the OS color scheme changed in
+/// System mode. The UI then calls `themes_active`; the shell sets the native window theme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ThemeChanged {
+    pub mode: ThemeMode,
+    /// The theme now shown.
+    pub resolved_id: ThemeProfileId,
+    pub color_scheme: ColorScheme,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -54,6 +66,7 @@ pub enum CoreEvent {
     SessionEnded(SessionEnded),
     GamesChanged(GamesChanged),
     SettingsChanged(SettingsChanged),
+    ThemeChanged(ThemeChanged),
 }
 
 impl CoreEvent {
@@ -65,6 +78,7 @@ impl CoreEvent {
             Self::SessionEnded(_) => "session-ended",
             Self::GamesChanged(_) => "games-changed",
             Self::SettingsChanged(_) => "settings-changed",
+            Self::ThemeChanged(_) => "theme-changed",
         }
     }
 }
@@ -90,6 +104,12 @@ impl From<GamesChanged> for CoreEvent {
 impl From<SettingsChanged> for CoreEvent {
     fn from(payload: SettingsChanged) -> Self {
         Self::SettingsChanged(payload)
+    }
+}
+
+impl From<ThemeChanged> for CoreEvent {
+    fn from(payload: ThemeChanged) -> Self {
+        Self::ThemeChanged(payload)
     }
 }
 
@@ -180,6 +200,25 @@ mod tests {
             CoreEvent::from(GamesChanged { game_ids: vec![] }).name(),
             "games-changed"
         );
+
+        let event = CoreEvent::from(ThemeChanged {
+            mode: ThemeMode::System,
+            resolved_id: ThemeProfileId::from_uuid(uuid::Uuid::nil()),
+            color_scheme: ColorScheme::Light,
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "theme-changed",
+                "payload": {
+                    "mode": "system",
+                    "resolved_id": "00000000-0000-0000-0000-000000000000",
+                    "color_scheme": "light",
+                },
+            })
+        );
+        assert_eq!(event.name(), "theme-changed");
     }
 
     #[tokio::test]

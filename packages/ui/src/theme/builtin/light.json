@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "colors": {
+    "background": "#F3F5FA",
+    "surface": "#FFFFFF",
+    "border": "#C9CFE0",
+    "focusRing": "#3D5FD0",
+    "text": "#1E2030",
+    "textMuted": "#555C7C",
+    "cardStart": "#FFFFFF",
+    "cardEnd": "#E4E8F4",
+    "running": "#23692A",
+    "progressStart": "#3F5FC4",
+    "progressEnd": "#5B66C9",
+    "button": "#0E7490",
+    "buttonPositive": "#2E7D32",
+    "buttonNegative": "#C62828",
+    "buttonText": "#FFFFFF",
+    "footer": "#2F5F8A",
+    "footerText": "#FFFFFF",
+    "shadow": "#1E2030"
+  },
+  "shape": {
+    "radiusSmall": 4,
+    "radiusMedium": 8,
+    "radiusLarge": 14
+  },
+  "effects": {
+    "shadows": true,
+    "shadowStrength": 0.15,
+    "gradients": true,
+    "blur": false
+  },
+  "motion": {
+    "enabled": true,
+    "durationScale": 1
+  }
+}

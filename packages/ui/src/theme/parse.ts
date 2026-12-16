@@ -1,7 +1,12 @@
 // Strict normalisation of theme documents (desktop.md § Themes). Theme files can come from other people, so this
 // code never throws, never copies input objects, and reads only the keys named in the token list.
+//
+// The core runs the same rules on every document before it stores one (`crates/desktop-core/src/themes`). This copy
+// normalises what the UI receives once more, and checks files in the editor before they reach the core.
 
-import { isHexColor } from './color.ts'
+import darkDocument from './builtin/dark.json'
+import lightDocument from './builtin/light.json'
+import { colorSchemeOfBackground, isHexColor, type ColorScheme } from './color.ts'
 import { MAX_THEME_BYTES, THEME_VERSION, TOKENS, type TokenSpec } from './tokens.ts'
 
 type Token = (typeof TOKENS)[number]
@@ -39,7 +44,10 @@ export interface ThemeIssue {
 }
 
 export interface ThemeParseResult {
-  /** Always a complete, valid theme: every missing or invalid value is the Dark default. */
+  /**
+   * Always a complete, valid theme. Every missing or invalid value comes from the built-in theme with the same color
+   * scheme as the document: `Light` when its background is light, `Dark` otherwise (ADR 0017).
+   */
   theme: Theme
   issues: ThemeIssue[]
 }
@@ -53,34 +61,17 @@ function splitPath(path: string): [string, string] {
 }
 
 const SECTIONS: readonly string[] = [...new Set(TOKENS.map((t) => splitPath(t.path)[0]))]
-const TOP_LEVEL_KEYS = new Set(['version', ...SECTIONS])
+/**
+ * `name` is metadata of an exported theme file (desktop.md § Themes). It is not part of the document: it is accepted
+ * without a report, and dropped.
+ */
+const TOP_LEVEL_KEYS = new Set(['version', 'name', ...SECTIONS])
 const SECTION_KEYS = new Map<string, Set<string>>(
   SECTIONS.map((s) => [
     s,
     new Set(TOKENS.filter((t) => splitPath(t.path)[0] === s).map((t) => splitPath(t.path)[1])),
   ]),
 )
-
-/** Builds a fresh theme from the token defaults. Keys come from TOKENS only. */
-function defaultThemeObject(): Theme {
-  const theme: Record<string, unknown> = { version: THEME_VERSION }
-  for (const section of SECTIONS) theme[section] = {}
-  for (const token of TOKENS) {
-    const [section, key] = splitPath(token.path)
-    ;(theme[section] as Record<string, unknown>)[key] = token.default
-  }
-  return theme as Theme
-}
-
-function deepFreeze<T extends object>(value: T): Readonly<T> {
-  for (const child of Object.values(value)) {
-    if (typeof child === 'object' && child !== null) deepFreeze(child)
-  }
-  return Object.freeze(value)
-}
-
-/** The built-in Dark theme. Frozen; `parseTheme` returns fresh copies you can edit. */
-export const DEFAULT_THEME: Readonly<Theme> = deepFreeze(defaultThemeObject())
 
 /** A plain, non-array object, as `JSON.parse` makes. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -99,6 +90,66 @@ function readOwn(obj: Record<string, unknown>, key: string): Read {
   const descriptor = Object.getOwnPropertyDescriptor(obj, key)
   if (descriptor === undefined) return { present: false }
   return { present: true, value: 'value' in descriptor ? descriptor.value : undefined }
+}
+
+/** Reads `section.key` of a document, or reports it absent. Never runs getters. */
+function readPath(input: unknown, path: string): Read {
+  if (!isRecord(input)) return { present: false }
+  const [section, key] = splitPath(path)
+  const values = readOwn(input, section)
+  return values.present && isRecord(values.value) ? readOwn(values.value, key) : { present: false }
+}
+
+/**
+ * Builds a fresh theme. Keys come from TOKENS only; each value comes from `source` if it is valid there, and from
+ * `fallback` (a token's default when there is none) otherwise.
+ */
+function themeFrom(source: unknown, fallback?: Readonly<Theme>): Theme {
+  const theme: Record<string, Record<string, unknown> | number> = { version: THEME_VERSION }
+  for (const section of SECTIONS) theme[section] = {}
+  for (const token of TOKENS as readonly TokenSpec[]) {
+    const [section, key] = splitPath(token.path)
+    const read = readPath(source, token.path)
+    const own = read.present ? validateTokenValue(token, read.value) : undefined
+    const fromFallback = fallback === undefined ? undefined : readPath(fallback, token.path)
+    const value = own ?? (fromFallback?.present === true ? fromFallback.value : token.default)
+    ;(theme[section] as Record<string, unknown>)[key] = value
+  }
+  return theme as unknown as Theme
+}
+
+function deepFreeze<T extends object>(value: T): Readonly<T> {
+  for (const child of Object.values(value)) {
+    if (typeof child === 'object' && child !== null) deepFreeze(child)
+  }
+  return Object.freeze(value)
+}
+
+/**
+ * The built-in themes (ADR 0017), from `builtin/*.json`, the files the core embeds too. Frozen; `parseTheme` returns
+ * fresh copies you can edit. The tests check that both files are complete and valid.
+ */
+export const DARK_THEME: Readonly<Theme> = deepFreeze(themeFrom(darkDocument))
+export const LIGHT_THEME: Readonly<Theme> = deepFreeze(themeFrom(lightDocument))
+
+/** The built-in theme for each color scheme: where a document's missing values come from. */
+export const BUILTIN_THEMES: Readonly<Record<ColorScheme, Readonly<Theme>>> = Object.freeze({
+  dark: DARK_THEME,
+  light: LIGHT_THEME,
+})
+
+/** The built-in Dark theme: what the app shows before the core answers, or when it cannot. */
+export const DEFAULT_THEME: Readonly<Theme> = DARK_THEME
+
+/** `light` when the theme's background is light, `dark` otherwise (ADR 0017). */
+export function colorSchemeOf(theme: Readonly<Theme>): ColorScheme {
+  return colorSchemeOfBackground(theme.colors.background)
+}
+
+/** The color scheme of an unchecked document: from its background, `dark` when that is missing or invalid. */
+function colorSchemeOfDocument(input: unknown): ColorScheme {
+  const background = readPath(input, 'colors.background')
+  return background.present ? colorSchemeOfBackground(background.value) : 'dark'
 }
 
 /** Returns the value if it is valid for the token, or `undefined`. */
@@ -168,6 +219,7 @@ function reportUnknownKeys(
   }
 }
 
+/** Fills `theme` (a fresh copy of the built-in with the document's color scheme) from `input`, and lists every problem. */
 function parseInto(input: unknown, theme: Theme, issues: ThemeIssue[]): void {
   if (!isRecord(input)) {
     issues.push({ path: '', code: 'not-object', message: 'A theme must be a JSON object.' })
@@ -234,20 +286,29 @@ function parseInto(input: unknown, theme: Theme, issues: ThemeIssue[]): void {
   }
 }
 
+/** A document whose version this code reads. */
+function hasSupportedVersion(input: unknown): boolean {
+  if (!isRecord(input)) return false
+  const version = readOwn(input, 'version')
+  return version.present && version.value === THEME_VERSION
+}
+
 /**
  * Normalises any value into a complete, valid theme. Never throws. Unknown keys are dropped; missing or invalid
- * values take the Dark default. Every problem is listed in `issues`.
+ * values come from the built-in theme with the document's color scheme (Dark for a document that cannot be read at
+ * all). Every problem is listed in `issues`.
  */
 export function parseTheme(input: unknown): ThemeParseResult {
   const issues: ThemeIssue[] = []
-  const theme = defaultThemeObject()
   try {
+    const scheme = hasSupportedVersion(input) ? colorSchemeOfDocument(input) : 'dark'
+    const theme = themeFrom(BUILTIN_THEMES[scheme])
     parseInto(input, theme, issues)
     return { theme, issues }
   } catch {
     // Only exotic inputs (revoked proxies, throwing traps) get here. Start over from the defaults.
     return {
-      theme: defaultThemeObject(),
+      theme: themeFrom(DARK_THEME),
       issues: [{ path: '', code: 'not-object', message: 'The theme could not be read.' }],
     }
   }
@@ -265,7 +326,7 @@ export function parseThemeJson(text: string): ThemeParseResult {
   if (typeof text !== 'string') return parseTheme(undefined)
   if (exceedsLimit(text)) {
     return {
-      theme: defaultThemeObject(),
+      theme: themeFrom(DARK_THEME),
       issues: [
         {
           path: '',
@@ -281,7 +342,7 @@ export function parseThemeJson(text: string): ThemeParseResult {
     data = JSON.parse(text.startsWith('﻿') ? text.slice(1) : text)
   } catch {
     return {
-      theme: defaultThemeObject(),
+      theme: themeFrom(DARK_THEME),
       issues: [{ path: '', code: 'invalid-json', message: 'The theme file is not valid JSON.' }],
     }
   }

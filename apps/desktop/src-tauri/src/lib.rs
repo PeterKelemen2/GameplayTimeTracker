@@ -42,7 +42,7 @@ use desktop_core::{Core, settings};
 use tauri::{App, AppHandle, Manager, Wry};
 
 use crate::lifecycle::Lifecycle;
-use crate::window::WindowSettings;
+use crate::window::{WindowSettings, WindowTheme};
 
 /// Starts the desktop app. Returns only if it cannot start; otherwise the process ends in the
 /// event loop.
@@ -114,6 +114,7 @@ fn run_with_core(app: &AppHandle<Wry>, core: Core) -> Result<(), Box<dyn std::er
         )
     });
     app.manage(WindowSettings::new(close_to_tray.unwrap_or(true)));
+    app.manage(WindowTheme::default());
 
     // Subscribed before tracking starts, so the forwarder misses no session event.
     let core_events = core.events().subscribe();

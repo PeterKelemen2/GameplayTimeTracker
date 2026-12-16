@@ -59,6 +59,25 @@ export const commands = {
 	 * that is no error. The page cannot answer or skip the confirmation.
 	 */
 	launcherLaunch: (gameId: GameId, launchConfigId: LaunchConfigId | null, options?: InvokeOptions) => typedError<LaunchOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("launcher_launch", { gameId, launchConfigId }, options)),
+	/** Every theme: the built-in ones first, then the others by name. */
+	themesList: (options?: InvokeOptions) => typedError<ThemeSummary_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("themes_list", undefined, options)),
+	/** One theme with its validated document. */
+	themesGet: (id: ThemeProfileId, options?: InvokeOptions) => typedError<ThemeProfile_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_get", { id }, options)),
+	/**
+	 * The theme the app shows now: the mode, the pinned theme if any, and the resolved theme with
+	 * its validated document and color scheme.
+	 */
+	themesActive: (options?: InvokeOptions) => typedError<ActiveTheme_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_active", undefined, options)),
+	/** Pins a theme, or with `null` returns to System mode. */
+	themesSetActive: (id: ThemeProfileId | null, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_set_active", { id }, options)),
+	/** Creates a theme. The core validates the document; nothing unvalidated is stored. */
+	themesCreate: (name: string, document: Value, options?: InvokeOptions) => typedError<ThemeProfile_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_create", { name, document }, options)),
+	/** Changes a custom theme's name or document. Built-in themes are read-only. */
+	themesUpdate: (id: ThemeProfileId, patch: ThemePatch_Deserialize, options?: InvokeOptions) => typedError<ThemeProfile_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_update", { id, patch }, options)),
+	/** Copies a theme as a new custom theme, named `name` or "<name> (copy)". */
+	themesDuplicate: (id: ThemeProfileId, name: string | null, options?: InvokeOptions) => typedError<ThemeProfile_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_duplicate", { id, name }, options)),
+	/** Deletes a custom theme. Deleting the pinned theme returns to System mode. */
+	themesDelete: (id: ThemeProfileId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_delete", { id }, options)),
 };
 
 /** Events */
@@ -68,6 +87,7 @@ export const events = {
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
 	sessionStarted: makeEvent<SessionStartedEvent, SessionStartedEvent>("session-started"),
 	settingsChanged: makeEvent<SettingsChangedEvent, SettingsChangedEvent>("settings-changed"),
+	themeChanged: makeEvent<ThemeChangedEvent, ThemeChangedEvent>("theme-changed"),
 };
 
 /** Built-in Tauri events */
@@ -107,6 +127,41 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  The theme the app shows now (`themes_active`). */
+export type ActiveTheme = ActiveTheme_Serialize | ActiveTheme_Deserialize;
+
+/**  The theme the app shows now (`themes_active`). */
+export type ActiveTheme_Deserialize = {
+	mode: ThemeMode,
+	/**  The pinned theme, or `None` in System mode. */
+	selected_id?: ThemeProfileId | null,
+	/**  The theme that is shown: the pinned one, or in System mode `Dark` or `Light`. */
+	resolved_id: ThemeProfileId,
+	name: string,
+	color_scheme: ColorScheme,
+	/**  The resolved theme's validated document. */
+	document: Value,
+};
+
+/**  The theme the app shows now (`themes_active`). */
+export type ActiveTheme_Serialize = {
+	mode: ThemeMode,
+	/**  The pinned theme, or `None` in System mode. */
+	selected_id: ThemeProfileId | null,
+	/**  The theme that is shown: the pinned one, or in System mode `Dark` or `Light`. */
+	resolved_id: ThemeProfileId,
+	name: string,
+	color_scheme: ColorScheme,
+	/**  The resolved theme's validated document. */
+	document: Value,
+};
+
+/**
+ *  Whether a theme is light or dark. It sets CSS `color-scheme`, the native window theme, and which
+ *  built-in theme fills a document's gaps.
+ */
+export type ColorScheme = "light" | "dark";
+
 /**  `core-resync`: events were missed. Reload everything: running sessions, games and settings. */
 export type CoreResync = null;
 
@@ -538,6 +593,106 @@ export type Storage =
 "keyring" | 
 /**  The `0600` fallback file, protected only by file permissions. */
 "file";
+
+/**
+ *  `theme-changed`: the active theme, or the document it resolves to, changed: a theme was pinned
+ *  or System mode chosen, the pinned theme was edited or deleted, or the OS color scheme changed in
+ *  System mode. The UI then calls `themes_active`; the shell sets the native window theme.
+ */
+export type ThemeChanged = {
+	mode: ThemeMode,
+	/**  The theme now shown. */
+	resolved_id: ThemeProfileId,
+	color_scheme: ColorScheme,
+};
+
+/**  `theme-changed`: the active theme or its document changed. The UI calls `themes_active`. */
+export type ThemeChangedEvent = ThemeChanged;
+
+/**  Whether the active theme is pinned or follows the OS. */
+export type ThemeMode = 
+/**  `active_theme_profile_id` is `NULL`: `Dark` or `Light`, following the OS. */
+"system" | 
+/**  The user picked a theme. */
+"pinned";
+
+/**  What `themes_update` may change. `None` leaves a field as it is. */
+export type ThemePatch = ThemePatch_Serialize | ThemePatch_Deserialize;
+
+/**  What `themes_update` may change. `None` leaves a field as it is. */
+export type ThemePatch_Deserialize = {
+	name?: string | null,
+	/**  A new document; validated like one for `themes_create`. */
+	document?: Value | null,
+};
+
+/**  What `themes_update` may change. `None` leaves a field as it is. */
+export type ThemePatch_Serialize = {
+	name: string | null,
+	/**  A new document; validated like one for `themes_create`. */
+	document: Value | null,
+};
+
+/**  A theme with its validated document. */
+export type ThemeProfile = ThemeProfile_Serialize | ThemeProfile_Deserialize;
+
+/**  A row of `theme_profile`. The built-in themes have fixed ids (see `themes`). */
+export type ThemeProfileId = string;
+
+/**  A theme with its validated document. */
+export type ThemeProfile_Deserialize = {
+	id: ThemeProfileId,
+	name: string,
+	is_builtin: boolean,
+	color_scheme: ColorScheme,
+	/**
+	 *  A complete, valid document (desktop.md § Themes): `{ version, colors, shape, effects,
+	 *  motion }` with every token and nothing else.
+	 */
+	document: Value,
+	created_at: number,
+	updated_at?: number | null,
+};
+
+/**  A theme with its validated document. */
+export type ThemeProfile_Serialize = {
+	id: ThemeProfileId,
+	name: string,
+	is_builtin: boolean,
+	color_scheme: ColorScheme,
+	/**
+	 *  A complete, valid document (desktop.md § Themes): `{ version, colors, shape, effects,
+	 *  motion }` with every token and nothing else.
+	 */
+	document: Value,
+	created_at: number,
+	updated_at: number | null,
+};
+
+/**  A theme in the list, without its document. */
+export type ThemeSummary = ThemeSummary_Serialize | ThemeSummary_Deserialize;
+
+/**  A theme in the list, without its document. */
+export type ThemeSummary_Deserialize = {
+	id: ThemeProfileId,
+	name: string,
+	/**  Built-in themes are read-only. */
+	is_builtin: boolean,
+	color_scheme: ColorScheme,
+	created_at: number,
+	updated_at?: number | null,
+};
+
+/**  A theme in the list, without its document. */
+export type ThemeSummary_Serialize = {
+	id: ThemeProfileId,
+	name: string,
+	/**  Built-in themes are read-only. */
+	is_builtin: boolean,
+	color_scheme: ColorScheme,
+	created_at: number,
+	updated_at: number | null,
+};
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

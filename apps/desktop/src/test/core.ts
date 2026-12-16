@@ -1,5 +1,6 @@
 // A fake of the generated `bindings` module, for tests: `vi.mock('../bindings', () => import('../test/core'))`.
 // Commands are mocks that tests script. Events have real listeners, and `emit` plays an event to them.
+import { DARK_THEME } from '@gtt/ui/theme'
 import { vi, type Mock } from 'vitest'
 
 type Handler = (event: { payload: unknown }) => void
@@ -9,6 +10,7 @@ type EventName =
   | 'session-ended'
   | 'session-started'
   | 'settings-changed'
+  | 'theme-changed'
 
 const handlers = new Map<EventName, Set<Handler>>()
 
@@ -28,6 +30,7 @@ export const events = {
   sessionEnded: makeEvent('session-ended'),
   sessionStarted: makeEvent('session-started'),
   settingsChanged: makeEvent('settings-changed'),
+  themeChanged: makeEvent('theme-changed'),
 }
 
 /** Plays an event to every listener, as the Tauri shell does. */
@@ -59,6 +62,14 @@ const COMMAND_NAMES = [
   'secretsSgdbKeySet',
   'secretsSgdbKeyClear',
   'launcherLaunch',
+  'themesList',
+  'themesGet',
+  'themesActive',
+  'themesSetActive',
+  'themesCreate',
+  'themesUpdate',
+  'themesDuplicate',
+  'themesDelete',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -67,6 +78,23 @@ export const commands = Object.fromEntries(
 
 export const ok = <T>(data: T) => ({ status: 'ok' as const, data })
 
+/** The id of the built-in Dark theme in the core (`DARK_ID` in `crates/desktop-core/src/themes`). */
+export const DARK_ID = '5b7bcba4-f908-43cd-8d70-ce26882976ea'
+/** The id of the built-in Light theme in the core. */
+export const LIGHT_ID = '9f7ec9f2-19fc-49cb-b2f2-73cadd70eea3'
+
+/** What `themes_active` returns on a new install with an unknown OS scheme: System mode, showing Dark. */
+export function systemDark() {
+  return {
+    mode: 'system' as const,
+    selected_id: null,
+    resolved_id: DARK_ID,
+    name: 'Dark',
+    color_scheme: 'dark' as const,
+    document: structuredClone(DARK_THEME) as unknown,
+  }
+}
+
 export const fail = (code: string, message = code, details?: unknown) => ({
   status: 'error' as const,
   error: { code, message, ...(details === undefined ? {} : { details }) },
@@ -74,7 +102,7 @@ export const fail = (code: string, message = code, details?: unknown) => ({
 
 /**
  * Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings, no
- * SGDB API key.
+ * SGDB API key, and System mode showing Dark.
  */
 export function resetCore(): void {
   handlers.clear()
@@ -84,4 +112,5 @@ export function resetCore(): void {
   commands.sessionsActive.mockResolvedValue(ok([]))
   commands.settingsGetAll.mockResolvedValue(ok({}))
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
+  commands.themesActive.mockResolvedValue(ok(systemDark()))
 }

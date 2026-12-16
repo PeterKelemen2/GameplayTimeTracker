@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { validateTokenValue } from './parse.ts'
+import darkDocument from './builtin/dark.json'
+import lightDocument from './builtin/light.json'
+import { colorSchemeOf, DARK_THEME, LIGHT_THEME, parseTheme, validateTokenValue } from './parse.ts'
 import { DERIVED_TOKENS, TOKEN_GROUPS, TOKENS, type TokenSpec } from './tokens.ts'
 
 const tokens: readonly TokenSpec[] = TOKENS
@@ -12,14 +14,14 @@ const DARK_SAMPLE = {
     cardStart: '#414769',
     cardEnd: '#2E324A',
     text: '#DAE4FF',
-    textMuted: '#9AA3C7',
+    textMuted: '#B0B8D9',
     progressStart: '#89ACF2',
     progressEnd: '#B7BDF8',
     running: '#C3E88D',
     button: '#3BC9E3',
     buttonPositive: '#90EE90',
     buttonNegative: '#ED0C0C',
-    footer: '#3377A6',
+    footer: '#2C6893',
     footerText: '#DAE4FF',
     shadow: '#151515',
   },
@@ -123,5 +125,59 @@ describe('token list', () => {
   it('is plain data that survives a JSON round trip', () => {
     expect(JSON.parse(JSON.stringify(TOKENS))).toEqual(TOKENS)
     expect(JSON.parse(JSON.stringify(DERIVED_TOKENS))).toEqual(DERIVED_TOKENS)
+  })
+})
+
+describe('built-in themes', () => {
+  it('Dark is exactly the token defaults (ADR 0017)', () => {
+    const fromTokens: Record<string, Record<string, unknown>> = {}
+    for (const t of tokens) {
+      const [section, key] = t.path.split('.') as [string, string]
+      ;(fromTokens[section] ??= {})[key] = t.default
+    }
+    expect(darkDocument).toEqual({ version: 1, ...fromTokens })
+    expect(DARK_THEME).toEqual(darkDocument)
+  })
+
+  it.each([
+    ['dark.json', darkDocument, 'dark'],
+    ['light.json', lightDocument, 'light'],
+  ])('%s is complete and valid, with the expected color scheme', (_, document, scheme) => {
+    const { theme, issues } = parseTheme(document)
+    expect(issues).toEqual([])
+    expect(theme).toEqual(document)
+    expect(colorSchemeOf(theme)).toBe(scheme)
+  })
+
+  it('Light has the ADR 0017 colors, and Dark shape, effects and motion except a lighter shadow', () => {
+    expect(LIGHT_THEME.colors).toEqual({
+      background: '#F3F5FA',
+      surface: '#FFFFFF',
+      border: '#C9CFE0',
+      focusRing: '#3D5FD0',
+      text: '#1E2030',
+      textMuted: '#555C7C',
+      cardStart: '#FFFFFF',
+      cardEnd: '#E4E8F4',
+      running: '#23692A',
+      progressStart: '#3F5FC4',
+      progressEnd: '#5B66C9',
+      button: '#0E7490',
+      buttonPositive: '#2E7D32',
+      buttonNegative: '#C62828',
+      buttonText: '#FFFFFF',
+      footer: '#2F5F8A',
+      footerText: '#FFFFFF',
+      shadow: '#1E2030',
+    })
+    expect(LIGHT_THEME.shape).toEqual(DARK_THEME.shape)
+    expect(LIGHT_THEME.motion).toEqual(DARK_THEME.motion)
+    expect(LIGHT_THEME.effects).toEqual({ ...DARK_THEME.effects, shadowStrength: 0.15 })
+  })
+
+  it('are frozen', () => {
+    expect(Object.isFrozen(LIGHT_THEME)).toBe(true)
+    expect(Object.isFrozen(LIGHT_THEME.colors)).toBe(true)
+    expect(Object.isFrozen(DARK_THEME.effects)).toBe(true)
   })
 })

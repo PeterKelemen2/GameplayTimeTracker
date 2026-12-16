@@ -26,6 +26,14 @@
     "allow-secrets-sgdb-key-set",
     "allow-secrets-sgdb-key-clear",
     "allow-launcher-launch",
+    "allow-themes-list",
+    "allow-themes-get",
+    "allow-themes-active",
+    "allow-themes-set-active",
+    "allow-themes-create",
+    "allow-themes-update",
+    "allow-themes-duplicate",
+    "allow-themes-delete",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

@@ -291,7 +291,11 @@ async fn supervise(
                         reload_config = true;
                     }
                 }
-                Ok(CoreEvent::SessionStarted(_) | CoreEvent::SessionEnded(_)) => {}
+                Ok(
+                    CoreEvent::SessionStarted(_)
+                    | CoreEvent::SessionEnded(_)
+                    | CoreEvent::ThemeChanged(_),
+                ) => {}
                 Err(RecvError::Lagged(missed)) => {
                     tracing::info!(missed, "tracking missed core events; reloading its settings and matchers");
                     reload_config = true;

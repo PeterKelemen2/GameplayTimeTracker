@@ -68,6 +68,10 @@ id_type!(
     /// A row of `game_processes` (a process matcher).
     MatcherId
 );
+id_type!(
+    /// A row of `theme_profile`. The built-in themes have fixed ids (see `themes`).
+    ThemeProfileId
+);
 
 #[cfg(test)]
 mod tests {

@@ -119,7 +119,7 @@ async fn migrations_run_once_and_reopening_is_idempotent() {
 }
 
 #[tokio::test]
-async fn schema_has_no_foreign_key_errors_and_only_the_m1_tables() {
+async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
     let core = Core::open_in_memory().await.expect("open");
     let problems: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
         .fetch_all(core.pool())
@@ -144,6 +144,7 @@ async fn schema_has_no_foreign_key_errors_and_only_the_m1_tables() {
             "game_processes",
             "game_session",
             "local_users",
+            "theme_profile",
             "user_settings",
         ]
     );
@@ -161,7 +162,60 @@ async fn schema_has_no_foreign_key_errors_and_only_the_m1_tables() {
     .fetch_one(core.pool())
     .await
     .expect("columns");
-    assert_eq!(theme_column, 0, "added in M2 together with theme_profile");
+    assert_eq!(
+        theme_column, 1,
+        "added in migration 4 together with theme_profile"
+    );
+}
+
+#[tokio::test]
+async fn theme_profile_rules_hold_in_the_schema() {
+    let core = Core::open_in_memory().await.expect("open");
+    let pool = core.pool();
+    let user = core.local_user_id();
+    let theme = |name: &'static str, settings: &'static str| {
+        sqlx::query(
+            "INSERT INTO theme_profile (id, local_user_id, name, settings, created_at)
+             VALUES (?1, ?2, ?3, ?4, 0)",
+        )
+        .bind(crate::ids::ThemeProfileId::generate())
+        .bind(user)
+        .bind(name)
+        .bind(settings)
+    };
+    assert_rejected(pool, theme("x", "not json"), "settings that are no JSON").await;
+    assert_rejected(pool, theme("", "{}"), "an empty name").await;
+    // The core compares Unicode lower-case; the index catches ASCII case as a backstop.
+    assert_rejected(
+        pool,
+        theme("dark", "{}"),
+        "a built-in theme's name in other case",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query(
+            "INSERT INTO theme_profile (id, local_user_id, name, settings, created_at)
+             VALUES (?1, ?2, 'x', '{}', 0)",
+        )
+        .bind(crate::ids::ThemeProfileId::generate())
+        .bind(LocalUserId::generate()),
+        "a theme of an unknown user",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query("UPDATE local_users SET active_theme_profile_id = ?1")
+            .bind(crate::ids::ThemeProfileId::generate()),
+        "an active theme that does not exist",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query("UPDATE local_users SET active_theme_profile_id = x'00'"),
+        "an id that is not 16 bytes",
+    )
+    .await;
 }
 
 #[tokio::test]

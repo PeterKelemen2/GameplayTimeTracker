@@ -2,10 +2,12 @@
 //
 // Every value is built from validated numbers and booleans: colors are parsed into channels and formatted again,
 // numbers are formatted from numbers. Only names from TOKENS and DERIVED_TOKENS are ever written, always through
-// `style.setProperty`, so the engine works under a CSP without 'unsafe-inline'.
+// `style.setProperty`, so the engine works under a CSP without 'unsafe-inline'. Besides the custom properties, the
+// engine sets one standard property, `color-scheme`, to `light` or `dark` from the theme's background (ADR 0017), so
+// scrollbars, selects and other native controls match the theme.
 
 import { formatHexColor, parseHexColor, type Rgba } from './color.ts'
-import { parseTheme, type Theme, type TokenPath } from './parse.ts'
+import { colorSchemeOf, parseTheme, type Theme, type TokenPath } from './parse.ts'
 import { DERIVED_TOKENS, TOKENS, type TokenSpec } from './tokens.ts'
 
 export interface ThemeCssOptions {
@@ -183,6 +185,8 @@ export function applyTheme(
     )
   }
   write()
+  // Always one of two keywords, never text from the theme.
+  target.style.setProperty('color-scheme', colorSchemeOf(normalised))
   query?.addEventListener('change', write)
 
   let disposed = false
@@ -202,4 +206,5 @@ export function applyTheme(
 export function clearTheme(target: HTMLElement = document.documentElement): void {
   live.get(target)?.dispose()
   for (const name of THEME_CSS_VARS) target.style.removeProperty(name)
+  target.style.removeProperty('color-scheme')
 }

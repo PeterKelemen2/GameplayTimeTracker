@@ -19,6 +19,7 @@ pub enum Entity {
     Session,
     LaunchConfig,
     Matcher,
+    Theme,
 }
 
 impl Entity {
@@ -31,6 +32,7 @@ impl Entity {
             Self::Session => "session",
             Self::LaunchConfig => "launch_config",
             Self::Matcher => "matcher",
+            Self::Theme => "theme",
         }
     }
 
@@ -42,6 +44,7 @@ impl Entity {
             Self::Session => "Session",
             Self::LaunchConfig => "Launch config",
             Self::Matcher => "Process matcher",
+            Self::Theme => "Theme",
         }
     }
 }
@@ -125,6 +128,14 @@ pub enum CoreError {
         message: String,
     },
 
+    /// The record is read-only, for example a built-in theme. `id` names it.
+    #[error("{message}")]
+    ReadOnly {
+        entity: Entity,
+        id: String,
+        message: String,
+    },
+
     /// A database error. The detail stays in the log.
     #[error("Database error")]
     Database(#[from] sqlx::Error),
@@ -201,6 +212,7 @@ impl CoreError {
             Self::InvalidSetting { .. } => "settings.invalid_value".to_owned(),
             Self::Conflict { entity, .. } => format!("{}.conflict", entity.as_str()),
             Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
+            Self::ReadOnly { entity, .. } => format!("{}.read_only", entity.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
             Self::Migration(_) => "internal.migration".to_owned(),
             Self::Io(_) => "internal.io".to_owned(),
@@ -258,9 +270,9 @@ impl CoreError {
 
     fn details(&self) -> Option<serde_json::Value> {
         match self {
-            Self::NotFound { id: Some(id), .. } | Self::Conflict { id: Some(id), .. } => {
-                Some(serde_json::json!({ "id": id }))
-            }
+            Self::NotFound { id: Some(id), .. }
+            | Self::Conflict { id: Some(id), .. }
+            | Self::ReadOnly { id, .. } => Some(serde_json::json!({ "id": id })),
             Self::Validation {
                 field: Some(field), ..
             } => Some(serde_json::json!({ "field": field })),
@@ -382,6 +394,19 @@ mod tests {
             (
                 CoreError::conflict(Entity::Matcher, "x", "m"),
                 "matcher.conflict",
+            ),
+            (CoreError::not_found(Entity::Theme, "x"), "theme.not_found"),
+            (
+                CoreError::conflict(Entity::Theme, "x", "m"),
+                "theme.conflict",
+            ),
+            (
+                CoreError::ReadOnly {
+                    entity: Entity::Theme,
+                    id: "x".into(),
+                    message: "m".into(),
+                },
+                "theme.read_only",
             ),
             (
                 CoreError::Database(sqlx::Error::PoolClosed),

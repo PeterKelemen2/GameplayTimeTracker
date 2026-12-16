@@ -34,3 +34,28 @@ function byte(n: number): string {
 export function formatHexColor({ r, g, b, a }: Rgba): string {
   return `#${byte(r)}${byte(g)}${byte(b)}${a === 255 ? '' : byte(a)}`
 }
+
+/** One sRGB channel (0–255) in linear light, as WCAG 2 defines it. */
+function linear(channel: number): number {
+  const c = channel / 255
+  return c <= 0.040_45 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
+/** WCAG 2 relative luminance, 0 (black) to 1 (white). The alpha channel is ignored. */
+export function relativeLuminance({ r, g, b }: Rgba): number {
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+export type ColorScheme = 'light' | 'dark'
+
+/**
+ * Above this relative luminance, black text has more contrast on a color than white text, so a background above it
+ * is light (ADR 0017). The core uses the same threshold (`crates/desktop-core/src/themes`).
+ */
+export const LIGHT_LUMINANCE_THRESHOLD = 0.179
+
+/** `light` for a background whose luminance is above the threshold; `dark` for any other, or for a non-color. */
+export function colorSchemeOfBackground(background: unknown): ColorScheme {
+  const rgba = parseHexColor(background)
+  return rgba !== null && relativeLuminance(rgba) > LIGHT_LUMINANCE_THRESHOLD ? 'light' : 'dark'
+}

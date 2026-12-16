@@ -60,7 +60,9 @@ Commands are grouped by module. Examples:
 - `assets_refresh(game_id, mode: SgdbFull | HeroFromIcon | IconFromExe)`, `assets_set_custom(game_id, kind, path)`
 - `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
 - `stats_daily(game_id?, from, to, tz)`, `stats_totals`
-- `themes_*`, `settings_get_all`, `settings_set`
+- `themes_list`, `themes_get`, `themes_active`, `themes_set_active(id | null)`, `themes_create(name, document)`,
+  `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete` (see [Themes](#themes))
+- `settings_get_all`, `settings_set`
 - `secrets_sgdb_key_status`, `secrets_sgdb_key_set(key)`, `secrets_sgdb_key_clear`
 - `backups_*`, `transfer_export`, `transfer_import`, `legacy_detect`, `legacy_import`
 
@@ -74,6 +76,7 @@ Events:
 | `assets-changed`         | `{ game_id }`                                  | An icon or hero image was written                 |
 | `backup-progress`        | `{ game_id, snapshot_id?, phase, done, total }`| While a backup or restore runs                    |
 | `settings-changed`       | `{ keys }`                                     | A setting changed (including from another window) |
+| `theme-changed`          | `{ mode, resolved_id, color_scheme }`          | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, or a new OS setting in System mode. The UI then calls `themes_active` |
 | `core-resync`            | none                                           | The shell missed core events: reload all state    |
 | `sync-status`            | `{ account_id, state, pending }`               | Cloud sync state changes                          |
 
@@ -490,8 +493,12 @@ A theme profile is a versioned JSON document in `theme_profile.settings`. This e
 }
 ```
 
-- The core validates the document against the current version and migrates older versions forward. Unknown keys are
-  dropped, and missing keys take the built-in default.
+- The core validates the document against the current version and migrates older versions forward (only version 1
+  exists). Unknown keys are dropped, and missing keys take the built-in default. The core checks every document before
+  it stores one, and again when it reads one, so a row edited by hand never reaches the UI unchecked. The UI engine
+  normalises what it receives once more.
+- **Token list.** The core reads the token list from `packages/ui/src/theme/tokens.json`, which a test generates from
+  `tokens.ts` ([ADR 0021]).
 - **Built-in default.** A missing or invalid value comes from the built-in theme with the same `color-scheme` as the
   document: `Light` when the document's background is light, `Dark` otherwise (see **Color scheme** below). If the
   background itself is missing or invalid, the document is dark and takes `Dark`'s values.
@@ -501,24 +508,70 @@ A theme profile is a versioned JSON document in `theme_profile.settings`. This e
   - booleans must be booleans
 
   A value that fails takes the built-in default. Values become CSS custom properties. A free-form string such as
-  `red; background: url(https://…)` could load remote content or style things it should not. Theme files can be at
-  most 256 KiB.
+  `red; background: url(https://…)` could load remote content or style things it should not. Theme files and
+  documents can be at most 256 KiB. A document over the limit, text that is not JSON, a root that is not an object,
+  and an unknown version are refused with `validation.invalid` (field `document`); every other problem is repaired
+  and listed as an issue (the import shows them).
 - **Built-in themes** ([ADR 0017]). `Dark` (v2's dark theme, with two colors changed to meet AA) and `Light` are
-  seeded and read-only. They are re-seeded on upgrade, and each has a fixed UUID. To change one, the user duplicates
-  it. Both documents live in `packages/ui/src/theme/builtin/` (`dark.json`, `light.json`). The UI imports them, and
-  the core embeds them with `include_str!`, so both sides read one source.
-- **Active theme.** `local_users.active_theme_profile_id` selects the active theme. The UI turns the document into CSS
-  custom properties ([frontend.md § Theming](frontend.md#theming)).
+  seeded and read-only. They are re-seeded on every start, so an upgrade rewrites them, and each has a fixed UUID.
+  Changing or deleting one fails with `theme.read_only`. To change one, the user duplicates it. Both documents live
+  in `packages/ui/src/theme/builtin/` (`dark.json`, `light.json`). The UI imports them, and the core embeds them with
+  `include_str!`, so both sides read one source. A row marked built-in that no longer is one becomes a custom theme.
+- **Theme names** are checked like game names: trimmed, 1 to 100 characters, no control characters, bidi controls or
+  line separators. They are unique per user without regard to case (`theme.conflict`, with the clashing theme's
+  id). `Dark` and `Light` are taken by the built-in themes. A copy without a name is called `<name> (copy)`, with a
+  number when that is taken. A user has at most 500 custom themes.
+- **Active theme.** `local_users.active_theme_profile_id` selects the active theme. `themes_active` returns the mode
+  (`system` or `pinned`), the pinned id or `null`, the resolved theme's id, name, color scheme and validated document.
+  The UI turns the document into CSS custom properties ([frontend.md § Theming](frontend.md#theming)), and applies it
+  again on `theme-changed` and `core-resync`. Deleting the pinned theme returns to System mode.
 - **System mode.** `NULL` means System: the app shows `Dark` or `Light`, whichever matches the OS setting, and
   switches live when the OS setting changes. A new install starts in System mode. Picking a theme pins it, and the
   **System** entry in the theme picker sets the value back to `NULL`. The shell reads the OS setting from Tauri's
   window `theme()` and `ThemeChanged` event, not from the webview, and shows `Dark` when the OS setting is unknown.
+  The core keeps the OS setting in memory only; the shell reports it on every start.
+  - While a theme is pinned, the native window theme is forced, and `theme()` then reports the forced value. The
+    shell therefore reads the OS setting again each time System mode starts.
+  - On Linux, Tauri reads the setting from the XDG desktop portal. Without a portal it reports `light`, which the
+    shell cannot tell from a real `light`.
 - **Color scheme.** A theme is light when its background has a relative luminance above 0.179 (black text then has
   more contrast on it than white text), and dark otherwise. The theme engine sets `color-scheme` on `:root` to match,
   so native controls follow the theme. The shell sets the native window theme to the same value (in System mode it
   sets none), and gives the window the theme's background color before the window is shown, so a light theme never
   opens with a dark frame.
+- **Window start.** The shell creates the main window hidden, reads the OS setting from it, gives it the active
+  theme's background color and native theme, and then shows it (or keeps it hidden with `startup.start_minimized`).
+
+```mermaid
+sequenceDiagram
+    participant OS
+    participant Shell
+    participant Core
+    participant UI
+    Shell->>Shell: create the main window, hidden
+    Shell->>OS: window theme()
+    OS-->>Shell: light or dark
+    Shell->>Core: set_os_scheme
+    Shell->>Core: active()
+    Core-->>Shell: mode, color scheme, document
+    Shell->>Shell: background color, native theme (none in System mode), show
+    UI->>Core: themes_active
+    Core-->>UI: the resolved document
+    OS-->>Shell: ThemeChanged
+    Shell->>Core: set_os_scheme
+    Core-->>Shell: theme-changed (System mode only)
+    Core-->>UI: theme-changed
+    UI->>Core: themes_active
+```
+
 - The user can export a theme to a `.gtt-theme.json` file and import it. Theme files contain no secrets and no paths.
+  - An exported file is the validated document plus a top-level `name`. The validator accepts `name` as metadata and
+    drops it from the document.
+  - The import reads at most 256 KiB + 1 bytes and refuses anything that is not a regular file. It names the theme
+    from the file's `name`, else from the file name without `.gtt-theme.json`, else "Imported theme", and adds a
+    number when the name is taken. It always creates a custom theme.
+  - Both run in the core (`Themes::import_file`, `Themes::export_document`). The commands that open the native
+    pickers for them come with the theme editor ([ADR 0014]).
 
 ## Local save backups
 
@@ -638,3 +691,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
 [ADR 0019]: ../decisions/0019-shortcut-import.md
+[ADR 0021]: ../decisions/0021-theme-token-list-for-the-core.md

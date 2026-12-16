@@ -1,8 +1,12 @@
 // The theme token list: the single source of truth for the theme document, the CSS custom properties, the theme
-// editor and (later) the core's validator (frontend.md § Theming, desktop.md § Themes).
+// editor and the core's validator (frontend.md § Theming, desktop.md § Themes).
 //
 // Keep this file plain data. Every entry must survive `JSON.stringify` unchanged, so no functions, no class
-// instances, no computed values. The defaults are the built-in `Dark` theme.
+// instances, no computed values. The defaults are the built-in `Dark` theme: tokens.test.ts checks that they equal
+// `builtin/dark.json`.
+//
+// The core reads this list from `tokens.json`, which a test generates from TOKENS and keeps current (ADR 0021).
+// After a change here, run `UPDATE_TOKENS_JSON=1 pnpm --filter @gtt/ui test` and commit `tokens.json`.
 
 export const THEME_VERSION = 1
 
@@ -116,7 +120,7 @@ export const TOKENS = [
     path: 'colors.textMuted',
     cssVar: '--color-text-muted',
     kind: 'color',
-    default: '#9AA3C7',
+    default: '#B0B8D9',
     label: 'Muted text',
     group: 'Base',
   },
@@ -206,7 +210,7 @@ export const TOKENS = [
     path: 'colors.footer',
     cssVar: '--color-footer',
     kind: 'color',
-    default: '#3377A6',
+    default: '#2C6893',
     label: 'Footer',
     group: 'Footer',
   },

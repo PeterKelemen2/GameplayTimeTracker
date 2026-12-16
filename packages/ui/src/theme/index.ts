@@ -17,7 +17,11 @@ export {
   type TokenSpec,
 } from './tokens.ts'
 export {
+  BUILTIN_THEMES,
+  colorSchemeOf,
+  DARK_THEME,
   DEFAULT_THEME,
+  LIGHT_THEME,
   parseTheme,
   parseThemeJson,
   validateTokenValue,
@@ -38,4 +42,20 @@ export {
   type CssVarEntry,
   type ThemeCssOptions,
 } from './css.ts'
-export { formatHexColor, isHexColor, parseHexColor, type Rgba } from './color.ts'
+export {
+  colorSchemeOfBackground,
+  formatHexColor,
+  isHexColor,
+  LIGHT_LUMINANCE_THRESHOLD,
+  parseHexColor,
+  relativeLuminance,
+  type ColorScheme,
+  type Rgba,
+} from './color.ts'
+export {
+  checkContrast,
+  CONTRAST_PAIRS,
+  contrastRatio,
+  type ContrastPair,
+  type ContrastResult,
+} from './contrast.ts'

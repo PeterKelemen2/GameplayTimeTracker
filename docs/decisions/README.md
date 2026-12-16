@@ -25,5 +25,6 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0017 | [The built-in themes are Dark and Light, a new install follows the OS, and both meet AA](0017-built-in-dark-and-light-themes.md) | Accepted |
 | 0018 | [Launch confirmations: what asks, what starts confirmed, the hash, the scheme lists](0018-launch-confirmations.md) | Accepted |
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
+| 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

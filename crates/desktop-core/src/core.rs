@@ -16,6 +16,7 @@ use crate::launcher::Launcher;
 use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
+use crate::themes::Themes;
 use crate::tracker::{Clocks, ProcessSource, SysinfoSource, SystemClocks};
 use crate::tracking::Tracking;
 
@@ -67,6 +68,7 @@ struct Inner {
     games: Games,
     secrets: Secrets,
     launcher: Launcher,
+    themes: Themes,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
 }
@@ -106,6 +108,8 @@ impl Core {
         db::migrate(&pool).await?;
         crate::games::fill_target_keys(&pool).await?;
         let local_user_id = db::ensure_local_user(&pool, db::now()).await?;
+        // After the user exists (desktop-schema.md § Notes: the circular reference).
+        crate::themes::seed_builtins(&pool, local_user_id).await?;
         let events = EventBus::default();
         let sessions = Sessions::new(pool.clone(), local_user_id);
         // Before anything else can start a session.
@@ -113,6 +117,7 @@ impl Core {
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
         let games = Games::new(pool.clone(), local_user_id, events.clone());
         let launcher = Launcher::new(pool.clone());
+        let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -124,6 +129,7 @@ impl Core {
                 games,
                 secrets,
                 launcher,
+                themes,
                 lifecycle: Mutex::default(),
             }),
         })
@@ -167,6 +173,12 @@ impl Core {
     #[must_use]
     pub fn launcher(&self) -> &Launcher {
         &self.inner.launcher
+    }
+
+    /// Theme profiles, the active theme and System mode (desktop.md § Themes).
+    #[must_use]
+    pub fn themes(&self) -> &Themes {
+        &self.inner.themes
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in
