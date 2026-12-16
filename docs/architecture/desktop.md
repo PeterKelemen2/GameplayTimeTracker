@@ -99,6 +99,8 @@ Commands are grouped by module. Examples:
   `games_update`, `games_delete`
 - `launch_configs_*`, `processes_*` (matchers)
 - `launcher_launch(game_id, launch_config_id?)`
+- `launcher_locate_via_picker(launch_config_id)`: **Locate…** for a missing program ([§ Launcher](#launcher)). It takes
+  no path. It returns `null` if the user cancels, else `{ config, suggestions }`.
 - `assets_refresh(game_id, mode: SgdbFull | HeroFromIcon | IconFromExe)`, `assets_set_custom(game_id, kind, path)`
 - `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
 - `stats_daily(game_id?, from, to, tz)`, `stats_totals`
@@ -129,7 +131,7 @@ restore the timers of sessions that are already running.
 ### Webview hardening
 
 Some IPC commands start programs (`launcher_launch`), write files (`backups_restore`) or read files the user
-picks (`games_add_via_picker`). A script injected into the webview could call them, so an XSS in the UI equals code
+picks (`games_add_via_picker`, `launcher_locate_via_picker`). A script injected into the webview could call them, so an XSS in the UI equals code
 execution on the user's PC. The UI shows text from outside sources: SGDB names, imported themes and export files, and
 later cloud data.
 
@@ -346,9 +348,10 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   target, the arguments and the working directory, each on its own labelled line. The core stores it in
   `confirmed_hash` as a SHA-256 over the config's kind, target, arguments and working directory, each length-prefixed.
   It cannot be read or set over IPC, and any change through `launch_configs_update` clears it.
-  - A config that Rust creates from a native pick (the default config of `games_add_via_picker`; later **Locate…**)
-    starts confirmed. From a picked shortcut, only a config that starts the game's own program does; a wrapper or a
-    URI starts unconfirmed, because the user never saw what the shortcut runs ([ADR 0019]). A config created over IPC starts unconfirmed.
+  - A config that Rust creates from a native pick (the default config of `games_add_via_picker`) starts confirmed.
+    From a picked shortcut, only a config that starts the game's own program does; a wrapper or a URI starts
+    unconfirmed, because the user never saw what the shortcut runs ([ADR 0019]). A config created over IPC starts
+    unconfirmed. **Locate…** keeps or gives a confirmation under the rule in [Missing executable](#missing-executable).
   - Only one confirmation is open at a time. A declined confirmation returns the outcome `declined`, which is no
     error.
 - **Checked again at launch.** A stored launch config may have been written by a hostile page, so the launcher runs
@@ -393,9 +396,65 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   words without any expansion (an unclosed quote is `launcher.invalid_config`). Nothing runs through a shell: `$VAR`,
   `;`, `|` and globs reach the program as plain text.
 - **Missing executable.** If the target no longer exists when the user clicks Play, the launcher fails with
-  `launcher.target_missing`, and an error modal says so and offers **Locate…**. The file picker opens in the nearest
-  folder that still exists. The chosen file updates the launch config's `target`. If the file name or the folder changed, the modal also offers to update the matching `exe_name`
-  and `exe_folder` matchers.
+  `launcher.target_missing`. The game page then opens a dialog that says the program was not found, and offers
+  **Locate…** and **Cancel**. The dialog is part of the page, because it confirms no launch. Launch confirmations stay
+  native. It is a modal dialog: the focus moves into it, Tab stays inside it, Escape closes it, and the focus goes back
+  to the Play button.
+
+  ```mermaid
+  sequenceDiagram
+      participant P as Game page
+      participant C as Core
+      participant D as Native picker
+      P->>C: launcher_launch
+      C-->>P: launcher.target_missing (launch_config_id)
+      P->>C: launcher_locate_via_picker(launch_config_id)
+      C->>C: nearest existing folder of the stored target
+      C->>D: open in that folder, modal to the main window
+      D-->>C: the picked file, or cancel
+      C->>C: check the file, change the launch config
+      C-->>P: config and matcher suggestions (null after a cancel)
+      P->>C: processes_update for each suggestion the user keeps
+      P->>C: launcher_launch (Play now)
+  ```
+
+  - **The picker.** `launcher_locate_via_picker(launch_config_id)` takes no path. The core reads the stored target and
+    checks it as text first ([§ Webview hardening](#webview-hardening)); if that fails, nothing is read and the picker
+    opens where the system puts it. Otherwise the picker starts in the nearest parent of the target that exists as a
+    folder. Rust opens it over the main window, with a `.exe` filter on Windows, through the same
+    one-picker-at-a-time guard as `games_add_via_picker`. A cancel returns `null`, and the dialog stays open.
+  - **The change.** The picked file gets the checks of the add-game flow: text first, then an existing regular file that
+    can be launched and is not GTT itself. The duplicate check holds: if another launch config already starts the
+    file, the call fails with `game.conflict`. Only an `executable` config can be located. The config's `target`
+    becomes the picked path, as picked. The working directory moves to the new folder if it was the old target's
+    folder. An empty one stays empty (the launcher already uses the target's folder), and one of the user's own stays.
+    The arguments stay. The call sends `games-changed`.
+  - **Confirmation.** The user chose the program in a native dialog, so the config is confirmed afterwards
+    ([ADR 0018]), with one limit: nothing may be left that the user has not seen. The config is confirmed if it was
+    confirmed before (the user approved its arguments and working directory in the launcher's dialog), or if it has no
+    arguments and its working directory is empty or the new folder. Otherwise it stays unconfirmed, and the next Play
+    asks, with the full fields in the dialog. Without this limit, a script could store arguments on a config with a
+    missing target, wait for the user to locate the real game, and start it with those arguments and no question.
+  - **Matcher suggestions.** The default matchers of the old file ([§ Matchers](#matchers)) point at nothing now. The
+    result lists the matchers of the game that equal the old file's values, each with the value that the new file
+    gives. The core applies none of them. A suggestion has the `matcher_id` and the `kind`, the `old_value` and the
+    `new_value`.
+
+    | Matcher kind | Offered when it equals                                    | New value                                              |
+    |--------------|-----------------------------------------------------------|--------------------------------------------------------|
+    | `exe_name`   | the old file name                                         | the new file name                                      |
+    | `exe_folder` | the old folder (as the tracker compares folders)          | the new folder, with links resolved on Linux           |
+    | `exe_path`   | the old path                                              | the new path, with links resolved on Linux             |
+
+    The old values are compared in the form that the default matchers have: on Linux, also with symbolic links
+    resolved as far as the old path still exists. A suggestion is left out if the value did not change, if the new
+    value fails the checks of a typed matcher, if the game already has a matcher with the new value, or, for a folder,
+    if it is too broad or is another game's `exe_folder` ([ADR 0016]).
+  - **In the dialog.** After a pick, the dialog says which program GTT now starts. Each suggestion is a checkbox,
+    checked, that reads "Update the program name matcher from `old.exe` to `new.exe`". **Update matchers** calls
+    `processes_update` for each checked one and loads the game again. A matcher that fails stays in the list, with its
+    error. **Play now** then starts the located config. The page shows paths as plain text: it never builds markup from
+    them.
 
 ## Assets (icons and hero images)
 

@@ -15,6 +15,7 @@ import type { routes } from '../routes'
 import { useCoarseNow } from '../stores/now'
 import { useGameClock } from '../stores/playtime'
 import { describeError, invalidField } from './errors'
+import MissingTargetDialog from './MissingTargetDialog.vue'
 import { usePlay } from './usePlay'
 
 const props = defineProps<{ game: GameDetail }>()
@@ -33,6 +34,35 @@ const lastPlayed = computed(() =>
 // Play. The core asks any confirmation in a native dialog; the page only learns the outcome.
 const playing = usePlay(() => props.game.id)
 const playErrorId = useId()
+const playButton = ref<HTMLButtonElement | null>(null)
+/** The launch config whose program is missing, while the Locate… dialog is open. */
+const missingConfigId = ref<string | null>(null)
+const missingTarget = computed(
+  () => props.game.launch_configs.find((c) => c.id === missingConfigId.value)?.target ?? null,
+)
+
+async function play(configId: string | null = null): Promise<void> {
+  const result = await playing.play(configId)
+  const failure = playing.state.failure
+  if (result === 'failed' && failure?.code === 'launcher.target_missing') {
+    // The details name the config that failed. Without them there is nothing to locate.
+    missingConfigId.value = failure.detail('launch_config_id')
+  }
+}
+
+/** Closes the Locate… dialog and puts the focus back on the Play button. */
+async function closeMissing(): Promise<void> {
+  missingConfigId.value = null
+  await nextTick()
+  playButton.value?.focus()
+}
+
+async function playLocated(configId: string): Promise<void> {
+  missingConfigId.value = null
+  await play(configId)
+  await nextTick()
+  if (missingConfigId.value === null) playButton.value?.focus()
+}
 
 // Rename
 const nameId = useId()
@@ -145,11 +175,12 @@ async function confirmDelete(): Promise<void> {
     </p>
 
     <button
+      ref="playButton"
       type="button"
       class="btn btn--positive"
       :disabled="playing.state.busy || running"
       :aria-describedby="playing.state.message ? playErrorId : undefined"
-      @click="playing.play()"
+      @click="play()"
     >
       <PlayIcon class="icon" />
       {{ running ? 'Running' : 'Play' }}
@@ -157,6 +188,15 @@ async function confirmDelete(): Promise<void> {
     <p v-if="playing.state.message" :id="playErrorId" class="alert" role="alert">
       {{ playing.state.message }}
     </p>
+    <MissingTargetDialog
+      v-if="missingConfigId !== null"
+      :config-id="missingConfigId"
+      :target="missingTarget"
+      @close="closeMissing"
+      @changed="emit('changed')"
+      @located="playing.dismiss()"
+      @play="playLocated"
+    />
 
     <p class="header__stats">
       <span>Playtime: <strong>{{ formatDuration(totalWithRunning) }}</strong></span>

@@ -78,6 +78,15 @@ export const commands = {
 	themesDuplicate: (id: ThemeProfileId, name: string | null, options?: InvokeOptions) => typedError<ThemeProfile_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_duplicate", { id, name }, options)),
 	/** Deletes a custom theme. Deleting the pinned theme returns to System mode. */
 	themesDelete: (id: ThemeProfileId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_delete", { id }, options)),
+	/**
+	 * **Locate…** for a launch config whose program is missing: opens the native file picker over the
+	 * window, in the nearest folder of the stored target that still exists, and points the config at
+	 * the file the user picks. Returns `null` when the user cancels, or when a picker is already open.
+	 * Otherwise returns the changed config and the matcher changes to offer; the core applies none of
+	 * them. The page names only the launch config: the start folder and the file come from Rust, and
+	 * the picked file gets the checks of Add game (ADR 0014).
+	 */
+	launcherLocateViaPicker: (launchConfigId: LaunchConfigId, options?: InvokeOptions) => typedError<Relocated_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("launcher_locate_via_picker", { launchConfigId }, options)),
 };
 
 /** Events */
@@ -444,6 +453,20 @@ export type MatcherPatch_Serialize = {
 	value: string | null,
 };
 
+/**
+ *  A change to a matcher that the UI may offer after **Locate…**. The core does not apply it: the
+ *  UI shows it, and calls `processes_update(matcher_id, { value: new_value })` if the user agrees.
+ */
+export type MatcherSuggestion = {
+	matcher_id: MatcherId,
+	/**  `exe_name`, `exe_folder` or `exe_path`. */
+	kind: MatcherKind,
+	/**  The matcher's value now, which is the old file's name, folder or path. */
+	old_value: string,
+	/**  The value that the located file gives, checked as a matcher value is. */
+	new_value: string,
+};
+
 /**  A launch config to add. It becomes the default if the game has none yet. */
 export type NewLaunchConfig = NewLaunchConfig_Serialize | NewLaunchConfig_Deserialize;
 
@@ -515,6 +538,25 @@ export type NoFolderReason =
  *  [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
  */
 "uri_launch";
+
+/**  What `launcher_locate_via_picker` returns after the user picked a file. */
+export type Relocated = Relocated_Serialize | Relocated_Deserialize;
+
+/**  What `launcher_locate_via_picker` returns after the user picked a file. */
+export type Relocated_Deserialize = {
+	/**  The launch config with its new target. */
+	config: LaunchConfig_Deserialize,
+	/**  Matchers that probably need the same move. May be empty. */
+	suggestions: MatcherSuggestion[],
+};
+
+/**  What `launcher_locate_via_picker` returns after the user picked a file. */
+export type Relocated_Serialize = {
+	/**  The launch config with its new target. */
+	config: LaunchConfig_Serialize,
+	/**  Matchers that probably need the same move. May be empty. */
+	suggestions: MatcherSuggestion[],
+};
 
 /**  A secret as the webview sends it, once, to be stored: a plain string. The core validates it. */
 export type SecretInput = string;

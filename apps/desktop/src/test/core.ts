@@ -70,6 +70,7 @@ const COMMAND_NAMES = [
   'themesUpdate',
   'themesDuplicate',
   'themesDelete',
+  'launcherLocateViaPicker',
 ] as const
 
 export const commands = Object.fromEntries(

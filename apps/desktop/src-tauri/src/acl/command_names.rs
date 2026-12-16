@@ -40,4 +40,5 @@ pub const COMMANDS: &[&str] = &[
     "themes_update",
     "themes_duplicate",
     "themes_delete",
+    "launcher_locate_via_picker",
 ];

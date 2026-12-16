@@ -65,6 +65,11 @@ macro_rules! config_columns {
     };
 }
 
+// After `config_columns!`, which the child module uses: a macro is in scope only below its definition.
+mod locate;
+
+pub use self::locate::{MatcherSuggestion, Relocated};
+
 /// A row of `game_launch_config`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, sqlx::FromRow)]
 pub struct LaunchConfig {

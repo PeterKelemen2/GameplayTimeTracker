@@ -71,3 +71,47 @@ pub(crate) async fn pick_game_file(window: &WebviewWindow<Wry>) -> Option<PathBu
         }
     }
 }
+
+/// Lets the user pick the program of a launch config again (**Locate…**, desktop.md § Launcher),
+/// in a picker that is modal to `window`. `start` is the folder it opens in, which the core worked
+/// out from the stored target: the nearest parent that exists. `None` leaves the choice to the
+/// system. The page supplies neither: it only names the launch config.
+///
+/// The filter and the return value are those of [`pick_game_file`]: `.exe` files only on Windows,
+/// every file on Linux; `None` when the user cancels, when a picker is already open, or when the
+/// picker returned no local path. It shares the one-picker-at-a-time guard.
+pub(crate) async fn pick_program_to_locate(
+    window: &WebviewWindow<Wry>,
+    start: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
+        tracing::debug!("a picker is already open");
+        return None;
+    }
+    let _guard = OpenGuard;
+
+    let mut builder = window
+        .dialog()
+        .file()
+        .set_title("Locate the game's program")
+        .set_parent(window);
+    if let Some(start) = start {
+        builder = builder.set_directory(start);
+    }
+    if cfg!(windows) {
+        builder = builder.add_filter("Programs", &["exe"]);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        // The receiver is gone if the command was dropped: nothing to do.
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}

@@ -45,9 +45,15 @@ needs those answers.
 ### Which configs start confirmed
 
 - **A config that Rust creates from a native pick starts confirmed.** Today that is the default config of
-  `games_add_via_picker` (`Games::create_from_path`). Later the **Locate…** flow and the shortcut import do the same.
-  The user chose the file in a native dialog that the page cannot drive or fill, so what it starts is what the user
-  chose. Asking again on the first Play would teach the user to click through the dialog.
+  `games_add_via_picker` (`Games::create_from_path`). The user chose the file in a native dialog that the page cannot
+  drive or fill, so what it starts is what the user chose. Asking again on the first Play would teach the user to
+  click through the dialog.
+- **A picked shortcut** starts confirmed only when it starts the game's own program. A wrapper or a URI starts
+  unconfirmed, because the user picked the shortcut but never saw what it runs ([ADR 0019]).
+- **Locate…** picks only the program. The arguments and the working directory stay as they were, and the page may
+  have written them. The located config is therefore confirmed only when it was confirmed before (the user approved
+  those arguments), or when it has no arguments and its working directory is empty or the new program's folder.
+  Otherwise the next Play asks.
 - **A config created or changed over IPC starts unconfirmed.** `launch_configs_create` stores no hash, and every
   `launch_configs_update` that changes anything clears it, even a rename. The stored hash is also compared with the
   current fields at launch, so a row changed in any other way (an import, a bug, a hand edit) never matches.
@@ -130,3 +136,4 @@ Closing GTT does not end the game on either platform.
   build on it.
 
 [ADR 0014]: 0014-file-paths-from-native-pickers.md
+[ADR 0019]: 0019-shortcut-import.md

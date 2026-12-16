@@ -11,7 +11,7 @@
 //!
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
-//! set: [`games_add_via_picker`].
+//! set: [`games_add_via_picker`] and [`launcher_locate_via_picker`].
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -28,7 +28,7 @@ use desktop_core::Core;
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
-    NewLaunchConfig, NewMatcher,
+    NewLaunchConfig, NewMatcher, Relocated,
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
@@ -78,6 +78,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         themes_update,
         themes_duplicate,
         themes_delete,
+        launcher_locate_via_picker,
     ]
 }
 
@@ -318,6 +319,33 @@ pub(crate) async fn launcher_launch(
         .launcher()
         .launch(game_id, launch_config_id, &confirmer)
         .await)
+}
+
+/// **Locate…** for a launch config whose program is missing: opens the native file picker over the
+/// window, in the nearest folder of the stored target that still exists, and points the config at
+/// the file the user picks. Returns `null` when the user cancels, or when a picker is already open.
+/// Otherwise returns the changed config and the matcher changes to offer; the core applies none of
+/// them. The page names only the launch config: the start folder and the file come from Rust, and
+/// the picked file gets the checks of Add game (ADR 0014).
+#[tauri::command]
+pub(crate) async fn launcher_locate_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    launch_config_id: LaunchConfigId,
+) -> IpcResult<Option<Relocated>> {
+    let configs = core.games().launch_configs();
+    // Before the picker opens: a config that is gone or is no program has nothing to locate.
+    let start = ipc(configs.nearest_existing_folder(launch_config_id).await)?;
+    let Some(path) = crate::picker::pick_program_to_locate(&window, start).await else {
+        return Ok(None);
+    };
+    let Some(path) = path.to_str() else {
+        return Err(ErrorPayload::from(CoreError::invalid_field(
+            "path",
+            "The path of the file is not valid Unicode",
+        )));
+    };
+    ipc(configs.relocate(launch_config_id, path).await.map(Some))
 }
 
 /// Whether an SGDB API key is stored, and where (`keyring` or `file`). Never the key.

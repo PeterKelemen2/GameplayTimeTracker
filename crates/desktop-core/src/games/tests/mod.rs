@@ -4,6 +4,7 @@
 mod configs;
 mod from_shortcuts;
 mod library;
+mod locate;
 mod processes;
 
 use std::path::Path;

@@ -55,6 +55,7 @@ pub(crate) use self::launch_configs::{
 pub use self::launch_configs::{
     LaunchConfig, LaunchConfigPatch, LaunchConfigs, MAX_LAUNCH_CONFIGS_PER_GAME, NewLaunchConfig,
 };
+pub use self::launch_configs::{MatcherSuggestion, Relocated};
 pub use self::matchers::{
     MAX_CMDLINE_MATCHERS, MAX_MATCHERS_PER_GAME, Matcher, MatcherPatch, Matchers, NewMatcher,
 };

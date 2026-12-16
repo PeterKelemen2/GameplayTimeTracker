@@ -556,6 +556,72 @@ async fn a_missing_program_names_the_config_for_locate() {
 }
 
 #[tokio::test]
+async fn after_locate_the_next_launch_starts_the_new_file_without_asking() {
+    let f = fixture().await;
+    let game = f.picked_game("game.exe").await;
+    let config = game.launch_configs[0].id;
+    std::fs::remove_file(&game.launch_configs[0].target).expect("remove");
+    let error = f
+        .launch(&game, None, &Scripted::default())
+        .await
+        .expect_err("missing");
+    assert_eq!(error.code(), "launcher.target_missing");
+
+    // The user picks the file in its new folder (the shell does it in the native picker).
+    let new_folder = f.dir.path().join("moved");
+    std::fs::create_dir(&new_folder).expect("mkdir");
+    let picked = exe(&f.dir, "moved/game.exe");
+    f.core
+        .games()
+        .launch_configs()
+        .relocate(config, &picked)
+        .await
+        .expect("relocate");
+
+    // The user chose the program in a native dialog: no second dialog (ADR 0018). The working
+    // directory moved with the program.
+    let confirmer = Scripted::default();
+    let outcome = f
+        .launch(&game, Some(config), &confirmer)
+        .await
+        .expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Launched);
+    assert_eq!(confirmer.asked(), 0);
+    assert_eq!(
+        f.system.spawned(),
+        vec![(PathBuf::from(&picked), vec![], new_folder)]
+    );
+}
+
+#[tokio::test]
+async fn after_locate_a_config_with_arguments_from_the_page_still_asks() {
+    let f = fixture().await;
+    let game = f.picked_game("game.exe").await;
+    let gone = text(&f.dir.path().join("gone").join("game.exe"));
+    let mut new = exe_config(&gone);
+    new.launch_arguments = Some("-evil".to_owned());
+    let config = f.add_config(&game, new).await;
+    let picked = exe(&f.dir, "other.exe");
+    f.core
+        .games()
+        .launch_configs()
+        .relocate(config, &picked)
+        .await
+        .expect("relocate");
+
+    // The user chose the program, not the arguments: the dialog shows them.
+    let confirmer = Scripted::answering(&[DECLINE]);
+    let outcome = f
+        .launch(&game, Some(config), &confirmer)
+        .await
+        .expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Declined);
+    assert_eq!(confirmer.requests()[0].target, picked);
+    assert_eq!(confirmer.requests()[0].arguments.as_deref(), Some("-evil"));
+    assert!(f.system.spawned().is_empty());
+}
+
+#[tokio::test]
 async fn a_folder_is_not_a_program() {
     let f = fixture().await;
     let game = f.picked_game("game.exe").await;
