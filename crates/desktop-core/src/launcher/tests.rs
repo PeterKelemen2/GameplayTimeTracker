@@ -220,6 +220,106 @@ async fn a_game_from_the_picker_starts_without_asking() {
     );
 }
 
+/// Writes a shortcut file and adds the game it starts through the picker path (ADR 0019).
+async fn picked_shortcut(f: &Fixture, name: &str, content: &str) -> GameDetail {
+    let path = f.dir.path().join(name);
+    std::fs::write(&path, content).expect("write shortcut");
+    f.core
+        .games()
+        .create_from_picked(&text(&path))
+        .await
+        .expect("create from shortcut")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_game_from_a_picked_shortcut_starts_without_asking() {
+    let f = fixture().await;
+    let program = exe(&f.dir, "game");
+    let game = picked_shortcut(
+        &f,
+        "game.desktop",
+        &format!("[Desktop Entry]\nType=Application\nExec={program} --fast \"a b\" %f\n"),
+    )
+    .await;
+    let confirmer = Scripted::default();
+    let outcome = f.launch(&game, None, &confirmer).await.expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Launched);
+    assert_eq!(confirmer.asked(), 0);
+    assert_eq!(
+        f.system.spawned(),
+        vec![(
+            PathBuf::from(&program),
+            vec!["--fast".to_owned(), "a b".to_owned()],
+            f.dir.path().to_path_buf()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_uri_from_a_picked_shortcut_asks_once_unless_allowed_or_refused() {
+    let f = fixture().await;
+    // A scheme outside the allowlist: the user never saw the shortcut's URI, so the first Play
+    // asks, and an approval is kept.
+    let game = picked_shortcut(&f, "tool.url", "[InternetShortcut]\nURL=mytool://play/1\n").await;
+    let confirmer = Scripted::answering(&[APPROVE]);
+    let outcome = f.launch(&game, None, &confirmer).await.expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Launched);
+    assert_eq!(confirmer.asked(), 1);
+    assert_eq!(confirmer.requests()[0].target, "mytool://play/1");
+    let outcome = f
+        .launch(&game, None, &confirmer)
+        .await
+        .expect("launch again");
+    assert_eq!(outcome, LaunchOutcome::Launched);
+    assert_eq!(confirmer.asked(), 1, "the approval is stored");
+    assert_eq!(f.system.opened(), ["mytool://play/1", "mytool://play/1"]);
+
+    // An allowlisted launcher opens without asking.
+    let game = picked_shortcut(
+        &f,
+        "dota.url",
+        "[InternetShortcut]\nURL=steam://rungameid/570\n",
+    )
+    .await;
+    let confirmer = Scripted::default();
+    let outcome = f.launch(&game, None, &confirmer).await.expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Launched);
+    assert_eq!(confirmer.asked(), 0);
+
+    // A refused scheme stays refused.
+    let game = picked_shortcut(&f, "msdt.url", "[InternetShortcut]\nURL=ms-msdt:/id\n").await;
+    let confirmer = Scripted::answering(&[APPROVE]);
+    let error = f.launch(&game, None, &confirmer).await.unwrap_err();
+    assert_eq!(payload(&error).code, "launcher.scheme_refused");
+    assert_eq!(confirmer.asked(), 0);
+    assert_eq!(f.system.opened().len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_wrapper_from_a_picked_shortcut_asks_first() {
+    let f = fixture().await;
+    let program = exe(&f.dir, "game");
+    let game = picked_shortcut(
+        &f,
+        "game.desktop",
+        &format!("[Desktop Entry]\nType=Application\nExec=env DXVK_HUD=1 {program}\n"),
+    )
+    .await;
+    let confirmer = Scripted::default();
+    let outcome = f.launch(&game, None, &confirmer).await.expect("launch");
+    assert_eq!(outcome, LaunchOutcome::Declined);
+    assert_eq!(confirmer.asked(), 1);
+    let request = &confirmer.requests()[0];
+    assert!(request.target.ends_with("/env"), "{}", request.target);
+    assert_eq!(
+        request.arguments.as_deref(),
+        Some(format!("DXVK_HUD=1 {program}").as_str())
+    );
+    assert!(f.system.spawned().is_empty());
+}
+
 #[tokio::test]
 async fn a_config_from_the_page_asks_first_and_declining_starts_nothing() {
     let f = fixture().await;

@@ -2,6 +2,7 @@
 //! in a temporary folder.
 
 mod configs;
+mod from_shortcuts;
 mod library;
 mod processes;
 

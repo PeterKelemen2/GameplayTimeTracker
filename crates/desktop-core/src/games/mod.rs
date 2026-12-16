@@ -63,6 +63,7 @@ use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{EventBus, GamesChanged};
 use crate::ids::{GameId, LocalUserId};
 use crate::model::{LaunchKind, MatcherKind, Timestamp};
+use crate::shortcuts::{self, IconHint, ShortcutFormat, ShortcutTarget, SystemEnv};
 
 /// The select of a [`GameSummary`] for the games that are not deleted, with the local user as `?1`.
 /// A macro, so that `concat!` can add the `WHERE` terms of each query.
@@ -113,6 +114,17 @@ pub enum NoFolderReason {
     /// Another game has this folder as its `exe_folder` matcher. This game matches on its program
     /// path instead, which wins over the other game's folder.
     SharedFolder,
+    /// The game has no matcher at all, and its default launch config starts a wrapper (`env`,
+    /// Steam, Wine, a shell, …; see `shortcuts::WrapperKind`) whose name and folder say nothing
+    /// about the game. A shortcut to such a program gets no default matchers ([ADR 0019]).
+    ///
+    /// [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+    Wrapper,
+    /// The game has no matcher at all, and its default launch config is a URI, which names no
+    /// program ([ADR 0019]).
+    ///
+    /// [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+    UriLaunch,
 }
 
 /// One game with everything that belongs to it.
@@ -130,8 +142,9 @@ pub struct GameDetail {
     /// Oldest first.
     pub matchers: Vec<Matcher>,
     /// Set when the game has no `exe_folder` matcher and its default launch config's folder
-    /// could not have one. `None` when it has one, when the user removed it from a folder that
-    /// could have one, or when the default config is a URI.
+    /// could not have one, or when the game has no matcher at all and its default config starts
+    /// a wrapper or a URI. `None` when it has a folder matcher, when the user removed it from a
+    /// folder that could have one, or when a URI or wrapper game has a matcher.
     pub no_folder_reason: Option<NoFolderReason>,
 }
 
@@ -198,9 +211,22 @@ async fn no_folder_reason_in(
     if matchers.iter().any(|m| m.kind == MatcherKind::ExeFolder) {
         return Ok(None);
     }
-    let Some(folder) = launch_configs
-        .iter()
-        .find(|c| c.is_default && c.kind == LaunchKind::Executable)
+    let default = launch_configs.iter().find(|c| c.is_default);
+    // A URI or a wrapper has no folder to match; once the user adds any matcher, nothing to say.
+    match default {
+        Some(c) if c.kind == LaunchKind::Uri => {
+            return Ok(matchers.is_empty().then_some(NoFolderReason::UriLaunch));
+        }
+        Some(c)
+            if matchers.is_empty()
+                && shortcuts::wrapper_kind(&c.target, validate::Platform::NATIVE).is_some() =>
+        {
+            return Ok(Some(NoFolderReason::Wrapper));
+        }
+        _ => {}
+    }
+    let Some(folder) = default
+        .filter(|c| c.kind == LaunchKind::Executable)
         .and_then(|c| Path::new(&c.target).parent())
         .and_then(Path::to_str)
     else {
@@ -249,6 +275,98 @@ fn resolved_path(path: &str) -> Option<String> {
             .and_then(|p| p.into_os_string().into_string().ok())
     } else {
         None
+    }
+}
+
+/// Runs blocking file-system work on the blocking thread pool.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CoreResult<T> + Send + 'static,
+) -> CoreResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| CoreError::Internal {
+            detail: e.to_string(),
+        })?
+}
+
+/// Checks a program that a game will start: as text first (a UNC path must never reach the file
+/// system, ADR 0014), then on the file system ([`validate::game_file`]). Returns the path to
+/// match processes on: with symbolic links resolved on Linux, else as given.
+async fn checked_program(path: &str) -> CoreResult<String> {
+    validate::game_path(path)?;
+    let checked = path.to_owned();
+    let resolved = blocking(move || {
+        validate::game_file(&checked)?;
+        Ok(resolved_path(&checked))
+    })
+    .await?;
+    Ok(resolved.unwrap_or_else(|| path.to_owned()))
+}
+
+/// The folder of a path, as the working directory of a new launch config.
+fn parent_folder(path: &str) -> Option<String> {
+    Path::new(path)
+        .parent()
+        .and_then(Path::to_str)
+        .map(str::to_owned)
+}
+
+/// A game name from a file name without its extension: trimmed, and cut to 200 characters.
+fn name_from_file(path: &str) -> CoreResult<String> {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let name: String = stem
+        .trim()
+        .chars()
+        .take(validate::MAX_GAME_NAME_CHARS)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CoreError::invalid_field("path", "The file name is empty"));
+    }
+    Ok(name.to_owned())
+}
+
+/// The default matchers of a game's own program (ADR 0015, ADR 0016): its file name, and its
+/// folder unless the folder is too broad. `real_path` is the path that processes show.
+struct DefaultMatchers {
+    file_name: String,
+    folder: Option<String>,
+    real_path: String,
+}
+
+impl DefaultMatchers {
+    fn for_program(path: &str, real_path: String) -> CoreResult<Self> {
+        // The folder matcher, if the folder may have one; checked as text like a typed value.
+        let folder = Path::new(&real_path)
+            .parent()
+            .and_then(Path::to_str)
+            .filter(|folder| validate::folder_too_broad(folder, home_folder().as_deref()).is_none())
+            .and_then(|folder| validate::matcher(MatcherKind::ExeFolder, folder).ok());
+        let file_name = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| CoreError::invalid_field("path", "The path has no file name"))?;
+        // A name that the matcher check would change (surrounding spaces) or refuse (a `\`, which
+        // Linux allows in a file name) would never match the process, so the file is refused.
+        validate::plain_text("path", file_name)?;
+        if validate::matcher(MatcherKind::ExeName, file_name)
+            .ok()
+            .as_deref()
+            != Some(file_name)
+        {
+            return Err(CoreError::invalid_field(
+                "path",
+                "The file name cannot be used to recognise the game's process",
+            ));
+        }
+        Ok(Self {
+            file_name: file_name.to_owned(),
+            folder,
+            real_path,
+        })
     }
 }
 
@@ -377,6 +495,27 @@ impl Games {
         .await
     }
 
+    /// Adds the game that the user picked in the native picker (`games_add_via_picker`): a
+    /// shortcut (`.lnk`, `.url`, `.desktop`, by extension) goes to
+    /// [`create_from_shortcut`](Self::create_from_shortcut), any other file to
+    /// [`create_from_path`](Self::create_from_path).
+    ///
+    /// # Errors
+    ///
+    /// As those two functions.
+    pub async fn create_from_picked(&self, path: &str) -> CoreResult<GameDetail> {
+        let Some(format) = ShortcutFormat::from_path(path) else {
+            return self.create_from_path(path).await;
+        };
+        let (detail, icon) = self.create_from_shortcut(path, format).await?;
+        // assets: import the icon hint here (desktop.md § Assets, ADR 0019). `icon` is the
+        // shortcut's hint for `detail.id`; until the asset pipeline lands it is only logged.
+        if let Some(icon) = icon {
+            tracing::debug!(game_id = %detail.id, ?icon, "the shortcut names an icon");
+        }
+        Ok(detail)
+    }
+
     /// Adds the game that a file starts (`games_add_via_picker`, with the file the user picked in
     /// the native picker). In one transaction it creates:
     ///
@@ -396,9 +535,9 @@ impl Games {
     /// absolute, and on Windows no UNC or device path (see the `validate` module). Then it must
     /// name an existing regular file that is launchable and is not this app's own executable. On
     /// Windows that means a name that ends in `.exe`. On Linux it means an execute bit or a name
-    /// that ends in `.exe` (a Wine or Proton game in a prefix). `.lnk` and `.url` files come in
-    /// M2. The path is stored as it was given: it is not resolved, so a symbolic link keeps its
-    /// own name.
+    /// that ends in `.exe` (a Wine or Proton game in a prefix). Shortcuts go through
+    /// [`create_from_shortcut`](Self::create_from_shortcut). The path is stored as it was given:
+    /// it is not resolved, so a symbolic link keeps its own name.
     ///
     /// # Errors
     ///
@@ -410,69 +549,140 @@ impl Games {
     ///   `/` is `\` and case is ignored.
     /// - `internal.io` if reading the file fails for another reason
     pub async fn create_from_path(&self, path: &str) -> CoreResult<GameDetail> {
-        // As text first: a UNC path must never reach the file system (ADR 0014).
-        validate::game_path(path)?;
-        let checked = path.to_owned();
-        let resolved = tokio::task::spawn_blocking(move || {
-            validate::game_file(&checked)?;
-            Ok::<_, CoreError>(resolved_path(&checked))
-        })
-        .await
-        .map_err(|e| CoreError::Internal {
-            detail: e.to_string(),
-        })??;
-        let real_path = resolved.unwrap_or_else(|| path.to_owned());
-        // The folder matcher, if the folder may have one; checked as text like a typed value.
-        let folder = Path::new(&real_path)
-            .parent()
-            .and_then(Path::to_str)
-            .filter(|folder| validate::folder_too_broad(folder, home_folder().as_deref()).is_none())
-            .and_then(|folder| validate::matcher(MatcherKind::ExeFolder, folder).ok());
-
-        let file = Path::new(path);
-        let file_name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| CoreError::invalid_field("path", "The path has no file name"))?;
-        // A name that the matcher check would change (surrounding spaces) or refuse (a `\`, which
-        // Linux allows in a file name) would never match the process, so the file is refused.
-        validate::plain_text("path", file_name)?;
-        if validate::matcher(MatcherKind::ExeName, file_name)
-            .ok()
-            .as_deref()
-            != Some(file_name)
-        {
-            return Err(CoreError::invalid_field(
-                "path",
-                "The file name cannot be used to recognise the game's process",
-            ));
-        }
-        let stem = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let name: String = stem
-            .trim()
-            .chars()
-            .take(validate::MAX_GAME_NAME_CHARS)
-            .collect();
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CoreError::invalid_field("path", "The file name is empty"));
-        }
+        let real_path = checked_program(path).await?;
+        let matchers = DefaultMatchers::for_program(path, real_path)?;
+        let name = name_from_file(path)?;
         let config = NewLaunchConfig {
             name: DEFAULT_CONFIG_NAME.to_owned(),
             kind: LaunchKind::Executable,
             target: path.to_owned(),
             launch_arguments: None,
-            working_directory: file.parent().and_then(|p| p.to_str()).map(str::to_owned),
+            working_directory: parent_folder(path),
         };
+        self.insert_new_game(&name, &config, Some(&matchers)).await
+    }
 
+    /// Adds the game that a shortcut file starts ([ADR 0019]). The file is read with the cap of
+    /// its format and parsed (`shortcuts`); then, in one transaction, it creates:
+    ///
+    /// - the game, named after the shortcut's `Name` (`.desktop`) or the shortcut's file name
+    ///   without its extension
+    /// - a default launch config "Default" from the target: an `executable` with the shortcut's
+    ///   arguments and working directory (the program's folder if it names none), or a `uri`
+    /// - the default matchers of [`create_from_path`](Self::create_from_path), only when the target
+    ///   is the game's own program. A wrapper (`env`, Steam, Wine, …) or a URI gets none, and the
+    ///   game page says why ([`NoFolderReason::Wrapper`], [`NoFolderReason::UriLaunch`]).
+    ///
+    /// An executable target must exist and be launchable, as in `create_from_path`; the duplicate
+    /// check applies to the game's own program only, because many games start through one wrapper.
+    /// The config starts confirmed ([ADR 0018]) only when the target is the game's own program:
+    /// that is the same as picking the exe. The user never sees what a shortcut runs, so a wrapper
+    /// or a URI starts unconfirmed, and the first Play shows the native confirmation with the full
+    /// target, arguments and working directory, or the full URI (an allowlisted scheme opens
+    /// without one, as always). The launcher still refuses a refused URI scheme at launch.
+    ///
+    /// Formats follow the platform: `.lnk` on Windows, `.desktop` on Linux, `.url` on both, but a
+    /// `.url` that points to an `.exe` only on Windows.
+    ///
+    /// Returns the game and the shortcut's icon hint, for the asset pipeline.
+    ///
+    /// # Errors
+    ///
+    /// - `validation.invalid` (field `path`) if the shortcut file cannot be read, is too large, or
+    ///   is not for this platform, or the program it starts is missing or not launchable
+    /// - `validation.invalid` (field `shortcut`, `target`, `launch_arguments`, `working_directory`,
+    ///   `icon` or `name`) if the shortcut is damaged or one of its values fails its check
+    /// - `game.conflict` as in `create_from_path`, for the game's own program
+    /// - `internal.io` if reading a file fails for another reason
+    ///
+    /// [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+    pub async fn create_from_shortcut(
+        &self,
+        path: &str,
+        format: ShortcutFormat,
+    ) -> CoreResult<(GameDetail, Option<IconHint>)> {
+        let refuse = |message: &str| Err(CoreError::invalid_field("path", message.to_owned()));
+        match format {
+            ShortcutFormat::Lnk if !cfg!(windows) => {
+                return refuse("Windows shortcuts (.lnk) can be added on Windows only");
+            }
+            ShortcutFormat::Desktop if cfg!(windows) => {
+                return refuse("Desktop entries (.desktop) can be added on Linux only");
+            }
+            _ => {}
+        }
+        let checked = path.to_owned();
+        // Reads the file and may look up `PATH`: both touch the file system.
+        let shortcut = blocking(move || {
+            let (format, bytes) = shortcuts::read_shortcut_file(&checked)?;
+            shortcuts::parse(format, &bytes, &SystemEnv)
+        })
+        .await?;
+        let name = match &shortcut.name {
+            Some(name) => name.clone(),
+            None => name_from_file(path)?,
+        };
+        let (config, matchers) = match &shortcut.target {
+            ShortcutTarget::Executable {
+                path: program,
+                arguments,
+                working_directory,
+                wrapper,
+            } => {
+                if format == ShortcutFormat::Url && !cfg!(windows) {
+                    return refuse(
+                        "A .url file that starts a program can be added on Windows only",
+                    );
+                }
+                let real_path = checked_program(program).await?;
+                let matchers = match wrapper {
+                    None => Some(DefaultMatchers::for_program(program, real_path)?),
+                    Some(_) => None,
+                };
+                let config = NewLaunchConfig {
+                    name: DEFAULT_CONFIG_NAME.to_owned(),
+                    kind: LaunchKind::Executable,
+                    target: program.clone(),
+                    launch_arguments: arguments.clone(),
+                    working_directory: working_directory.clone().or_else(|| parent_folder(program)),
+                };
+                (config, matchers)
+            }
+            ShortcutTarget::Uri { uri } => {
+                let config = NewLaunchConfig {
+                    name: DEFAULT_CONFIG_NAME.to_owned(),
+                    kind: LaunchKind::Uri,
+                    target: uri.clone(),
+                    launch_arguments: None,
+                    working_directory: None,
+                };
+                (config, None)
+            }
+        };
+        let detail = self
+            .insert_new_game(&name, &config, matchers.as_ref())
+            .await?;
+        Ok((detail, shortcut.icon))
+    }
+
+    /// Creates a game with its default launch config and its default matchers if it has any.
+    /// `matchers` is set exactly when the target is the game's own program, which the user chose
+    /// in a native dialog: the config then starts confirmed (ADR 0018) and the duplicate-target
+    /// check runs. Otherwise (a wrapper or a URI from a shortcut) the config starts unconfirmed,
+    /// and there is no duplicate check (ADR 0019).
+    async fn insert_new_game(
+        &self,
+        name: &str,
+        config: &NewLaunchConfig,
+        matchers: Option<&DefaultMatchers>,
+    ) -> CoreResult<GameDetail> {
         let id = GameId::generate();
         let now = db::now();
-        let key = validate::target_key(path);
+        let key = matchers.map(|_| validate::target_key(&config.target));
         let detail = write_tx(&self.pool, async |conn| {
-            reject_duplicate_target(conn, &key).await?;
+            if let Some(key) = &key {
+                reject_duplicate_target(conn, key).await?;
+            }
             sqlx::query(
                 "INSERT INTO game (id, name, added_by_id, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -483,15 +693,22 @@ impl Games {
             .bind(now)
             .execute(&mut *conn)
             .await?;
-            // The user picked the file in the native picker: the config starts confirmed, and
-            // the first Play does not ask (ADR 0018).
-            launch_configs::insert(conn, id, &config, true, Confirmed::ByNativePick).await?;
-            matchers::insert(conn, id, MatcherKind::ExeName, file_name).await?;
-            if let Some(folder) = &folder {
-                if !folder_of_another_game(conn, None, folder).await? {
-                    matchers::insert(conn, id, MatcherKind::ExeFolder, folder).await?;
-                } else if let Ok(exe_path) = validate::matcher(MatcherKind::ExePath, &real_path) {
-                    matchers::insert(conn, id, MatcherKind::ExePath, &exe_path).await?;
+            let confirmed = if matchers.is_some() {
+                Confirmed::ByNativePick
+            } else {
+                Confirmed::No
+            };
+            launch_configs::insert(conn, id, config, true, confirmed).await?;
+            if let Some(m) = matchers {
+                matchers::insert(conn, id, MatcherKind::ExeName, &m.file_name).await?;
+                if let Some(folder) = &m.folder {
+                    if !folder_of_another_game(conn, None, folder).await? {
+                        matchers::insert(conn, id, MatcherKind::ExeFolder, folder).await?;
+                    } else if let Ok(exe_path) =
+                        validate::matcher(MatcherKind::ExePath, &m.real_path)
+                    {
+                        matchers::insert(conn, id, MatcherKind::ExePath, &exe_path).await?;
+                    }
                 }
             }
             load_detail(conn, self.local_user_id, id).await

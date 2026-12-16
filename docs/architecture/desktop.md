@@ -95,7 +95,8 @@ The UI never calls `invoke` with a string literal.
 
 Commands are grouped by module. Examples:
 
-- `games_list`, `games_get`, `games_add_via_picker`, `games_update`, `games_delete`
+- `games_list`, `games_get`, `games_add_via_picker` (an executable or a shortcut, [§ Launcher](#launcher)),
+  `games_update`, `games_delete`
 - `launch_configs_*`, `processes_*` (matchers)
 - `launcher_launch(game_id, launch_config_id?)`
 - `assets_refresh(game_id, mode: SgdbFull | HeroFromIcon | IconFromExe)`, `assets_set_custom(game_id, kind, path)`
@@ -345,8 +346,9 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   target, the arguments and the working directory, each on its own labelled line. The core stores it in
   `confirmed_hash` as a SHA-256 over the config's kind, target, arguments and working directory, each length-prefixed.
   It cannot be read or set over IPC, and any change through `launch_configs_update` clears it.
-  - A config that Rust creates from a native pick (the default config of `games_add_via_picker`; later **Locate…** and
-    the shortcut import) starts confirmed. A config created over IPC starts unconfirmed.
+  - A config that Rust creates from a native pick (the default config of `games_add_via_picker`; later **Locate…**)
+    starts confirmed. From a picked shortcut, only a config that starts the game's own program does; a wrapper or a
+    URI starts unconfirmed, because the user never saw what the shortcut runs ([ADR 0019]). A config created over IPC starts unconfirmed.
   - Only one confirmation is open at a time. A declined confirmation returns the outcome `declined`, which is no
     error.
 - **Checked again at launch.** A stored launch config may have been written by a hostile page, so the launcher runs
@@ -361,9 +363,12 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   `launcher.working_directory_missing`, `launcher.scheme_refused` or `launcher.spawn_failed`. The details name the
   `launch_config_id` and the `game_id`; messages never hold the target.
 
-- **Shortcuts** ([ADR 0019]). Adding a shortcut file resolves it to an executable (path, arguments, working
-  directory) or to a URI. The add-game flow offers `.lnk` and `.url` files on Windows, and `.desktop` and `.url` files
-  on Linux. Adding an executable uses it directly.
+- **Shortcuts** ([ADR 0019]). `games_add_via_picker` also takes a shortcut file, told by its extension, and resolves
+  it to an executable (path, arguments, working directory) or to a URI. The picker offers `.exe`, `.lnk` and `.url`
+  files on Windows, and every file on Linux, where `.desktop` and `.url` files are shortcuts. A `.lnk` on Linux, a
+  `.desktop` on Windows, and a `.url` that starts a program on Linux are refused. The Windows dialog resolves a `.lnk`
+  itself and returns its target, which is added as a picked exe without the link's arguments. Adding an executable
+  uses it directly.
   - `.lnk`: the target from the `EnvironmentVariableDataBlock` (with `%VAR%` expanded for a fixed list of folder
     variables) or from `LinkInfo`, as v2 did; the stored arguments and working directory. A link to a folder, to a
     file that is not an `.exe`, to a network share, or to a shell item without a path is refused.
@@ -374,8 +379,13 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
     `env … lutris lutris:…`, `flatpak run <launcher> <uri>`) becomes a URI. `Type=Link` gives its `URL`.
   - Every value gets the text checks of a typed launch config ([§ Webview hardening](#webview-hardening)). The files
     are read with a cap: 1 MiB for `.lnk`, 64 KiB for `.url` and `.desktop`.
-  - A shortcut to the game's own exe gets the default matchers of a picked exe ([§ Matchers](#matchers)). A wrapper
-    (`env`, `flatpak`, `wine`, `gamemoderun`, a game launcher, a shell) or a URI gets none, and the game page says why.
+  - The game is named after the `.desktop` `Name`, else the shortcut's file name. Its one default config starts
+    confirmed only if it starts the game's own program, like a picked exe's. A wrapper asks on the first Play, with
+    the full target, arguments and working directory; a URI asks if its scheme is outside the allowlist.
+  - A shortcut to the game's own exe gets the default matchers of a picked exe ([§ Matchers](#matchers)), and the same
+    duplicate check. A wrapper (`env`, `flatpak`, `wine`, `gamemoderun`, a game launcher, a shell) or a URI gets no
+    matcher and no duplicate check. While such a game has no matcher, the game page says why
+    (`no_folder_reason` is `wrapper` or `uri_launch`) and asks for a matcher for the game's own program.
   - The shortcut's icon (an icon file and index, or a `.desktop` icon theme name) is a hint for
     [§ Assets](#assets-icons-and-hero-images).
 - **Argument parsing** ([ADR 0018]). Arguments are stored as the user typed them, and split at launch: on Windows

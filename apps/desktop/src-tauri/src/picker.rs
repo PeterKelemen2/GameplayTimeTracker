@@ -5,6 +5,7 @@
 //! permission, so it cannot open a picker of its own either.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//! [ADR 0019]: ../../../../docs/decisions/0019-shortcut-import.md
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +26,15 @@ impl Drop for OpenGuard {
     }
 }
 
-/// Lets the user pick the executable of a game, in a picker that is modal to `window`. On Windows
-/// it shows `.exe` files only; on Linux every file, because a native game has no extension.
+/// Lets the user pick the executable of a game, or a shortcut to it ([ADR 0019]), in a picker
+/// that is modal to `window`. On Windows it shows programs and shortcuts (`.exe`, `.lnk`, `.url`);
+/// on Linux every file, because a native game has no extension. The core tells shortcuts
+/// (`.desktop`, `.url`) by their extension.
+///
+/// The Windows dialog resolves a `.lnk` itself unless `FOS_NODEREFERENCELINKS` is set, and the
+/// dialog plugin (rfd) does not set it: the pick then returns the link's target, which the core
+/// adds as a picked program, without the link's arguments. A `.lnk` path that does come back is
+/// parsed by the core.
 ///
 /// Returns `None` when the user cancels, when a picker is already open, or when the picker
 /// returned no local path.
@@ -47,7 +55,7 @@ pub(crate) async fn pick_game_file(window: &WebviewWindow<Wry>) -> Option<PathBu
         .set_title("Add a game")
         .set_parent(window);
     if cfg!(windows) {
-        builder = builder.add_filter("Programs", &["exe"]);
+        builder = builder.add_filter("Programs and shortcuts", &["exe", "lnk", "url"]);
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     builder.pick_file(move |picked| {

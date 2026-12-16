@@ -66,11 +66,23 @@ describe('process matchers: reading', () => {
       ['system', 'in a system folder'],
       ['program_files', 'directly in a Program Files folder'],
       ['shared_folder', 'Another game uses the same folder'],
+      ['wrapper', 'starts through another program'],
+      ['uri_launch', 'starts through a link that a launcher opens'],
     ] as const) {
       commands.gamesGet.mockResolvedValue(ok(detail({ no_folder_reason: reason })))
       app.wrapper.unmount()
       app = await mountApp('/games/g1')
       expect(text()).toContain(phrase)
+    }
+  })
+
+  it('tells the user to add a matcher for a game that starts through a wrapper or a link', async () => {
+    for (const reason of ['wrapper', 'uri_launch'] as const) {
+      commands.gamesGet.mockResolvedValue(ok(detail({ matchers: [], no_folder_reason: reason })))
+      app.wrapper.unmount()
+      app = await mountApp('/games/g1')
+      expect(text()).toContain("Add a matcher for the game's own program")
+      expect(text()).toContain('This game has no process matcher, so GTT does not track it.')
     }
   })
 

@@ -220,7 +220,7 @@ fn env_block(signature: u32, unicode: &str, ansi: &str) -> Vec<u8> {
 }
 
 #[derive(Default, Clone)]
-struct Lnk {
+pub(crate) struct Lnk {
     /// Flags beyond the ones the parts below imply.
     extra_flags: u32,
     attributes: u32,
@@ -236,7 +236,7 @@ struct Lnk {
 
 impl Lnk {
     /// A Unicode link to `path` through its `LinkInfo` (ANSI and Unicode paths).
-    fn to(path: &str) -> Self {
+    pub(crate) fn to(path: &str) -> Self {
         Self {
             link_info: Some(link_info(path.as_bytes(), Some(path))),
             unicode: true,
@@ -244,12 +244,12 @@ impl Lnk {
         }
     }
 
-    fn arguments(mut self, arguments: &str) -> Self {
+    pub(crate) fn arguments(mut self, arguments: &str) -> Self {
         self.strings[3] = Some(arguments.to_owned());
         self
     }
 
-    fn working_dir(mut self, dir: &str) -> Self {
+    pub(crate) fn working_dir(mut self, dir: &str) -> Self {
         self.strings[2] = Some(dir.to_owned());
         self
     }
@@ -260,7 +260,7 @@ impl Lnk {
         self
     }
 
-    fn build(&self) -> Vec<u8> {
+    pub(crate) fn build(&self) -> Vec<u8> {
         let mut flags = self.extra_flags;
         if self.id_list.is_some() {
             flags |= HAS_ID_LIST;
@@ -1220,6 +1220,11 @@ fn desktop_arguments_round_trip_through_posix_splitting() {
         panic!("not an executable")
     };
     assert_eq!(shell_split(arguments.as_deref().unwrap()), words);
+    // The launcher's own POSIX splitter reads them back the same.
+    assert_eq!(
+        crate::launcher::args::split_posix(arguments.as_deref().unwrap()).unwrap(),
+        words
+    );
 }
 
 #[test]

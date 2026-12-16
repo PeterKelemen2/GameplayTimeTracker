@@ -44,6 +44,11 @@ const add = useAddGame()
         program in its folder, runs.
       </p>
       <p>
+        You can also choose a shortcut: a <code>.lnk</code> or <code>.url</code> file on Windows, or
+        a <code>.desktop</code> file on Linux. A shortcut that starts the game through Steam,
+        another launcher or a link adds no process matcher: add one on the game's page.
+      </p>
+      <p>
         GTT recognises a game by its process. After you add one, open it to see or change its
         process matchers.
       </p>

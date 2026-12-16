@@ -24,7 +24,7 @@ mod lnk;
 mod url;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::Read;
 
@@ -385,7 +385,7 @@ fn file_name(path: &str, platform: Platform) -> &str {
 
 /// What kind of wrapper a program is, by its file name. On Windows the name compares without
 /// regard to case and without its `.exe`.
-fn wrapper_kind(program: &str, platform: Platform) -> Option<WrapperKind> {
+pub(crate) fn wrapper_kind(program: &str, platform: Platform) -> Option<WrapperKind> {
     const TABLE: &[(WrapperKind, &[&str])] = &[
         (WrapperKind::Env, &["env"]),
         (WrapperKind::Flatpak, &["flatpak"]),

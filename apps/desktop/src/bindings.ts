@@ -11,8 +11,8 @@ export const commands = {
 	/** One game with its launch configs and matchers. */
 	gamesGet: (id: GameId, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_get", { id }, options)),
 	/**
-	 * Opens the native file picker over the window, and adds the game that the picked executable
-	 * starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
+	 * Opens the native file picker over the window, and adds the game that the picked executable or
+	 * shortcut (`.lnk`, `.url`, `.desktop`) starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
 	 * no option of the picker; the core checks the picked path as it checks any other.
 	 */
 	gamesAddViaPicker: (options?: InvokeOptions) => typedError<GameDetail_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("games_add_via_picker", undefined, options)),
@@ -215,8 +215,9 @@ export type GameDetail_Deserialize = {
 	matchers: Matcher[],
 	/**
 	 *  Set when the game has no `exe_folder` matcher and its default launch config's folder
-	 *  could not have one. `None` when it has one, when the user removed it from a folder that
-	 *  could have one, or when the default config is a URI.
+	 *  could not have one, or when the game has no matcher at all and its default config starts
+	 *  a wrapper or a URI. `None` when it has a folder matcher, when the user removed it from a
+	 *  folder that could have one, or when a URI or wrapper game has a matcher.
 	 */
 	no_folder_reason?: NoFolderReason | null,
 };
@@ -236,8 +237,9 @@ export type GameDetail_Serialize = {
 	matchers: Matcher[],
 	/**
 	 *  Set when the game has no `exe_folder` matcher and its default launch config's folder
-	 *  could not have one. `None` when it has one, when the user removed it from a folder that
-	 *  could have one, or when the default config is a URI.
+	 *  could not have one, or when the game has no matcher at all and its default config starts
+	 *  a wrapper or a URI. `None` when it has a folder matcher, when the user removed it from a
+	 *  folder that could have one, or when a URI or wrapper game has a matcher.
 	 */
 	no_folder_reason: NoFolderReason | null,
 };
@@ -497,7 +499,22 @@ export type NoFolderReason =
  *  Another game has this folder as its `exe_folder` matcher. This game matches on its program
  *  path instead, which wins over the other game's folder.
  */
-"shared_folder";
+"shared_folder" | 
+/**
+ *  The game has no matcher at all, and its default launch config starts a wrapper (`env`,
+ *  Steam, Wine, a shell, …; see `shortcuts::WrapperKind`) whose name and folder say nothing
+ *  about the game. A shortcut to such a program gets no default matchers ([ADR 0019]).
+ * 
+ *  [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+ */
+"wrapper" | 
+/**
+ *  The game has no matcher at all, and its default launch config is a URI, which names no
+ *  program ([ADR 0019]).
+ * 
+ *  [ADR 0019]: ../../../docs/decisions/0019-shortcut-import.md
+ */
+"uri_launch";
 
 /**  A secret as the webview sends it, once, to be stored: a plain string. The core validates it. */
 export type SecretInput = string;

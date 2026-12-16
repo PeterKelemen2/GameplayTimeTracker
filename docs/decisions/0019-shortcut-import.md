@@ -87,7 +87,35 @@ flowchart TD
   that exe: `exe_name` and `exe_folder` matchers, or `exe_path` in a shared folder, per [ADR 0015] and [ADR 0016].
 - A **wrapper** or a **URI** gets **no** default matchers. Its program (`steam`, `env`, `explorer.exe`) says nothing
   about the game, and its folder (`/usr/bin`, the Steam folder) holds other programs. The game page explains why
-  there are no matchers and asks the user to add one, for example by picking the game's exe.
+  there are no matchers and asks the user to add one, for example by picking the game's exe
+  (`NoFolderReason::Wrapper`, `NoFolderReason::UriLaunch`; computed from the default launch config, so no column
+  stores it).
+- The duplicate-target check of a picked exe (`game.conflict`) applies to the game's own executable only. Many games
+  start through one wrapper (`env`, `steam.exe`), so a wrapper target is no duplicate.
+
+### Creation and confirmation
+
+`games_add_via_picker` takes the shortcut from the same native picker as an exe ([ADR 0014]), and the core tells the
+format by the extension. In one transaction it creates the game (named after the `.desktop` `Name`, else the
+shortcut's file name without its extension), one default launch config from the target (the program's folder is the
+working directory if the shortcut names none), and the default matchers above. An executable target must exist and
+be launchable, as a picked exe must.
+
+The user picks the shortcut but never sees what it runs. So the config starts **confirmed** (`Confirmed::ByNativePick`,
+[ADR 0018]) only when the target is the game's own program: that is the same as picking the exe. Every other config
+from a shortcut starts **unconfirmed**:
+
+- A **wrapper** executable (`env`, `cmd.exe`, `wine`, a game launcher, a shell, …): the first Play shows the native
+  confirmation with the full target, arguments and working directory.
+- A **URI**: a scheme outside the allowlist needs the native confirmation with the full URI on the first Play. An
+  allowlisted scheme opens without one, as always; it is stored unconfirmed too, so that one rule covers every URI.
+
+After an approval the launcher stores the confirmation hash, as for any config. The launcher refuses a scheme on its
+refused list at launch, confirmed or not.
+
+On Windows the native dialog resolves a `.lnk` itself (the dialog plugin does not set `FOS_NODEREFERENCELINKS`): the
+pick then returns the link's target, which is added as a picked exe, without the link's arguments. The `.lnk` parser
+handles a `.lnk` path when one does come back.
 
 ### Icons
 
@@ -118,8 +146,10 @@ reader. The parsers refuse a larger input too, whoever calls them.
   The user can still pick the program itself.
 - A `.lnk` to a shell item without a file path (a Store app) or to a network share is refused.
 - `Terminal=true` in a `.desktop` file is ignored: the launcher starts no terminal.
-- The add-game flow (P3b) wires these parsers to the picker, adds the game page note for "no default matchers", and
-  passes the icon hint to the asset pipeline.
+- What a shortcut runs is shown before it first runs, unless it is the game's own program: a wrapper or a URI outside
+  the allowlist asks once, in the native dialog. A shortcut to the game's own exe starts at once, as the exe picked
+  directly does.
+- The icon hint goes to the asset pipeline from one call site in `Games::create_from_picked`.
 
 [ADR 0014]: 0014-file-paths-from-native-pickers.md
 [ADR 0015]: 0015-default-matchers-name-and-folder.md

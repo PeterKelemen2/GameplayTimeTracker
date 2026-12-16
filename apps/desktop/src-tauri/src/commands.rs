@@ -93,8 +93,8 @@ pub(crate) async fn games_get(core: State<'_, Core>, id: GameId) -> IpcResult<Ga
     ipc(core.games().get(id).await)
 }
 
-/// Opens the native file picker over the window, and adds the game that the picked executable
-/// starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
+/// Opens the native file picker over the window, and adds the game that the picked executable or
+/// shortcut (`.lnk`, `.url`, `.desktop`) starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
 /// no option of the picker; the core checks the picked path as it checks any other.
 #[tauri::command]
 pub(crate) async fn games_add_via_picker(
@@ -110,7 +110,7 @@ pub(crate) async fn games_add_via_picker(
             "The path of the file is not valid Unicode",
         )));
     };
-    ipc(core.games().create_from_path(path).await.map(Some))
+    ipc(core.games().create_from_picked(path).await.map(Some))
 }
 
 /// Changes a game.

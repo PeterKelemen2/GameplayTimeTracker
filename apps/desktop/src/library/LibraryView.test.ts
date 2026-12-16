@@ -93,6 +93,15 @@ describe('library without games', () => {
     expect(content).toContain('Add game')
     expect(content).toContain('process matchers')
   })
+
+  it('says which shortcuts can be added, and that a launcher shortcut needs a matcher', async () => {
+    await mount()
+    const content = text()
+    for (const extension of ['.lnk', '.url', '.desktop']) {
+      expect(content).toContain(extension)
+    }
+    expect(content).toContain('adds no process matcher')
+  })
 })
 
 describe('library while loading and when loading fails', () => {

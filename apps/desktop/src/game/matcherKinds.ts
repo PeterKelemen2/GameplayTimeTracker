@@ -33,7 +33,10 @@ export const MATCHER_KINDS: Record<
 
 export const matcherKindLabel = (kind: MatcherKind): string => MATCHER_KINDS[kind].label
 
-/** Why a game has no "Program folder" matcher, in one sentence for the game page (ADR 0015, ADR 0016). */
+/**
+ * Why a game has no "Program folder" matcher, or no matcher at all, in one or two sentences for the
+ * game page (ADR 0015, ADR 0016, ADR 0019).
+ */
 export const NO_FOLDER_MESSAGES: Record<NoFolderReason, string> = {
   root: "This game has no Program folder matcher: its program is at the top of a drive or of a Wine prefix's C: drive, where every program would match.",
   home: 'This game has no Program folder matcher: its program is directly in your home folder, where many programs would match.',
@@ -43,4 +46,8 @@ export const NO_FOLDER_MESSAGES: Record<NoFolderReason, string> = {
     'This game has no Program folder matcher: its program is directly in a Program Files folder, where many programs would match.',
   shared_folder:
     'Another game uses the same folder, so this game matches on its program path instead. A path match wins over a folder match.',
+  wrapper:
+    "This game starts through another program, such as Steam, Wine or env, so GTT added no process matcher: that program's name and folder would also match other games. Add a matcher for the game's own program, for example its Program name.",
+  uri_launch:
+    "This game starts through a link that a launcher opens, so GTT added no process matcher. Add a matcher for the game's own program, for example its Program name.",
 }
