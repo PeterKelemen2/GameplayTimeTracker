@@ -1,0 +1,61 @@
+name: Windows test
+
+# Runs one Rust test (or a name filter) on Windows, without the rest of CI. Start it by hand:
+#   gh workflow run "Windows test" --ref rewrite -f package=sgdb -f filter=client_tests::some_test
+# The push trigger only registers this workflow on branches other than the default one; the job
+# itself runs for manual starts only.
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Cargo package (-p), e.g. desktop-core, gtt-desktop, sgdb
+        required: true
+        type: string
+      filter:
+        description: Test name filter, e.g. client_tests::connection_refused_is_a_network_error
+        required: true
+        type: string
+  push:
+    branches: [rewrite]
+    paths: [.github/workflows/windows-test.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    name: cargo test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned to the commit of the `stable` branch; this action has no version tags.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      # Reads the cache that CI's Windows job writes; never writes its own.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-${{ runner.os }}
+          save-if: false
+
+      # tauri::generate_context! and rust-embed need these folders to exist. Empty is enough here.
+      - name: Create empty frontend folders
+        shell: bash
+        run: mkdir -p apps/desktop/dist apps/cloud-web/dist
+
+      # The inputs reach the shell as environment variables, never as script text.
+      - name: cargo test
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package }}
+          FILTER: ${{ inputs.filter }}
+        run: cargo test -p "$PACKAGE" -- "$FILTER" --nocapture
