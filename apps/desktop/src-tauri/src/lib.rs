@@ -11,12 +11,14 @@
 //! - [`startup`]: opening the core, and the native dialog when the database cannot be opened.
 //! - [`picker`]: native file pickers opened from Rust ([ADR 0014]).
 //! - [`confirm`]: the launcher's confirmation, a native dialog opened from Rust ([ADR 0018]).
+//! - [`autostart`]: starting at login, driven by a setting, from Rust only.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 
 #[cfg(test)]
 mod acl;
+mod autostart;
 mod bindings;
 mod commands;
 mod confirm;
@@ -59,14 +61,21 @@ pub fn run() {
     let app = tauri::Builder::default()
         // First: a second instance must hand over and exit before anything else starts, above all
         // before it opens the database and tracks every session twice (ADR 0001).
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // The arguments can hold paths: not logged.
+            if autostart::launched_by_login(&args) {
+                // The OS started a second copy at login. Nobody asked to see the window.
+                tracing::info!("another launch, from login; nothing to show");
+                return;
+            }
             tracing::info!("another launch; showing the window");
             window::show(app);
         }))
         // Used from Rust only: the startup error dialog, the file pickers and the launcher's
         // confirmation. The webview has no `dialog:*` permission (ADR 0014).
         .plugin(tauri_plugin_dialog::init())
+        // Used from Rust only ([`autostart`]). The webview has no `autostart:*` permission.
+        .plugin(autostart::plugin())
         .manage(Lifecycle::default())
         .invoke_handler(specta.invoke_handler())
         .on_window_event(window::on_window_event)

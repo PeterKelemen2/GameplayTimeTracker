@@ -28,6 +28,47 @@ desktop-core
 `desktop-core` exposes a `Core` handle (cheap to clone, `Arc` inside) that has one service per module. The Tauri shell
 holds it in managed state. Tests build a `Core` with an in-memory SQLite database and a fake process source.
 
+### Autostart
+
+The setting `startup.launch_on_login` starts GTT when the user logs in. The shell applies it to the OS through
+`tauri-plugin-autostart`:
+
+- **Windows.** A value named `Gameplay Time Tracker` in the registry key
+  `Software\Microsoft\Windows\CurrentVersion\Run`, with the quoted path of the executable and `--autostart`. The
+  plugin tries the machine-wide key first and falls back to the current user's key when it has no administrator
+  rights, so a normal run writes `HKCU`.
+- **Linux.** An XDG autostart entry, `~/.config/autostart/Gameplay Time Tracker.desktop`, with `Exec=` the path of the
+  executable (of the AppImage, when run from one) and `--autostart`.
+
+Only Rust drives it. The webview has no `autostart:*` permission ([§ Webview hardening](#webview-hardening)), so a
+script in the page cannot register a program to run at login. The page can only set the boolean setting, which the
+core validates, and the shell then makes the OS match it:
+
+```mermaid
+flowchart TD
+  trigger["Core opened, or settings-changed with startup.launch_on_login, or core-resync"] --> read[Read the setting]
+  read --> ask{"Does the OS entry match it?"}
+  ask -- yes --> nothing[Do nothing]
+  ask -- "no: wanted, but off" --> enable[Enable the entry]
+  ask -- "no: not wanted, but on" --> disable[Disable the entry]
+  ask -- "cannot tell" --> warn["Log a warning, change nothing"]
+```
+
+- The event forwarder runs it, in order with the other reactions to core events, so two runs never overlap. The OS
+  call runs on a blocking thread.
+- The shell calls `enable` or `disable` only when the OS state differs. A failure is logged as a warning without a
+  path (the text of the plugin's error can hold one, so it goes to the debug log). The stored setting is not changed
+  and the UI is not told; the next start tries again.
+- On Windows the plugin reports an entry that the user switched off in Task Manager (Startup apps) as not enabled,
+  so the shell switches it on again at the next start while the setting is on.
+- The plugin only compares whether the entry exists, not what it points to. An entry that names an old install path
+  stays until the setting is turned off and on again.
+
+`--autostart` does not decide whether the window shows: `startup.start_minimized` alone does that. It matters for a
+second launch. When the OS starts a copy at login while an instance already runs, the single-instance handler would
+normally raise the first instance's window. With the marker it does nothing, because nobody asked to see the window.
+A launch by the user has no marker and shows it.
+
 ## Data locations
 
 The app uses the platform's app directories (resolved through Tauri's path API), not `Documents/`:
@@ -98,7 +139,8 @@ later cloud data.
   - Tauri applies the CSP only to pages it serves. Under `tauri dev` the page comes from the Vite dev server, so
     Vite sends the same policy, relaxed only for inline styles and the HMR websocket.
 - **Capabilities.** Tauri 2 capabilities grant the IPC commands to the main window only. The webview never navigates
-  to a remote URL. External links open in the system browser through the opener plugin.
+  to a remote URL. External links open in the system browser through the opener plugin. Plugins that only Rust uses
+  (dialog, autostart) get no permission at all: the page cannot open a dialog or register a program to run at login.
 - **No `v-html`** ([frontend.md § Security rules](frontend.md#security-rules)). Vue then escapes all text from SGDB,
   imports and the cloud.
 - **No secrets in the webview.** Tokens and API keys never cross the IPC boundary. The core talks to the cloud and to
@@ -407,8 +449,9 @@ user's key through one interface. The client treats every response as untrusted 
 Settings are typed in Rust. A registry declares, for each setting, its key, scope, type, default value and
 validation. Values are stored as JSON text.
 
-- **`application_settings`** holds per-machine settings: `startup.launch_on_login`, `startup.start_minimized`,
-  `window.close_to_tray`, `tracking.*`, `backups.root_dir`, `data.backup_db_on_exit`.
+- **`application_settings`** holds per-machine settings: `startup.launch_on_login` (the shell applies it to the OS,
+  see [§ Autostart](#autostart)), `startup.start_minimized`, `window.close_to_tray`, `tracking.*`, `backups.root_dir`,
+  `data.backup_db_on_exit`.
 - **`user_settings`** holds per-user preferences: `ui.layout` (`horizontal` | `vertical` | `compact`),
   `ui.reduced_motion`, `games.quick_add`, `assets.prefer_sgdb`, `stats.week_start`.
 

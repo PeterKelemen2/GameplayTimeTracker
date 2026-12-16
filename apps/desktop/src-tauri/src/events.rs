@@ -21,7 +21,7 @@ use tauri::{AppHandle, Wry};
 use tauri_specta::{Event, Events, collect_events};
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{tray, window};
+use crate::{autostart, tray, window};
 
 /// `session-started`: a tracked session reached the minimum length and was written.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
@@ -80,6 +80,9 @@ pub(crate) fn collect() -> Events {
 pub(crate) fn spawn_forwarder(app: AppHandle<Wry>, mut events: broadcast::Receiver<CoreEvent>) {
     tauri::async_runtime::spawn(async move {
         tray::refresh(&app).await;
+        // Here, with the other reactions, so that it never runs at the same time as the one for a
+        // `settings-changed` event.
+        autostart::sync(&app).await;
         loop {
             match events.recv().await {
                 Ok(event) => {
@@ -93,6 +96,7 @@ pub(crate) fn spawn_forwarder(app: AppHandle<Wry>, mut events: broadcast::Receiv
                     }
                     window::reload_settings(&app).await;
                     window::apply_theme(&app).await;
+                    autostart::sync(&app).await;
                     tray::refresh(&app).await;
                 }
                 Err(RecvError::Closed) => break,
@@ -130,6 +134,13 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
                 .any(|key| key == settings::WINDOW_CLOSE_TO_TRAY.key())
             {
                 window::reload_settings(app).await;
+            }
+            if changed
+                .keys
+                .iter()
+                .any(|key| key == settings::STARTUP_LAUNCH_ON_LOGIN.key())
+            {
+                autostart::sync(app).await;
             }
         }
         // The native window follows the active theme: its theme and its background color.
