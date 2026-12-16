@@ -13,7 +13,7 @@
 pub const COMMANDS: &[&str] = &[
     "games_list",
     "games_get",
-    "games_create_from_path",
+    "games_add_via_picker",
     "games_update",
     "games_delete",
     "launch_configs_list",

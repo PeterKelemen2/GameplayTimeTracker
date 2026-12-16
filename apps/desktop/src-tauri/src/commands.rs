@@ -8,20 +8,26 @@
 //! setting values from the UI are never trusted here or there. No command takes or returns a
 //! secret.
 //!
+//! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
+//! file the user chooses opens the native picker itself, from Rust, with options the page cannot
+//! set: [`games_add_via_picker`].
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+//!
 //! A new command needs three changes: the function here, its entry in [`collect`], and its name in
 //! `command_names.rs`, which build.rs turns into a permission that capabilities/main.json grants.
 
 use std::collections::BTreeMap;
 
 use desktop_core::Core;
-use desktop_core::error::{CoreResult, ErrorPayload};
+use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
     NewLaunchConfig, NewMatcher,
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId};
 use desktop_core::sessions::Session;
-use tauri::{State, Wry};
+use tauri::{State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
 
 /// What every command returns.
@@ -37,7 +43,7 @@ pub(crate) fn collect() -> Commands<Wry> {
     collect_commands![
         games_list,
         games_get,
-        games_create_from_path,
+        games_add_via_picker,
         games_update,
         games_delete,
         launch_configs_list,
@@ -67,13 +73,24 @@ pub(crate) async fn games_get(core: State<'_, Core>, id: GameId) -> IpcResult<Ga
     ipc(core.games().get(id).await)
 }
 
-/// Adds the game that an executable starts. The core checks the path.
+/// Opens the native file picker over the window, and adds the game that the picked executable
+/// starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
+/// no option of the picker; the core checks the picked path as it checks any other.
 #[tauri::command]
-pub(crate) async fn games_create_from_path(
+pub(crate) async fn games_add_via_picker(
+    window: WebviewWindow<Wry>,
     core: State<'_, Core>,
-    path: String,
-) -> IpcResult<GameDetail> {
-    ipc(core.games().create_from_path(&path).await)
+) -> IpcResult<Option<GameDetail>> {
+    let Some(path) = crate::picker::pick_game_file(&window).await else {
+        return Ok(None);
+    };
+    let Some(path) = path.to_str() else {
+        return Err(ErrorPayload::from(CoreError::invalid_field(
+            "path",
+            "The path of the file is not valid Unicode",
+        )));
+    };
+    ipc(core.games().create_from_path(path).await.map(Some))
 }
 
 /// Changes a game.

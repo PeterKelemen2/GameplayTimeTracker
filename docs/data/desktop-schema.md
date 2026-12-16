@@ -116,11 +116,13 @@ Table game_launch_config {
   launch_arguments text
   working_directory varchar
   is_default boolean [not null, default: false]
+  target_key varchar [null, note: 'executable target normalised as text, for the duplicate check; NULL for uri']
   created_at timestamp [not null]
   updated_at timestamp
 
   indexes {
     game_id [unique, note: 'partial: WHERE is_default = 1']
+    target_key [note: 'partial: WHERE target_key IS NOT NULL']
   }
 }
 
@@ -249,6 +251,7 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 | `theme_profile.is_builtin`                       | added     | Built-in themes are read-only and re-seeded on upgrade                                  |
 | `game_launch_config.kind`, `executable_path` → `target` | changed | Supports URI launches (`steam://…`) next to executables                         |
 | `game_launch_config.is_default`                  | added     | The Play button needs a default; a partial unique index allows one per game             |
+| `game_launch_config.target_key`                  | added     | Two spellings of one path (`/a/./b`, `C:/A/B` and `c:\a\b`) must count as one game. Rust normalises the path, because SQLite cannot |
 | `game_processes.process_name` → `match_kind` + `value` | changed | Linux and Proton need path and cmdline matching, not only the exe name           |
 | `game_backup_config`                             | new       | Per-game save path and triggers, as in v2's remote backup settings. Separate auto and manual retention: newest N and/or newer than X days |
 | `backup_blob`, `backup_snapshot`, `backup_snapshot_file` | new | Content-addressed local backups ([ADR 0006])                                       |

@@ -145,6 +145,10 @@ pub enum Layout {
 
 const LAYOUT_CHOICES: &[&str] = &["horizontal", "vertical", "compact"];
 
+/// How much of an unknown key a `settings.unknown_key` error repeats, in characters. The key comes
+/// from the UI, which may send a megabyte of it.
+const MAX_KEY_CHARS_IN_ERRORS: usize = 64;
+
 /// How often the tracker lists the processes, in milliseconds.
 pub const TRACKING_POLL_INTERVAL_MS: Setting<u64> = Setting::new(&SettingDef {
     key: "tracking.poll_interval_ms",
@@ -304,11 +308,13 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// - `settings.unknown_key` if no setting has this key
+    /// - `settings.unknown_key` if no setting has this key. The message and the details hold the
+    ///   key cut to its first 64 characters.
     /// - `settings.invalid_value` if the value has the wrong type or is out of range
     pub async fn set(&self, key: &str, value: Value) -> CoreResult<()> {
         let def = find(key).ok_or_else(|| CoreError::UnknownSetting {
-            key: key.to_owned(),
+            // The key comes from the UI and can be any length: the error repeats only its start.
+            key: key.chars().take(MAX_KEY_CHARS_IN_ERRORS).collect(),
         })?;
         def.kind
             .validate(&value)
@@ -584,6 +590,21 @@ mod tests {
             .await
             .expect_err("unknown");
         assert_eq!(error.code(), "settings.unknown_key");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_is_cut_in_the_error() {
+        let core = core().await;
+        let key = format!("{}{}", "é".repeat(64), "k".repeat(1_000_000));
+        let error = core
+            .settings()
+            .set(&key, json!(1))
+            .await
+            .expect_err("unknown");
+        let payload = crate::error::ErrorPayload::from(&error);
+        assert_eq!(payload.code, "settings.unknown_key");
+        assert_eq!(payload.details, Some(json!({ "key": "é".repeat(64) })));
+        assert!(payload.message.chars().count() < 100, "{}", payload.message);
     }
 
     #[tokio::test]

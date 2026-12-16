@@ -8,6 +8,10 @@
 //! - [`tray`] and [`window`]: the app keeps running in the tray when the window closes.
 //! - [`navigation`]: the webview never leaves the app's origin (§ Webview hardening).
 //! - [`logging`] and [`paths`]: where the database and the logs go (§ Data locations).
+//! - [`startup`]: opening the core, and the native dialog when the database cannot be opened.
+//! - [`picker`]: native file pickers opened from Rust ([ADR 0014]).
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 
 #[cfg(test)]
 mod acl;
@@ -18,6 +22,8 @@ mod lifecycle;
 mod logging;
 mod navigation;
 mod paths;
+mod picker;
+mod startup;
 mod tray;
 mod window;
 
@@ -29,9 +35,8 @@ compile_error!(
     "release builds must be made with `tauri build` (or with the `tauri/custom-protocol` feature)"
 );
 
-use desktop_core::settings;
-use desktop_core::{Core, CoreConfig};
-use tauri::{App, Manager, Wry};
+use desktop_core::{Core, settings};
+use tauri::{App, AppHandle, Manager, Wry};
 
 use crate::lifecycle::Lifecycle;
 use crate::window::WindowSettings;
@@ -56,6 +61,8 @@ pub fn run() {
             tracing::info!("another launch; showing the window");
             window::show(app);
         }))
+        // Used from Rust only: the startup error dialog and the file pickers. The webview has no
+        // `dialog:*` permission (ADR 0014).
         .plugin(tauri_plugin_dialog::init())
         .manage(Lifecycle::default())
         .invoke_handler(specta.invoke_handler())
@@ -77,20 +84,23 @@ pub fn run() {
     }
 }
 
-/// Opens the core (crash recovery runs inside `Core::open`), starts tracking, and builds the tray
-/// and the window.
+/// Opens the core (crash recovery runs inside `Core::open`), then [`run_with_core`]. When the
+/// database cannot be opened, [`startup::report_failure`] shows the user a dialog from another
+/// thread, and either exits or opens a fresh database and continues with [`run_with_core`].
 fn start(app: &mut App<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let db_path = paths::database(app.handle())?;
     tracing::debug!(path = %db_path.display(), "database");
-    let core = match tauri::async_runtime::block_on(Core::open(CoreConfig::new(&db_path))) {
-        Ok(core) => core,
+    match startup::open_core(&db_path) {
+        Ok(core) => run_with_core(app.handle(), core),
         Err(error) => {
-            // The detail can hold the path: debug only.
-            tracing::error!(code = %error.code(), "cannot open the database");
-            tracing::debug!(?error, "cannot open the database");
-            return Err(error.into());
+            startup::report_failure(app.handle().clone(), db_path, &error, run_with_core);
+            Ok(())
         }
-    };
+    }
+}
+
+/// Starts tracking, and builds the tray and the window, over an open core. On the main thread.
+fn run_with_core(app: &AppHandle<Wry>, core: Core) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("database opened");
     app.manage(core.clone());
 
@@ -109,9 +119,9 @@ fn start(app: &mut App<Wry>) -> Result<(), Box<dyn std::error::Error>> {
         tracing::error!(code = %error.code(), ?error, "cannot start tracking");
     }
 
-    tray::create(app.handle())?;
-    window::create_main(app.handle(), !start_minimized.unwrap_or(false))?;
-    events::spawn_forwarder(app.handle().clone(), core_events);
-    lifecycle::watch_signals(app.handle().clone());
+    tray::create(app)?;
+    window::create_main(app, !start_minimized.unwrap_or(false))?;
+    events::spawn_forwarder(app.clone(), core_events);
+    lifecycle::watch_signals(app.clone());
     Ok(())
 }

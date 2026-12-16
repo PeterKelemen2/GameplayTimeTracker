@@ -630,3 +630,99 @@ async fn unknown_configs_and_games_are_not_found() {
         assert_eq!(error.code(), "game.not_found");
     }
 }
+
+#[tokio::test]
+async fn a_game_has_at_most_16_launch_configs() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await; // has its default config
+    let configs = core.games().launch_configs();
+    for i in 1..MAX_LAUNCH_CONFIGS_PER_GAME {
+        configs
+            .create(game.id, new_uri(&format!("C{i}"), "steam://rungameid/1"))
+            .await
+            .expect("below the cap");
+    }
+    let mut rx = core.events().subscribe();
+    let error = configs
+        .create(game.id, new_uri("One more", "steam://rungameid/1"))
+        .await
+        .expect_err("cap");
+    assert_eq!(error.code(), "validation.invalid");
+    assert_eq!(drain(&mut rx), Vec::new());
+    let other = add_game(&core, &dir, "Other").await;
+    configs
+        .create(other.id, new_uri("Fine", "steam://rungameid/2"))
+        .await
+        .expect("other game");
+}
+
+#[tokio::test]
+async fn hidden_characters_are_refused_in_every_text_field() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    let configs = core.games().launch_configs();
+    let id = game.launch_configs[0].id;
+    for c in ['\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}', '\u{2028}'] {
+        let target = absolute(&format!("a{c}b.exe"));
+        // A name keeps zero-width characters and the BOM (validate.rs: names are display text).
+        let name_refuses = !matches!(c, '\u{200b}' | '\u{feff}');
+        for (field, patch) in [
+            (
+                "name",
+                LaunchConfigPatch {
+                    name: Some(format!("Pl{c}ay")),
+                    ..patch()
+                },
+            ),
+            (
+                "target",
+                LaunchConfigPatch {
+                    target: Some(target.clone()),
+                    ..patch()
+                },
+            ),
+            (
+                "target",
+                LaunchConfigPatch {
+                    kind: Some(LaunchKind::Uri),
+                    target: Some(format!("steam://run{c}x")),
+                    ..patch()
+                },
+            ),
+            (
+                "working_directory",
+                LaunchConfigPatch {
+                    working_directory: Some(absolute(&format!("d{c}"))),
+                    ..patch()
+                },
+            ),
+        ] {
+            if field == "name" && !name_refuses {
+                configs
+                    .update(id, patch)
+                    .await
+                    .expect("a name keeps this character");
+                continue;
+            }
+            let error = configs.update(id, patch).await.expect_err(field);
+            assert_eq!(field_of(&error).as_deref(), Some(field), "{c:?}");
+        }
+        let renamed = core
+            .games()
+            .update(
+                game.id,
+                GamePatch {
+                    name: Some(format!("Safe{c}exe.gnp")),
+                },
+            )
+            .await;
+        if name_refuses {
+            let error = renamed.expect_err("game name");
+            assert_eq!(field_of(&error).as_deref(), Some("name"));
+        } else {
+            renamed.expect("a name keeps this character");
+        }
+    }
+}

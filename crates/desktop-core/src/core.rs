@@ -87,6 +87,7 @@ impl Core {
 
     async fn init(pool: SqlitePool) -> CoreResult<Self> {
         db::migrate(&pool).await?;
+        crate::games::fill_target_keys(&pool).await?;
         let local_user_id = db::ensure_local_user(&pool, db::now()).await?;
         let events = EventBus::default();
         let sessions = Sessions::new(pool.clone(), local_user_id);
@@ -261,6 +262,37 @@ mod tests {
         core.shutdown().await;
         let error = core.sessions().active().await.expect_err("closed");
         assert_eq!(error.code(), "internal.database");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_no_database_is_reported_as_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gtt.db");
+        std::fs::write(&path, vec![0x42_u8; 8192]).expect("write");
+        let error = Core::open(CoreConfig::new(&path))
+            .await
+            .expect_err("not a database");
+        assert!(error.is_corrupt_database(), "{error:?}");
+        assert_eq!(error.code(), "internal.database");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_only_database_is_not_reported_as_corrupt() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gtt.db");
+        Core::open(CoreConfig::new(&path))
+            .await
+            .expect("create")
+            .shutdown()
+            .await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        // Root ignores the permission bits; the test then shows nothing.
+        if let Err(error) = Core::open(CoreConfig::new(&path)).await {
+            assert!(!error.is_corrupt_database(), "{error:?}");
+        }
     }
 
     #[tokio::test]

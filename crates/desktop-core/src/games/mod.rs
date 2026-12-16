@@ -19,13 +19,21 @@
 //! - **One event per change.** After the commit, the service emits [`GamesChanged`] with the affected
 //!   game. A failed change emits nothing. The tracker rebuilds its matcher index on that event.
 //! - **The UI is not trusted.** The `validate` module checks paths, URIs and matchers, as
-//!   desktop.md § Webview hardening asks. Errors are `validation.invalid` with the field name.
+//!   desktop.md § Webview hardening and [ADR 0014] ask. Typed paths are checked as text only.
+//!   Errors are `validation.invalid` with the field name.
+//! - **Caps.** A game has at most [`MAX_LAUNCH_CONFIGS_PER_GAME`] launch configs and
+//!   [`MAX_MATCHERS_PER_GAME`] matchers, and all games together have at most
+//!   [`MAX_CMDLINE_MATCHERS`] `cmdline_contains` matchers. A page that runs a script could
+//!   otherwise fill the database and make every poll of the tracker slow. Beyond a cap the call
+//!   fails with `validation.invalid`. There is no cap on games: each one needs the user to pick a
+//!   file in the native picker, so a script cannot add them.
 //! - **Totals** come from the `game_totals` view only ([ADR 0009]).
 //! - **One local user** ([ADR 0008]): `game.added_by_id` is the core's local user, and `last_played_at`
 //!   looks only at that user's sessions.
 //!
 //! [ADR 0008]: ../../../docs/decisions/0008-single-local-user.md
 //! [ADR 0009]: ../../../docs/decisions/0009-legacy-import-v2-only-with-last-session.md
+//! [ADR 0014]: ../../../docs/decisions/0014-file-paths-from-native-pickers.md
 
 mod launch_configs;
 mod matchers;
@@ -39,8 +47,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
-pub use self::launch_configs::{LaunchConfig, LaunchConfigPatch, LaunchConfigs, NewLaunchConfig};
-pub use self::matchers::{Matcher, MatcherPatch, Matchers, NewMatcher};
+pub use self::launch_configs::{
+    LaunchConfig, LaunchConfigPatch, LaunchConfigs, MAX_LAUNCH_CONFIGS_PER_GAME, NewLaunchConfig,
+};
+pub use self::matchers::{
+    MAX_CMDLINE_MATCHERS, MAX_MATCHERS_PER_GAME, Matcher, MatcherPatch, Matchers, NewMatcher,
+};
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{EventBus, GamesChanged};
@@ -61,7 +73,7 @@ macro_rules! summary_select {
     };
 }
 
-/// The name of the launch config that `games_create_from_path` makes.
+/// The name of the launch config that [`Games::create_from_path`] makes.
 const DEFAULT_CONFIG_NAME: &str = "Default";
 
 /// A game in the library list.
@@ -264,24 +276,34 @@ impl Games {
         .await
     }
 
-    /// Adds the game that a file starts (`games_create_from_path`). In one transaction it creates:
+    /// Adds the game that a file starts (`games_add_via_picker`, with the file the user picked in
+    /// the native picker). In one transaction it creates:
     ///
     /// - the game, named after the file without its extension (trimmed, and cut to 200 characters)
     /// - a default launch config named "Default": an `executable` with the path as target and the
     ///   file's folder as working directory
     /// - an `exe_name` matcher with the file name, extension included
     ///
-    /// The path must be absolute and name an existing regular file that is launchable. On Windows
-    /// that means a name that ends in `.exe`. On Linux it means an execute bit or a name that ends in
-    /// `.exe` (a Wine or Proton game in a prefix). `.lnk` and `.url` files come in M2. The path is
-    /// stored as it was given: it is not resolved, so a symbolic link keeps its own name.
+    /// The path is first checked as text, before anything touches the file system: it must be
+    /// absolute, and on Windows no UNC or device path (see the `validate` module). Then it must
+    /// name an existing regular file that is launchable and is not this app's own executable. On
+    /// Windows that means a name that ends in `.exe`. On Linux it means an execute bit or a name
+    /// that ends in `.exe` (a Wine or Proton game in a prefix). `.lnk` and `.url` files come in
+    /// M2. The path is stored as it was given: it is not resolved, so a symbolic link keeps its
+    /// own name.
     ///
     /// # Errors
     ///
-    /// - `validation.invalid` (field `path`) if the path breaks one of those rules
+    /// - `validation.invalid` (field `path`) if the path breaks one of those rules, or the file
+    ///   cannot be read because of the path (it is missing, too long, or loops)
     /// - `game.conflict` if a game that is not deleted already has an executable launch config with
-    ///   this target (details name that game; the comparison ignores case on Windows)
+    ///   this target (details name that game). The paths are compared after a lexical
+    ///   normalisation: `/usr/bin/./true` and `/usr/bin//true` are `/usr/bin/true`, and on Windows
+    ///   `/` is `\` and case is ignored.
+    /// - `internal.io` if reading the file fails for another reason
     pub async fn create_from_path(&self, path: &str) -> CoreResult<GameDetail> {
+        // As text first: a UNC path must never reach the file system (ADR 0014).
+        validate::game_path(path)?;
         let checked = path.to_owned();
         tokio::task::spawn_blocking(move || validate::game_file(&checked))
             .await
@@ -296,7 +318,7 @@ impl Games {
             .ok_or_else(|| CoreError::invalid_field("path", "The path has no file name"))?;
         // A name that the matcher check would change (surrounding spaces) or refuse (a `\`, which
         // Linux allows in a file name) would never match the process, so the file is refused.
-        validate::no_control("path", file_name)?;
+        validate::plain_text("path", file_name)?;
         if validate::matcher(MatcherKind::ExeName, file_name)
             .ok()
             .as_deref()
@@ -330,8 +352,9 @@ impl Games {
 
         let id = GameId::generate();
         let now = db::now();
+        let key = validate::target_key(path);
         let detail = write_tx(&self.pool, async |conn| {
-            reject_duplicate_target(conn, path).await?;
+            reject_duplicate_target(conn, &key).await?;
             sqlx::query(
                 "INSERT INTO game (id, name, added_by_id, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -433,30 +456,58 @@ impl Games {
     }
 }
 
-/// Fails with `game.conflict` if a game that is not deleted already starts this executable.
-///
-/// The paths are compared in Rust, because SQLite's `lower()` knows only ASCII. A library has a few
-/// hundred games at most.
-async fn reject_duplicate_target(conn: &mut SqliteConnection, target: &str) -> CoreResult<()> {
-    let rows: Vec<(GameId, String, String)> = sqlx::query_as(
-        "SELECT g.id, g.name, c.target
+/// Fails with `game.conflict` if a game that is not deleted already starts this executable:
+/// one of its executable launch configs has the same [`validate::target_key`]. An indexed lookup.
+async fn reject_duplicate_target(conn: &mut SqliteConnection, key: &str) -> CoreResult<()> {
+    let found: Option<(GameId, String)> = sqlx::query_as(
+        "SELECT g.id, g.name
          FROM game_launch_config AS c
          JOIN game AS g ON g.id = c.game_id
-         WHERE g.is_deleted = 0 AND c.kind = ?1
-         ORDER BY g.created_at, g.id",
+         WHERE c.target_key = ?1 AND c.kind = ?2 AND g.is_deleted = 0
+         ORDER BY g.created_at, g.id
+         LIMIT 1",
     )
+    .bind(key)
     .bind(LaunchKind::Executable)
-    .fetch_all(conn)
+    .fetch_optional(conn)
     .await?;
-    match rows
-        .into_iter()
-        .find(|(_, _, existing)| validate::same(existing, target))
-    {
-        Some((id, name, _)) => Err(CoreError::conflict(
+    match found {
+        Some((id, name)) => Err(CoreError::conflict(
             Entity::Game,
             id,
             format!("\"{name}\" already starts this file"),
         )),
         None => Ok(()),
     }
+}
+
+/// Sets `game_launch_config.target_key` on the executable configs that have none: the rows written
+/// before migration 0002. The core calls it once when it opens; it finds nothing after the first
+/// time.
+pub(crate) async fn fill_target_keys(pool: &SqlitePool) -> CoreResult<()> {
+    let rows: Vec<(crate::ids::LaunchConfigId, String)> = sqlx::query_as(
+        "SELECT id, target FROM game_launch_config WHERE kind = ?1 AND target_key IS NULL",
+    )
+    .bind(LaunchKind::Executable)
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    write_tx(pool, async |conn| {
+        for (id, target) in &rows {
+            sqlx::query("UPDATE game_launch_config SET target_key = ?2 WHERE id = ?1")
+                .bind(id)
+                .bind(validate::target_key(target))
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(())
+    })
+    .await?;
+    tracing::info!(
+        configs = rows.len(),
+        "filled in the target keys of launch configs"
+    );
+    Ok(())
 }

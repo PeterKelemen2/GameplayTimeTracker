@@ -4,12 +4,23 @@
 //! | kind               | the value                                                              |
 //! |--------------------|------------------------------------------------------------------------|
 //! | `exe_name`         | a file name without a folder, 1 to 260 characters, no `/` or `\`        |
-//! | `exe_path`         | an absolute path                                                        |
-//! | `cmdline_contains` | at least 3 characters after trimming                                    |
+//! | `exe_path`         | an absolute path of at most 1024 characters (no UNC path on Windows)    |
+//! | `cmdline_contains` | 3 to 1024 characters after trimming                                     |
 //!
 //! A `cmdline_contains` value shorter than 3 characters would match almost every process, so the
 //! whole session of the PC would count as playtime. Values are trimmed before they are checked and
-//! stored.
+//! stored. No value may hold control characters, Unicode format characters (bidi overrides,
+//! zero-width characters) or line separators.
+//!
+//! **Caps.** The tracker compares every matcher with every process on every poll, and a
+//! `cmdline_contains` matcher is a substring search through every command line. So:
+//!
+//! - a game has at most [`MAX_MATCHERS_PER_GAME`] matchers (a real game has one to three);
+//! - all games that are not deleted have at most [`MAX_CMDLINE_MATCHERS`] `cmdline_contains`
+//!   matchers together;
+//! - an `exe_path` or `cmdline_contains` value has at most 1024 characters.
+//!
+//! A change beyond a cap fails with `validation.invalid`.
 //!
 //! A game may have no matcher. It is then never tracked, which is how the UI can pause tracking of one
 //! game without deleting it.
@@ -25,6 +36,12 @@ use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::EventBus;
 use crate::ids::{GameId, MatcherId};
 use crate::model::MatcherKind;
+
+/// The most matchers one game may have.
+pub const MAX_MATCHERS_PER_GAME: i64 = 32;
+
+/// The most `cmdline_contains` matchers of all games that are not deleted, together.
+pub const MAX_CMDLINE_MATCHERS: i64 = 64;
 
 /// The columns of [`Matcher`], in its field order. A macro, so that `concat!` can build each query
 /// as a `&'static str`.
@@ -117,7 +134,9 @@ async fn get_in(conn: &mut SqliteConnection, id: MatcherId) -> CoreResult<Matche
 /// the matcher being changed, which does not clash with itself.
 ///
 /// The values are compared in Rust, because the platform's case rule can be wider than SQLite's
-/// exact match. A game has a handful of matchers.
+/// exact match. The rows come from the `(game_id, match_kind, value)` index, and a game has at most
+/// [`MAX_MATCHERS_PER_GAME`] of at most 1024 characters each, so this reads at most a few dozen
+/// short values.
 async fn reject_duplicate(
     conn: &mut SqliteConnection,
     game_id: GameId,
@@ -143,6 +162,39 @@ async fn reject_duplicate(
         )),
         None => Ok(()),
     }
+}
+
+/// Fails with `validation.invalid` if the game already has [`MAX_MATCHERS_PER_GAME`] matchers.
+async fn reject_too_many(conn: &mut SqliteConnection, game_id: GameId) -> CoreResult<()> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM game_processes WHERE game_id = ?1")
+        .bind(game_id)
+        .fetch_one(conn)
+        .await?;
+    if count >= MAX_MATCHERS_PER_GAME {
+        return Err(CoreError::invalid(format!(
+            "A game can have at most {MAX_MATCHERS_PER_GAME} process matchers"
+        )));
+    }
+    Ok(())
+}
+
+/// Fails with `validation.invalid` if the games that are not deleted already have
+/// [`MAX_CMDLINE_MATCHERS`] `cmdline_contains` matchers.
+async fn reject_too_many_cmdline(conn: &mut SqliteConnection) -> CoreResult<()> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM game_processes AS p
+         JOIN game AS g ON g.id = p.game_id
+         WHERE p.match_kind = ?1 AND g.is_deleted = 0",
+    )
+    .bind(MatcherKind::CmdlineContains)
+    .fetch_one(conn)
+    .await?;
+    if count >= MAX_CMDLINE_MATCHERS {
+        return Err(CoreError::invalid(format!(
+            "All games together can have at most {MAX_CMDLINE_MATCHERS} command-line matchers"
+        )));
+    }
+    Ok(())
 }
 
 /// The process matchers service, from [`Games::matchers`](super::Games::matchers). Cheap to clone.
@@ -177,11 +229,16 @@ impl Matchers {
     ///
     /// - `game.not_found` if the game does not exist or is deleted
     /// - `validation.invalid` (field `value`) if the value breaks the rule of its kind
+    /// - `validation.invalid` (no field) if a cap (see the module docs) is reached
     /// - `matcher.conflict` if the game already has this kind and value (details name that matcher)
     pub async fn create(&self, game_id: GameId, new: NewMatcher) -> CoreResult<Matcher> {
         let value = validate::matcher(new.kind, &new.value)?;
         let matcher = write_tx(&self.pool, async |conn| {
             require_game(conn, game_id).await?;
+            reject_too_many(conn, game_id).await?;
+            if new.kind == MatcherKind::CmdlineContains {
+                reject_too_many_cmdline(conn).await?;
+            }
             reject_duplicate(conn, game_id, new.kind, &value, None).await?;
             insert(conn, game_id, new.kind, &value).await
         })
@@ -198,6 +255,8 @@ impl Matchers {
     ///
     /// - `matcher.not_found` if there is no such matcher, or its game is deleted
     /// - `validation.invalid` (field `value`) if the result breaks the rule of its kind
+    /// - `validation.invalid` (no field) if the kind becomes `cmdline_contains` and the cap of
+    ///   those is reached
     /// - `matcher.conflict` if the game already has another matcher with this kind and value
     pub async fn update(&self, id: MatcherId, patch: MatcherPatch) -> CoreResult<Matcher> {
         let (matcher, changed) = write_tx(&self.pool, async |conn| {
@@ -207,6 +266,9 @@ impl Matchers {
             }
             let kind = patch.kind.unwrap_or(current.kind);
             let value = validate::matcher(kind, patch.value.as_deref().unwrap_or(&current.value))?;
+            if kind == MatcherKind::CmdlineContains && current.kind != kind {
+                reject_too_many_cmdline(conn).await?;
+            }
             reject_duplicate(conn, current.game_id, kind, &value, Some(id)).await?;
             let updated: Matcher = sqlx::query_as(concat!(
                 "UPDATE game_processes SET match_kind = ?2, value = ?3

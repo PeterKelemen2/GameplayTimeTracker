@@ -4,6 +4,30 @@
 //! Each check returns `validation.invalid` and names the field, as the UI knows it. Checks return the
 //! value to store, which can differ from the input: names and matcher values are trimmed, and an
 //! empty optional value becomes `None`.
+//!
+//! **Paths are checked as text first** ([ADR 0014]). A typed path (a launch target, a working
+//! directory, an `exe_path` matcher) is never touched on the file system here, and the file that
+//! `games_add_via_picker` returns passes the same text checks before [`game_file`] reads it:
+//!
+//! - It is absolute: `/…` on Linux, `C:\…` (or `C:/…`) on Windows.
+//! - On Windows it is no UNC or device path: nothing that starts with two separators (`\\server`,
+//!   `\\?\`, `\\.\`, `//server`). Checking such a path makes Windows connect to the host, which
+//!   sends the user's NetNTLM hash to it.
+//! - On Windows it has no `:` after the drive (an alternate data stream, `game.exe:hidden`) and
+//!   none of `<>"|?*`, and it is not drive-relative (`C:game.exe`).
+//! - It has no control character, no Unicode format character (bidi overrides and isolates,
+//!   zero-width characters, the BOM) and no line or paragraph separator (U+2028, U+2029). The
+//!   same rule holds for names, URIs and matcher values: such characters make a text look like
+//!   another one (`Safe\u{202e}exe.gnp` shows as `Safeplay.exe`).
+//! - Names (of a game or a launch config) are text the user reads, never a path or a process
+//!   name. They refuse control characters, the bidi controls and the line separators, but keep the
+//!   other format characters: the zero-width joiner in emoji sequences, the zero-width non-joiner in
+//!   Persian, and the tag characters of flag emoji.
+//! - Launch arguments refuse control characters (a newline or an escape code) like any other text.
+//!
+//! The Windows rules take a [`Platform`], so that the tests run them on Linux too.
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 
 use std::fs::Metadata;
 use std::io::ErrorKind;
@@ -18,11 +42,14 @@ pub(super) const MAX_GAME_NAME_CHARS: usize = 200;
 pub(super) const MAX_CONFIG_NAME_CHARS: usize = 100;
 /// The longest `exe_name` value, in characters. The Windows limit for a path (`MAX_PATH`).
 pub(super) const MAX_EXE_NAME_CHARS: usize = 260;
+/// The longest `exe_path` or `cmdline_contains` value, in characters. The tracker compares every
+/// value with every process on every poll, so a long value costs on each poll.
+pub(super) const MAX_MATCHER_VALUE_CHARS: usize = 1024;
 /// The shortest `cmdline_contains` value, in characters. A shorter text would match almost every
 /// process, so the tracker would count the whole session of the PC as playtime.
 pub(super) const MIN_CMDLINE_CHARS: usize = 3;
-/// The longest path, URI, argument string or matcher value, in characters. The Windows limit for a
-/// command line, and more than any path.
+/// The longest path, URI or argument string, in characters. The Windows limit for a command
+/// line, and more than any path.
 const MAX_TEXT_CHARS: usize = 32_767;
 
 /// Schemes that a launch config may never use. They run code (`javascript:`, `vbscript:`), carry
@@ -33,27 +60,102 @@ const MAX_TEXT_CHARS: usize = 32_767;
 /// launcher opens the URI (M2, desktop.md § Launcher).
 const DENIED_URI_SCHEMES: &[&str] = &["javascript", "data", "vbscript", "file"];
 
-fn too_long(field: &str) -> CoreError {
+/// Characters that are never part of a Windows path.
+const WINDOWS_RESERVED_CHARS: &[char] = &['<', '>', '"', '|', '?', '*'];
+
+/// Whose path rules apply. [`Platform::NATIVE`] in the app; the tests also run the other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Platform {
+    Windows,
+    Unix,
+}
+
+impl Platform {
+    /// The platform this build runs on.
+    pub(super) const NATIVE: Self = if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Unix
+    };
+
+    /// Whether names and paths compare without regard to case, as Windows file systems do.
+    const fn ignores_case(self) -> bool {
+        matches!(self, Self::Windows)
+    }
+}
+
+fn too_long(field: &str, max_chars: usize) -> CoreError {
     CoreError::invalid_field(
         field,
-        format!("The value cannot be longer than {MAX_TEXT_CHARS} characters"),
+        format!("The value cannot be longer than {max_chars} characters"),
     )
 }
 
-/// Refuses control characters (line breaks, NUL, escape codes) in a value that is shown or used as a
-/// name, path or process text.
-pub(super) fn no_control(field: &str, value: &str) -> CoreResult<()> {
-    if value.chars().any(char::is_control) {
+/// Unicode general category Cf (format characters), as of Unicode 16. They are invisible, and some
+/// reorder the text around them: bidi embeddings, overrides and isolates (U+202A–U+202E,
+/// U+2066–U+2069), zero-width characters (U+200B–U+200D, U+2060), the BOM (U+FEFF), tags.
+const fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// A character that is invisible or breaks the line where a single line of text is shown: a
+/// control character (Cc), a format character (Cf), or the line and paragraph separators.
+/// The bidi controls: marks, embeddings, overrides and isolates. They reorder the text around them.
+const fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// What a name refuses: see the module documentation.
+fn is_hidden_in_name(c: char) -> bool {
+    c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn is_hidden(c: char) -> bool {
+    c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Refuses control characters (line breaks, NUL, escape codes), Unicode format characters (bidi
+/// overrides, zero-width characters, the BOM) and the line and paragraph separators in a value that
+/// is shown or used as a name, path, URI or process text.
+pub(super) fn plain_text(field: &str, value: &str) -> CoreResult<()> {
+    if value.chars().any(is_hidden) {
         return Err(CoreError::invalid_field(
             field,
-            "Control characters are not allowed",
+            "Control characters, invisible formatting characters and line separators are not \
+             allowed",
         ));
     }
     Ok(())
 }
 
-/// A name: 1 to `max_chars` characters after trimming, without control characters. Returns the
-/// trimmed name.
+/// A name: 1 to `max_chars` characters after trimming, with no character that [`plain_text`]
+/// refuses. Returns the trimmed name.
 pub(super) fn name(field: &str, value: &str, max_chars: usize) -> CoreResult<String> {
     let name = value.trim();
     let chars = name.chars().count();
@@ -63,21 +165,88 @@ pub(super) fn name(field: &str, value: &str, max_chars: usize) -> CoreResult<Str
             format!("The name must have 1 to {max_chars} characters"),
         ));
     }
-    no_control(field, name)?;
+    if name.chars().any(is_hidden_in_name) {
+        return Err(CoreError::invalid_field(
+            field,
+            "Control characters, text-direction characters and line separators are not allowed",
+        ));
+    }
     Ok(name.to_owned())
 }
 
-/// An absolute path. Whether it exists is not checked.
+/// An absolute path, checked as text: see the module documentation. Whether it exists is not
+/// checked, and the file system is not touched.
 pub(super) fn absolute_path(field: &str, value: &str) -> CoreResult<()> {
+    absolute_path_on(field, value, MAX_TEXT_CHARS, Platform::NATIVE)
+}
+
+/// [`absolute_path`] with the platform and the length limit given.
+fn absolute_path_on(
+    field: &str,
+    value: &str,
+    max_chars: usize,
+    platform: Platform,
+) -> CoreResult<()> {
     if value.is_empty() {
         return Err(CoreError::invalid_field(field, "The path is empty"));
     }
-    if value.chars().count() > MAX_TEXT_CHARS {
-        return Err(too_long(field));
+    if value.chars().count() > max_chars {
+        return Err(too_long(field, max_chars));
     }
-    no_control(field, value)?;
-    if !Path::new(value).is_absolute() {
-        return Err(CoreError::invalid_field(field, "The path must be absolute"));
+    plain_text(field, value)?;
+    match platform {
+        Platform::Unix => {
+            if !value.starts_with('/') {
+                return Err(CoreError::invalid_field(field, "The path must be absolute"));
+            }
+        }
+        Platform::Windows => windows_absolute(field, value)?,
+    }
+    Ok(())
+}
+
+fn is_windows_separator(c: char) -> bool {
+    matches!(c, '\\' | '/')
+}
+
+/// The Windows rules of [`absolute_path`]: `X:\…` or `X:/…`, no UNC or device path, no `:` after
+/// the drive, no reserved character.
+fn windows_absolute(field: &str, value: &str) -> CoreResult<()> {
+    let mut chars = value.chars();
+    let (first, second, third) = (chars.next(), chars.next(), chars.next());
+    if first.is_some_and(is_windows_separator) && second.is_some_and(is_windows_separator) {
+        return Err(CoreError::invalid_field(
+            field,
+            "Network (UNC) and device paths are not allowed: use a path on a drive, such as \
+             C:\\Games\\game.exe",
+        ));
+    }
+    let has_drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
+    if !has_drive {
+        return Err(CoreError::invalid_field(
+            field,
+            "The path must be absolute and start with a drive, such as C:\\",
+        ));
+    }
+    if !third.is_some_and(is_windows_separator) {
+        return Err(CoreError::invalid_field(
+            field,
+            "The path must have a separator after the drive, such as C:\\game.exe, not \
+             C:game.exe",
+        ));
+    }
+    // The drive letter and its colon are the first two bytes (both ASCII).
+    if value[2..].contains(':') {
+        return Err(CoreError::invalid_field(
+            field,
+            "The path cannot contain ':' after the drive",
+        ));
+    }
+    if value.contains(WINDOWS_RESERVED_CHARS) {
+        return Err(CoreError::invalid_field(
+            field,
+            "The path cannot contain < > \" | ? or *",
+        ));
     }
     Ok(())
 }
@@ -101,31 +270,49 @@ pub(super) fn arguments(value: Option<&str>) -> CoreResult<Option<String>> {
         return Ok(None);
     };
     if value.chars().count() > MAX_TEXT_CHARS {
-        return Err(too_long("launch_arguments"));
+        return Err(too_long("launch_arguments", MAX_TEXT_CHARS));
     }
-    if value.contains('\0') {
-        return Err(CoreError::invalid_field(
-            "launch_arguments",
-            "The arguments cannot contain a NUL character",
-        ));
-    }
+    plain_text("launch_arguments", value)?;
     Ok(Some(value.to_owned()))
 }
 
 /// The target of a launch config, by kind: an absolute path (existing or not: the launcher's
-/// "Locate…" flow handles a missing file) or a URI that [`uri`] accepts.
+/// "Locate…" flow handles a missing file) or a URI that [`uri`] accepts. On Windows an
+/// executable target must end in `.exe`.
 pub(super) fn launch_target(kind: LaunchKind, value: &str) -> CoreResult<String> {
+    launch_target_on(kind, value, Platform::NATIVE)
+}
+
+fn launch_target_on(kind: LaunchKind, value: &str, platform: Platform) -> CoreResult<String> {
     match kind {
         LaunchKind::Executable => {
-            absolute_path("target", value)?;
+            executable_path("target", value, platform)?;
             Ok(value.to_owned())
         }
         LaunchKind::Uri => uri("target", value),
     }
 }
 
+/// An absolute path to something that can be started: on Windows it must end in `.exe`.
+fn executable_path(field: &str, value: &str, platform: Platform) -> CoreResult<()> {
+    absolute_path_on(field, value, MAX_TEXT_CHARS, platform)?;
+    if platform == Platform::Windows && !has_exe_extension(value) {
+        return Err(CoreError::invalid_field(
+            field,
+            "The file must be an .exe file",
+        ));
+    }
+    Ok(())
+}
+
+/// The text checks on the path that `games_add_via_picker` got from the picker, before
+/// [`game_file`] reads the file.
+pub(super) fn game_path(path: &str) -> CoreResult<()> {
+    executable_path("path", path, Platform::NATIVE)
+}
+
 /// A URI with a scheme (RFC 3986: a letter, then letters, digits, `+`, `-` or `.`), something after
-/// the scheme, no whitespace or control characters, and a scheme that is not in
+/// the scheme, no whitespace or character that [`plain_text`] refuses, and a scheme that is not in
 /// [`DENIED_URI_SCHEMES`]. Returns the trimmed URI.
 ///
 /// A scheme of one letter is refused: it is a Windows drive (`C:\Games\game.exe`), which belongs in an
@@ -133,12 +320,12 @@ pub(super) fn launch_target(kind: LaunchKind, value: &str) -> CoreResult<String>
 pub(super) fn uri(field: &str, value: &str) -> CoreResult<String> {
     let uri = value.trim();
     if uri.chars().count() > MAX_TEXT_CHARS {
-        return Err(too_long(field));
+        return Err(too_long(field, MAX_TEXT_CHARS));
     }
-    if uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if uri.chars().any(|c| c.is_whitespace() || is_hidden(c)) {
         return Err(CoreError::invalid_field(
             field,
-            "A URI cannot contain spaces or control characters",
+            "A URI cannot contain spaces, control characters or invisible formatting characters",
         ));
     }
     let Some((scheme, rest)) = uri.split_once(':') else {
@@ -182,9 +369,17 @@ fn is_valid_scheme(scheme: &str) -> bool {
 /// A process matcher value, by kind. Returns the trimmed value.
 ///
 /// - `exe_name`: a file name of 1 to [`MAX_EXE_NAME_CHARS`] characters, without `/` or `\`
-/// - `exe_path`: an absolute path
-/// - `cmdline_contains`: at least [`MIN_CMDLINE_CHARS`] characters after trimming
+/// - `exe_path`: an absolute path (see [`absolute_path`]) of at most [`MAX_MATCHER_VALUE_CHARS`]
+///   characters
+/// - `cmdline_contains`: [`MIN_CMDLINE_CHARS`] to [`MAX_MATCHER_VALUE_CHARS`] characters after
+///   trimming
+///
+/// No kind allows a character that [`plain_text`] refuses.
 pub(super) fn matcher(kind: MatcherKind, value: &str) -> CoreResult<String> {
+    matcher_on(kind, value, Platform::NATIVE)
+}
+
+fn matcher_on(kind: MatcherKind, value: &str, platform: Platform) -> CoreResult<String> {
     let value = value.trim();
     match kind {
         MatcherKind::ExeName => {
@@ -201,11 +396,14 @@ pub(super) fn matcher(kind: MatcherKind, value: &str) -> CoreResult<String> {
                     "Enter a file name without a folder: it cannot contain / or \\",
                 ));
             }
-            no_control("value", value)?;
+            plain_text("value", value)?;
         }
-        MatcherKind::ExePath => absolute_path("value", value)?,
+        MatcherKind::ExePath => {
+            absolute_path_on("value", value, MAX_MATCHER_VALUE_CHARS, platform)?;
+        }
         MatcherKind::CmdlineContains => {
-            if value.chars().count() < MIN_CMDLINE_CHARS {
+            let chars = value.chars().count();
+            if chars < MIN_CMDLINE_CHARS {
                 return Err(CoreError::invalid_field(
                     "value",
                     format!(
@@ -214,19 +412,19 @@ pub(super) fn matcher(kind: MatcherKind, value: &str) -> CoreResult<String> {
                     ),
                 ));
             }
-            if value.chars().count() > MAX_TEXT_CHARS {
-                return Err(too_long("value"));
+            if chars > MAX_MATCHER_VALUE_CHARS {
+                return Err(too_long("value", MAX_MATCHER_VALUE_CHARS));
             }
-            no_control("value", value)?;
+            plain_text("value", value)?;
         }
     }
     Ok(value.to_owned())
 }
 
-/// Whether two names or paths are the same on this platform: ignoring case on Windows, whose file
+/// Whether two matcher values are the same on this platform: ignoring case on Windows, whose file
 /// systems ignore it, and exact elsewhere. The tracker uses the same rule to match processes.
 pub(super) fn same(a: &str, b: &str) -> bool {
-    same_with(a, b, cfg!(windows))
+    same_with(a, b, Platform::NATIVE.ignores_case())
 }
 
 /// [`same`] with the case rule given, so that tests run both rules on every platform.
@@ -240,10 +438,85 @@ fn same_with(a: &str, b: &str, ignore_case: bool) -> bool {
     }
 }
 
-/// Whether the path ends in `.exe`, in any case.
-fn has_exe_extension(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+/// The key under which an executable target is compared with the others
+/// (`game_launch_config.target_key`). Two targets with the same key start the same file, as far as
+/// the text tells:
+///
+/// - `.` components and repeated separators are dropped, and `..` removes the component before
+///   it (never the root). This is lexical: a symbolic link before a `..` is not followed.
+/// - On Windows `/` counts as `\`, the trailing dots and spaces of the last component are dropped
+///   (Windows drops them when it opens the file), and case is ignored.
+#[must_use]
+pub(super) fn target_key(path: &str) -> String {
+    target_key_on(path, Platform::NATIVE)
+}
+
+fn target_key_on(path: &str, platform: Platform) -> String {
+    let (prefix, rest, separator) = match platform {
+        Platform::Unix => ("", path, '/'),
+        Platform::Windows => {
+            let has_drive = path.len() >= 2
+                && path.as_bytes()[0].is_ascii_alphabetic()
+                && path.as_bytes()[1] == b':';
+            if has_drive {
+                (&path[..2], &path[2..], '\\')
+            } else {
+                ("", path, '\\')
+            }
+        }
+    };
+    let rooted = rest.starts_with(|c| match platform {
+        Platform::Unix => c == '/',
+        Platform::Windows => is_windows_separator(c),
+    });
+    let mut parts: Vec<&str> = Vec::new();
+    let split: Box<dyn Iterator<Item = &str>> = match platform {
+        Platform::Unix => Box::new(rest.split('/')),
+        Platform::Windows => Box::new(rest.split(is_windows_separator)),
+    };
+    for part in split {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() && !rooted {
+                    parts.push("..");
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    if platform == Platform::Windows
+        && let Some(last) = parts.last_mut()
+    {
+        let trimmed = last.trim_end_matches(['.', ' ']);
+        if !trimmed.is_empty() {
+            *last = trimmed;
+        }
+    }
+    let mut key = String::with_capacity(path.len());
+    key.push_str(prefix);
+    if rooted {
+        key.push(separator);
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            key.push(separator);
+        }
+        key.push_str(part);
+    }
+    if platform.ignores_case() {
+        key.chars().flat_map(char::to_lowercase).collect()
+    } else {
+        key
+    }
+}
+
+/// Whether the last component of the path ends in `.exe`, in any case, after a non-empty stem.
+/// Splits on both `/` and `\`, so that the Windows rule also runs in tests on Linux.
+fn has_exe_extension(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    name.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("exe"))
 }
 
 /// Whether any execute bit is set (owner, group or other). On Linux only: a Windows file has no such
@@ -259,32 +532,91 @@ const fn has_execute_bit(_: &Metadata) -> bool {
     false
 }
 
-/// Checks the file that `games_create_from_path` was given. Reads the file system, so call it from
-/// a blocking thread.
+/// Windows errors that a bad path causes: `ERROR_BAD_NETPATH` (53), `ERROR_BAD_NET_NAME` (67),
+/// `ERROR_INVALID_NAME` (123), `ERROR_BAD_PATHNAME` (161), `ERROR_FILENAME_EXCED_RANGE` (206),
+/// `ERROR_DIRECTORY` (267) and `ERROR_CANT_RESOLVE_FILENAME` (1921, a link loop).
+const WINDOWS_BAD_PATH_ERRORS: &[i32] = &[53, 67, 123, 161, 206, 267, 1921];
+
+/// Turns an error from reading the file the user picked into a `validation.invalid` (field
+/// `field`) when the path caused it: it does not exist, is not readable, is too long, loops, or
+/// is not a valid name. Those are logged at `debug` only. Any other error is a real failure and
+/// stays `internal.io`.
+fn file_error(field: &str, error: std::io::Error, platform: Platform) -> CoreError {
+    let message = match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => "The file does not exist",
+        ErrorKind::PermissionDenied => "The file cannot be read: permission denied",
+        ErrorKind::InvalidFilename | ErrorKind::InvalidInput => {
+            "The path is not valid: a name in it is too long or not allowed"
+        }
+        _ => match (platform, error.raw_os_error()) {
+            (Platform::Unix, Some(code)) if is_unix_loop(code) => {
+                "The path cannot be opened: it has a loop of symbolic links"
+            }
+            (Platform::Windows, Some(code)) if WINDOWS_BAD_PATH_ERRORS.contains(&code) => {
+                "The path is not valid on this PC"
+            }
+            _ => return error.into(),
+        },
+    };
+    // The error text can hold the path: only its kind is logged.
+    tracing::debug!(kind = ?error.kind(), code = ?error.raw_os_error(), "the picked file cannot be read");
+    CoreError::invalid_field(field, message)
+}
+
+/// `ELOOP`. `ErrorKind::FilesystemLoop` is not stable yet.
+#[cfg(unix)]
+const fn is_unix_loop(code: i32) -> bool {
+    code == libc::ELOOP
+}
+
+#[cfg(not(unix))]
+const fn is_unix_loop(_code: i32) -> bool {
+    false
+}
+
+/// Whether `metadata` (of `path`) is the executable of this process, so that the app would track
+/// itself. Compares the canonical paths, and on Linux also the file identity, which catches hard
+/// links and a binary replaced since start.
+fn is_own_executable(path: &str, metadata: &Metadata) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let own = std::env::current_exe().ok();
+    if let (Some(own), Some(this)) = (
+        own.as_deref().and_then(canonical),
+        canonical(Path::new(path)),
+    ) && own == this
+    {
+        return true;
+    }
+    same_file_as_self(metadata)
+}
+
+#[cfg(target_os = "linux")]
+fn same_file_as_self(metadata: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self/exe")
+        .is_ok_and(|own| own.dev() == metadata.dev() && own.ino() == metadata.ino())
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn same_file_as_self(_: &Metadata) -> bool {
+    false
+}
+
+/// Checks the file that `games_add_via_picker` picked. Call [`game_path`] first: this function
+/// reads the file system, so call it from a blocking thread.
 ///
-/// The path must be absolute and must name an existing regular file. Symbolic links are followed: a
-/// link to a file passes, a link to a folder does not. The file must be launchable:
+/// The path must name an existing regular file. Symbolic links are followed: a link to a file
+/// passes, a link to a folder does not. The file must be launchable, and must not be this app:
 ///
-/// - Windows: its name ends in `.exe`. `.lnk` and `.url` files come in M2.
+/// - Windows: its name ends in `.exe` ([`game_path`] checks it). `.lnk` and `.url` files come in
+///   M2.
 /// - Linux: it has an execute bit, or its name ends in `.exe` (a Wine or Proton game picked from a
 ///   prefix, which is no native executable). The check reads the permission bits, not the process
 ///   user, so a file that only another group may run also passes. The launcher reports a real
 ///   refusal.
 pub(super) fn game_file(path: &str) -> CoreResult<()> {
-    absolute_path("path", path)?;
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Err(CoreError::invalid_field("path", "The file does not exist"));
-        }
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            return Err(CoreError::invalid_field(
-                "path",
-                "The file cannot be read: permission denied",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let metadata =
+        std::fs::metadata(path).map_err(|error| file_error("path", error, Platform::NATIVE))?;
     if metadata.is_dir() {
         return Err(CoreError::invalid_field(
             "path",
@@ -297,13 +629,19 @@ pub(super) fn game_file(path: &str) -> CoreResult<()> {
             "The path is not a regular file",
         ));
     }
-    if !has_exe_extension(Path::new(path)) && !has_execute_bit(&metadata) {
+    if !has_exe_extension(path) && !has_execute_bit(&metadata) {
         let message = if cfg!(windows) {
             "The file must be an .exe file"
         } else {
             "The file is not executable and does not end in .exe"
         };
         return Err(CoreError::invalid_field("path", message));
+    }
+    if is_own_executable(path, &metadata) {
+        return Err(CoreError::invalid_field(
+            "path",
+            "This is Gameplay Time Tracker itself, not a game",
+        ));
     }
     Ok(())
 }
@@ -333,6 +671,99 @@ mod tests {
         assert_eq!(field(&error), Some("name"));
     }
 
+    /// Bidi overrides and isolates, zero-width characters, the BOM, soft hyphen, tags, and the
+    /// line and paragraph separators.
+    const HIDDEN: &[char] = &[
+        '\u{202E}',
+        '\u{202A}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{200B}',
+        '\u{200D}',
+        '\u{200E}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{00AD}',
+        '\u{061C}',
+        '\u{E0041}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{0085}',
+        '\u{001B}',
+        '\0',
+    ];
+
+    #[test]
+    fn names_keep_joiners_and_tags_but_refuse_bidi_controls() {
+        for good in [
+            "Family \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+            "Flag \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+        ] {
+            assert!(name("name", good, 100).is_ok(), "{good:?}");
+        }
+        for bad in [
+            "Safe\u{202E}gnp",
+            "a\u{2066}b",
+            "a\u{200F}b",
+            "a\u{2028}b",
+            "a\tb",
+        ] {
+            assert!(name("name", bad, 100).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn arguments_refuse_control_characters() {
+        for bad in ["-a\nrm", "-a\u{1B}[2J", "-a\rb", "a\u{202E}b"] {
+            assert!(arguments(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_characters_are_refused_in_names_paths_uris_and_matchers() {
+        let windows_path = r"C:\Games\x.exe";
+        for c in HIDDEN {
+            let text = format!("Safe{c}exe.gnp");
+            assert_eq!(
+                name("name", &text, 100).is_err(),
+                is_hidden_in_name(*c),
+                "{c:?} in a name"
+            );
+            assert!(
+                absolute_path_on("target", &format!("/g/{text}"), 100, Platform::Unix).is_err(),
+                "{c:?} in a Linux path"
+            );
+            let path = windows_path.replace('x', &text);
+            assert!(
+                absolute_path_on("target", &path, 100, Platform::Windows).is_err(),
+                "{c:?} in a Windows path"
+            );
+            assert!(
+                uri("target", &format!("steam://run{c}x")).is_err(),
+                "{c:?} in a URI"
+            );
+            for kind in [
+                MatcherKind::ExeName,
+                MatcherKind::ExePath,
+                MatcherKind::CmdlineContains,
+            ] {
+                let value = if kind == MatcherKind::ExePath {
+                    format!("/g/{text}")
+                } else {
+                    text.clone()
+                };
+                assert!(
+                    matcher_on(kind, &value, Platform::Unix).is_err(),
+                    "{c:?} in {kind:?}"
+                );
+            }
+        }
+        // Visible characters outside ASCII are fine.
+        assert!(name("name", "Ōkami – 大神 ½", 100).is_ok());
+        assert!(absolute_path_on("p", "/g/Ōkami/大神", 100, Platform::Unix).is_ok());
+    }
+
     #[test]
     fn absolute_paths_are_required_but_need_not_exist() {
         let absolute = if cfg!(windows) {
@@ -352,6 +783,101 @@ mod tests {
             Some(Some(absolute.to_owned()))
         );
         assert!(optional_path("w", Some("relative")).is_err());
+    }
+
+    #[test]
+    fn linux_paths_start_with_a_slash() {
+        for good in ["/", "/usr/bin/true", "/a b/c:d/e?f", "/x/../y"] {
+            assert!(
+                absolute_path_on("p", good, 100, Platform::Unix).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in ["usr/bin", "~/game", r"C:\Games\game.exe", r"\\server\share"] {
+            assert!(
+                absolute_path_on("p", bad, 100, Platform::Unix).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_paths_need_a_drive_and_refuse_unc_streams_and_drive_relative_forms() {
+        for good in [
+            r"C:\Games\game.exe",
+            "c:/Games/game.exe",
+            r"Z:\home\me\game.exe",
+            r"D:\",
+            r"C:\Games\..\x\.\game.exe",
+        ] {
+            assert!(
+                absolute_path_on("target", good, 100, Platform::Windows).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            // UNC, and the device and verbatim prefixes.
+            r"\\attacker.example\share\a.exe",
+            "//attacker.example/share/a.exe",
+            r"\/attacker.example\share\a.exe",
+            r"\\?\C:\Games\game.exe",
+            r"\\?\UNC\host\share\a.exe",
+            r"\\.\pipe\x",
+            r"\\.\C:\game.exe",
+            // Alternate data streams.
+            r"C:\Games\game.exe:hidden",
+            r"C:\Games\game.exe::$DATA",
+            r"C:\Games:x\game.exe",
+            // Drive-relative and root-relative.
+            "C:game.exe",
+            "C:",
+            r"\Games\game.exe",
+            "/Games/game.exe",
+            // Relative.
+            "game.exe",
+            r"Games\game.exe",
+            // Reserved characters.
+            r"C:\Games\ga?e.exe",
+            r"C:\Games\*.exe",
+            r#"C:\Games\"game".exe"#,
+            r"C:\Games\a<b.exe",
+            r"C:\Games\a|b.exe",
+            // Not a drive letter.
+            r"1:\game.exe",
+            r"é:\game.exe",
+        ] {
+            let error = absolute_path_on("target", bad, 100, Platform::Windows).expect_err(bad);
+            assert_eq!(field(&error), Some("target"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_executable_targets_end_in_exe() {
+        for good in [r"C:\Games\game.exe", r"C:\Games\GAME.EXE", "C:/g/a.b.Exe"] {
+            assert!(
+                launch_target_on(LaunchKind::Executable, good, Platform::Windows).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            r"C:\Games\game",
+            r"C:\Games\game.bat",
+            r"C:\Games\game.lnk",
+            r"C:\Games\game.exe.txt",
+            r"C:\Games\game.exe ",
+            r"C:\Games\.exe",
+            r"C:\Games\x.exe\",
+        ] {
+            let error =
+                launch_target_on(LaunchKind::Executable, bad, Platform::Windows).expect_err(bad);
+            assert_eq!(field(&error), Some("target"), "{bad}");
+        }
+        // Linux runs files without an extension.
+        assert!(launch_target_on(LaunchKind::Executable, "/usr/bin/true", Platform::Unix).is_ok());
+        // A URI target has no extension rule.
+        assert!(
+            launch_target_on(LaunchKind::Uri, "steam://rungameid/1", Platform::Windows).is_ok()
+        );
     }
 
     #[test]
@@ -399,6 +925,7 @@ mod tests {
             "vbscript:msgbox(1)",
             "file:///etc/passwd",
             "FILE:///etc/passwd",
+            "steam://run\u{202e}gnp.exe",
         ] {
             let error = uri("target", bad).expect_err(bad);
             assert_eq!(field(&error), Some("target"), "{bad}");
@@ -407,38 +934,44 @@ mod tests {
 
     #[test]
     fn matcher_values_are_checked_by_kind() {
-        let abs = if cfg!(windows) {
-            r"C:\g\game.exe"
-        } else {
-            "/g/game.exe"
-        };
-        assert_eq!(
-            matcher(MatcherKind::ExeName, " Game.exe ").ok().as_deref(),
-            Some("Game.exe")
-        );
-        assert!(matcher(MatcherKind::ExeName, &"x".repeat(260)).is_ok());
-        for bad in ["", "  ", "dir/game.exe", r"dir\game.exe", "/game.exe"] {
-            assert!(matcher(MatcherKind::ExeName, bad).is_err(), "{bad}");
-        }
-        assert!(matcher(MatcherKind::ExeName, &"x".repeat(261)).is_err());
-
-        assert!(matcher(MatcherKind::ExePath, abs).is_ok());
-        assert!(matcher(MatcherKind::ExePath, "game.exe").is_err());
-        assert!(matcher(MatcherKind::ExePath, "").is_err());
-
-        assert!(matcher(MatcherKind::CmdlineContains, "abc").is_ok());
-        assert_eq!(
-            matcher(MatcherKind::CmdlineContains, "  abc  ")
-                .ok()
-                .as_deref(),
-            Some("abc")
-        );
-        for bad in ["", "ab", "  ab  ", "a  "] {
-            assert!(
-                matcher(MatcherKind::CmdlineContains, bad).is_err(),
-                "{bad:?}"
+        for platform in [Platform::Unix, Platform::Windows] {
+            let abs = match platform {
+                Platform::Windows => r"C:\g\game.exe",
+                Platform::Unix => "/g/game.exe",
+            };
+            let m = |kind, value: &str| matcher_on(kind, value, platform);
+            assert_eq!(
+                m(MatcherKind::ExeName, " Game.exe ").ok().as_deref(),
+                Some("Game.exe")
             );
+            assert!(m(MatcherKind::ExeName, &"x".repeat(260)).is_ok());
+            for bad in ["", "  ", "dir/game.exe", r"dir\game.exe", "/game.exe"] {
+                assert!(m(MatcherKind::ExeName, bad).is_err(), "{bad}");
+            }
+            assert!(m(MatcherKind::ExeName, &"x".repeat(261)).is_err());
+
+            assert!(m(MatcherKind::ExePath, abs).is_ok());
+            assert!(m(MatcherKind::ExePath, "game.exe").is_err());
+            assert!(m(MatcherKind::ExePath, "").is_err());
+            // A matcher is a path the tracker compares, not one it opens, so it needs no .exe.
+            let long_ok = format!("{abs}{}", "x".repeat(1024 - abs.len()));
+            assert!(m(MatcherKind::ExePath, &long_ok).is_ok());
+            assert!(m(MatcherKind::ExePath, &format!("{long_ok}x")).is_err());
+
+            assert!(m(MatcherKind::CmdlineContains, "abc").is_ok());
+            assert_eq!(
+                m(MatcherKind::CmdlineContains, "  abc  ").ok().as_deref(),
+                Some("abc")
+            );
+            for bad in ["", "ab", "  ab  ", "a  "] {
+                assert!(m(MatcherKind::CmdlineContains, bad).is_err(), "{bad:?}");
+            }
+            assert!(m(MatcherKind::CmdlineContains, &"x".repeat(1024)).is_ok());
+            let error = m(MatcherKind::CmdlineContains, &"x".repeat(1025)).expect_err("1025");
+            assert_eq!(field(&error), Some("value"));
         }
+        assert!(matcher_on(MatcherKind::ExePath, r"\\host\s\a.exe", Platform::Windows).is_err());
+        assert!(matcher_on(MatcherKind::ExePath, r"C:\a.exe:ads", Platform::Windows).is_err());
     }
 
     #[test]
@@ -452,12 +985,118 @@ mod tests {
     }
 
     #[test]
-    fn the_exe_extension_is_checked_in_any_case() {
-        for yes in ["a.exe", "a.EXE", "a.Exe", "/x/y.z.exe"] {
-            assert!(has_exe_extension(Path::new(yes)), "{yes}");
+    fn target_keys_normalise_the_path_as_text() {
+        let unix = |p| target_key_on(p, Platform::Unix);
+        for same in [
+            "/usr/bin/true",
+            "/usr/bin/./true",
+            "/usr/bin//true",
+            "/usr//bin/././/true",
+            "/usr/bin/../bin/true",
+            "/usr/lib/../../usr/bin/true",
+            "/../usr/bin/true",
+            "/usr/bin/true/",
+        ] {
+            assert_eq!(unix(same), "/usr/bin/true", "{same}");
         }
-        for no in ["a", "a.exe.txt", "a.lnk", "a.url", "exe", ".exe", "a.exe2"] {
-            assert!(!has_exe_extension(Path::new(no)), "{no}");
+        assert_ne!(unix("/usr/bin/True"), unix("/usr/bin/true"));
+        assert_ne!(unix("/usr/bin/true "), unix("/usr/bin/true"));
+        assert_eq!(unix("/"), "/");
+
+        let windows = |p| target_key_on(p, Platform::Windows);
+        for same in [
+            r"C:\Games\Game.exe",
+            r"c:\games\game.EXE",
+            "C:/Games/Game.exe",
+            r"C:\Games\\.\Game.exe",
+            r"C:\Other\..\Games\Game.exe",
+            r"C:\Games/Sub\../Game.exe",
+            r"C:\Games\Game.exe.",
+            r"C:\Games\Game.exe . .",
+            r"C:\ÄÖ\..\Games\GAME.exe",
+        ] {
+            assert_eq!(windows(same), r"c:\games\game.exe", "{same}");
+        }
+        assert_ne!(windows(r"D:\Games\Game.exe"), windows(r"C:\Games\Game.exe"));
+        assert_eq!(windows(r"C:\ÄÖ\x.exe"), r"c:\äö\x.exe");
+    }
+
+    #[test]
+    fn the_exe_extension_is_checked_in_any_case() {
+        for yes in [
+            "a.exe",
+            "a.EXE",
+            "a.Exe",
+            "/x/y.z.exe",
+            r"C:\x\y.exe",
+            "C:/x.y/z.exe",
+        ] {
+            assert!(has_exe_extension(yes), "{yes}");
+        }
+        for no in [
+            "a",
+            "a.exe.txt",
+            "a.lnk",
+            "a.url",
+            "exe",
+            ".exe",
+            "a.exe2",
+            r"C:\x.exe\y",
+            "/x.exe/",
+        ] {
+            assert!(!has_exe_extension(no), "{no}");
+        }
+    }
+
+    fn os_error(kind: ErrorKind) -> std::io::Error {
+        std::io::Error::new(kind, "/home/someone/secret path")
+    }
+
+    #[test]
+    fn file_errors_caused_by_the_path_are_validation_errors() {
+        for platform in [Platform::Unix, Platform::Windows] {
+            for kind in [
+                ErrorKind::NotFound,
+                ErrorKind::NotADirectory,
+                ErrorKind::PermissionDenied,
+                ErrorKind::InvalidFilename,
+                ErrorKind::InvalidInput,
+            ] {
+                let error = file_error("path", os_error(kind), platform);
+                assert_eq!(error.code(), "validation.invalid", "{kind:?}");
+                assert_eq!(field(&error), Some("path"));
+                assert!(!error.to_string().contains("secret"));
+            }
+            // A real failure stays internal.
+            let error = file_error("path", os_error(ErrorKind::Other), platform);
+            assert_eq!(error.code(), "internal.io");
+        }
+        for code in WINDOWS_BAD_PATH_ERRORS {
+            let error = std::io::Error::from_raw_os_error(*code);
+            assert_eq!(
+                file_error("path", error, Platform::Windows).code(),
+                "validation.invalid",
+                "{code}"
+            );
+        }
+        // ERROR_DISK_FULL (112) is no path problem.
+        let error = std::io::Error::from_raw_os_error(112);
+        assert_eq!(
+            file_error("path", error, Platform::Windows).code(),
+            "internal.io"
+        );
+        #[cfg(unix)]
+        {
+            let error = std::io::Error::from_raw_os_error(libc::ELOOP);
+            assert_eq!(
+                file_error("path", error, Platform::Unix).code(),
+                "validation.invalid"
+            );
+            let error = std::io::Error::from_raw_os_error(libc::EIO);
+            assert_eq!(
+                file_error("path", error, Platform::Unix).code(),
+                "internal.io"
+            );
         }
     }
 }

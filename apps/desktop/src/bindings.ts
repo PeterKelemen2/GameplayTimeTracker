@@ -10,8 +10,12 @@ export const commands = {
 	gamesList: (options?: InvokeOptions) => typedError<GameSummary_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("games_list", undefined, options)),
 	/** One game with its launch configs and matchers. */
 	gamesGet: (id: GameId, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_get", { id }, options)),
-	/** Adds the game that an executable starts. The core checks the path. */
-	gamesCreateFromPath: (path: string, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_create_from_path", { path }, options)),
+	/**
+	 * Opens the native file picker over the window, and adds the game that the picked executable
+	 * starts. Returns `null` when the user cancels, or when a picker is already open. The page sets
+	 * no option of the picker; the core checks the picked path as it checks any other.
+	 */
+	gamesAddViaPicker: (options?: InvokeOptions) => typedError<GameDetail_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("games_add_via_picker", undefined, options)),
 	/** Changes a game. */
 	gamesUpdate: (id: GameId, patch: GamePatch_Deserialize, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_update", { id, patch }, options)),
 	/** Deletes a game. Its sessions stay; a running session ends. */

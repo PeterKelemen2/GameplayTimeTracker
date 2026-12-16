@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-use crate::ids::{GameId, SessionId};
+use crate::ids::GameId;
 
 use super::clock::Clocks;
 use super::index::{CaseRule, Matcher, MatcherIndex};
@@ -68,8 +68,10 @@ pub type SinkError = Box<dyn std::error::Error + Send + Sync>;
 /// - The failed effect stays queued and is tried again on every later poll (also polls whose
 ///   snapshot failed), and once more at shutdown. Its values do not change: a retried `start`
 ///   carries the original `started_at` and `last_activity_at`.
-/// - Later effects of the same session wait behind it, so `end` never comes before `start`, and
-///   `heartbeat` never before `start`. Other sessions are not held up.
+/// - Later effects of the same game wait behind it, so `end` never comes before `start`,
+///   `heartbeat` never before `start`, and the `start` of a game's next session never before the
+///   `end` of its previous one (the store allows one running session per game, and would refuse
+///   the new `start` as a conflict). Other games are not held up.
 /// - A newer heartbeat replaces a queued one; an `end` drops the queued heartbeats of its session.
 ///   The queue therefore holds at most three effects per session however long the sink fails.
 /// - What is still queued after the attempt at shutdown is logged as lost. A session whose
@@ -133,13 +135,14 @@ impl Outbox {
         self.queue.is_empty()
     }
 
-    /// Applies every queued effect it can, in order.
+    /// Applies every queued effect it can, in order. A failed effect blocks the later effects of
+    /// its game until a later flush applies it.
     async fn flush<K: SessionSink>(&mut self, sink: &K) {
-        let mut blocked: HashSet<SessionId> = HashSet::new();
+        let mut blocked: HashSet<GameId> = HashSet::new();
         let mut kept = VecDeque::new();
         while let Some(mut pending) = self.queue.pop_front() {
-            let session_id = pending.effect.session_id();
-            if blocked.contains(&session_id) {
+            let game_id = pending.effect.game_id();
+            if blocked.contains(&game_id) {
                 kept.push_back(pending);
                 continue;
             }
@@ -164,7 +167,7 @@ impl Outbox {
                         tracing::debug!(effect = ?pending.effect, %error,
                             failures = pending.failures, "session effect still failing");
                     }
-                    blocked.insert(session_id);
+                    blocked.insert(game_id);
                     kept.push_back(pending);
                 }
             }

@@ -153,6 +153,38 @@ impl CoreError {
         )
     }
 
+    /// True when SQLite reports that the database file is damaged or is no database at all
+    /// (`SQLITE_CORRUPT`, `SQLITE_NOTADB`, with any extended code), when the core opens it or runs
+    /// a migration. The shell then offers to move the file aside and start with an empty one.
+    #[must_use]
+    pub fn is_corrupt_database(&self) -> bool {
+        /// `SQLITE_CORRUPT` and `SQLITE_NOTADB`, the primary result codes.
+        const CORRUPT: i64 = 11;
+        const NOTADB: i64 = 26;
+        // An extended result code keeps the primary code in its low byte.
+        self.sqlite_code()
+            .is_some_and(|code| matches!(code & 0xff, CORRUPT | NOTADB))
+    }
+
+    /// The extended SQLite result code of a database error (also inside a migration error), for
+    /// the log: `5` is `SQLITE_BUSY`, `8` `SQLITE_READONLY`, `26` `SQLITE_NOTADB`. It never holds
+    /// a path or SQL.
+    #[must_use]
+    pub fn sqlite_code(&self) -> Option<i64> {
+        let source = match self {
+            Self::Database(source)
+            | Self::Migration(
+                sqlx::migrate::MigrateError::Execute(source)
+                | sqlx::migrate::MigrateError::ExecuteMigration(source, _),
+            ) => source,
+            _ => return None,
+        };
+        source
+            .as_database_error()
+            .and_then(|e| e.code())
+            .and_then(|code| code.parse::<i64>().ok())
+    }
+
     fn details(&self) -> Option<serde_json::Value> {
         match self {
             Self::NotFound { id: Some(id), .. } | Self::Conflict { id: Some(id), .. } => {

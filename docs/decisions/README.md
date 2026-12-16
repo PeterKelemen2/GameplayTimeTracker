@@ -19,5 +19,6 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0011 | [The Vue compiler checks templates for raw HTML, not oxlint](0011-raw-html-check-in-vue-compiler.md) | Accepted |
 | 0012 | [The Dark theme keeps v2's footer colors below AA, for now](0012-dark-footer-contrast-accepted.md) | Accepted |
 | 0013 | [A tracked session is written once it reaches the minimum length](0013-sessions-written-at-minimum-length.md) | Accepted |
+| 0014 | [Files the user picks come from native pickers in Rust, not from the webview](0014-file-paths-from-native-pickers.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -5,7 +5,9 @@
 //!
 //! - An `executable` target must be an absolute path, but it does not have to exist. A game on a
 //!   drive that is not mounted, or a file that moved, is a normal state: the launcher offers
-//!   "Locate…" when the file is missing.
+//!   "Locate…" when the file is missing. The path is checked as text only, and nothing here
+//!   touches the file system ([ADR 0014]): on Windows it must end in `.exe` and must not be a UNC
+//!   or device path. The working directory follows the same path rules, without the extension.
 //! - A `uri` target must have a scheme and must not use `javascript:`, `data:`, `vbscript:` or
 //!   `file:`. The allowlist of game launchers (`steam`, `heroic`, …) and the confirmation for any
 //!   other scheme belong to the launcher. They happen at launch time, because the OS hands the URI to
@@ -15,6 +17,15 @@
 //!
 //! A game that has launch configs has exactly one default. The first config is the default. Deleting
 //! the default makes the oldest remaining config the default. [`LaunchConfigs::set_default`] moves it.
+//!
+//! A game has at most [`MAX_LAUNCH_CONFIGS_PER_GAME`] launch configs. A real game has a handful (a
+//! launcher, the game itself, a benchmark), and the cap keeps a script in the webview from filling
+//! the database.
+//!
+//! Each executable config stores its `target_key` ([`validate::target_key`]) next to the target,
+//! for the duplicate check of [`Games::create_from_path`](super::Games::create_from_path).
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -25,6 +36,17 @@ use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::EventBus;
 use crate::ids::{GameId, LaunchConfigId};
 use crate::model::LaunchKind;
+
+/// The most launch configs one game may have.
+pub const MAX_LAUNCH_CONFIGS_PER_GAME: i64 = 16;
+
+/// The `target_key` column for a config: the normalised target of an executable, `None` for a URI.
+fn target_key(kind: LaunchKind, target: &str) -> Option<String> {
+    match kind {
+        LaunchKind::Executable => Some(validate::target_key(target)),
+        LaunchKind::Uri => None,
+    }
+}
 
 /// The columns of [`LaunchConfig`], in its field order. A macro, so that `concat!` can build each
 /// query as a `&'static str`.
@@ -125,8 +147,9 @@ pub(super) async fn insert(
     let now = db::now();
     let config = sqlx::query_as(concat!(
         "INSERT INTO game_launch_config (id, game_id, name, kind, target, launch_arguments,
-                                         working_directory, is_default, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                                         working_directory, is_default, created_at, updated_at,
+                                         target_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
          RETURNING ",
         config_columns!()
     ))
@@ -139,6 +162,7 @@ pub(super) async fn insert(
     .bind(&new.working_directory)
     .bind(is_default)
     .bind(now)
+    .bind(target_key(new.kind, &new.target))
     .fetch_one(conn)
     .await?;
     Ok(config)
@@ -193,7 +217,8 @@ impl LaunchConfigs {
     ///
     /// - `game.not_found` if the game does not exist or is deleted
     /// - `validation.invalid` if the name, the target or the working directory breaks a rule (see
-    ///   the module docs); the error names the field
+    ///   the module docs); the error names the field. Also, without a field, if the game already
+    ///   has [`MAX_LAUNCH_CONFIGS_PER_GAME`] configs.
     pub async fn create(&self, game_id: GameId, new: NewLaunchConfig) -> CoreResult<LaunchConfig> {
         let new = NewLaunchConfig {
             name: validate::name("name", &new.name, validate::MAX_CONFIG_NAME_CHARS)?,
@@ -212,6 +237,11 @@ impl LaunchConfigs {
                     .bind(game_id)
                     .fetch_one(&mut *conn)
                     .await?;
+            if existing >= MAX_LAUNCH_CONFIGS_PER_GAME {
+                return Err(CoreError::invalid(format!(
+                    "A game can have at most {MAX_LAUNCH_CONFIGS_PER_GAME} launch configs"
+                )));
+            }
             insert(conn, game_id, &new, existing == 0).await
         })
         .await?;
@@ -261,7 +291,7 @@ impl LaunchConfigs {
             let updated: LaunchConfig = sqlx::query_as(concat!(
                 "UPDATE game_launch_config
                  SET name = ?2, kind = ?3, target = ?4, launch_arguments = ?5,
-                     working_directory = ?6, updated_at = ?7
+                     working_directory = ?6, updated_at = ?7, target_key = ?8
                  WHERE id = ?1
                  RETURNING ",
                 config_columns!()
@@ -269,10 +299,11 @@ impl LaunchConfigs {
             .bind(id)
             .bind(name)
             .bind(kind)
-            .bind(target)
+            .bind(&target)
             .bind(launch_arguments)
             .bind(working_directory)
             .bind(db::now())
+            .bind(target_key(kind, &target))
             .fetch_one(&mut *conn)
             .await?;
             Ok((updated, true))

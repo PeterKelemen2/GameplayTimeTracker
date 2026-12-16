@@ -12,13 +12,13 @@ use self::command_names::COMMANDS;
 ///
 /// - `core:event:allow-listen`, `core:event:allow-unlisten`: receive the core's events. Not
 ///   `allow-emit`: the page must not be able to fake an event.
-/// - `dialog:allow-open`: the file picker of the add-game flow. It returns a path, which
-///   `games_create_from_path` checks in the core.
-const OTHER_PERMISSIONS: &[&str] = &[
-    "core:event:allow-listen",
-    "core:event:allow-unlisten",
-    "dialog:allow-open",
-];
+///
+/// No `dialog:*` permission ([ADR 0014]): the dialog plugin's JS `open()` takes a `defaultPath`
+/// from the page and touches it. Commands that need a file open the native picker from Rust
+/// (`games_add_via_picker`), which needs no webview permission.
+///
+/// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+const OTHER_PERMISSIONS: &[&str] = &["core:event:allow-listen", "core:event:allow-unlisten"];
 
 #[cfg(test)]
 mod tests {
@@ -51,7 +51,7 @@ mod tests {
     }
 
     #[test]
-    fn the_capability_grants_exactly_the_listed_commands_and_events_and_the_file_picker() {
+    fn the_capability_grants_exactly_the_listed_commands_and_events() {
         let capability = capability();
         assert_eq!(capability["identifier"], "main");
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
@@ -85,6 +85,31 @@ mod tests {
             missing.is_empty() && stray.is_empty(),
             "capabilities/main.json: missing {missing:?}, not expected {stray:?}"
         );
+        assert!(
+            granted.iter().all(|p| !p.starts_with("dialog:")),
+            "the webview must not open dialogs itself (ADR 0014)"
+        );
+    }
+
+    /// No command takes a file path from the page (ADR 0014), and the page cannot drop files on
+    /// the window either: Tauri would send it their paths.
+    #[test]
+    fn no_command_takes_a_path_and_file_drop_is_off() {
+        assert!(!COMMANDS.contains(&"games_create_from_path"));
+        assert!(COMMANDS.contains(&"games_add_via_picker"));
+
+        let path = Path::new(MANIFEST_DIR).join("tauri.conf.json");
+        let text = std::fs::read_to_string(path).expect("read tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let windows = config["app"]["windows"].as_array().expect("windows");
+        assert!(!windows.is_empty());
+        for window in windows {
+            assert_eq!(
+                window["dragDropEnabled"], false,
+                "window {} must set dragDropEnabled: false",
+                window["label"]
+            );
+        }
     }
 
     /// build.rs generated a permission file for each listed command, and for nothing else. A

@@ -1,0 +1,65 @@
+//! Native file pickers, opened from Rust ([ADR 0014]).
+//!
+//! The page cannot set any option of a picker: no start folder, no file name, no filter. It only
+//! learns the result of what the command does with the file. The webview holds no `dialog:*`
+//! permission, so it cannot open a picker of its own either.
+//!
+//! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::{WebviewWindow, Wry};
+use tauri_plugin_dialog::DialogExt;
+
+/// True while a picker is open. A page that calls the command again meanwhile gets `None` instead
+/// of a second picker.
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Clears [`PICKER_OPEN`] when the pick ends, also when the command's future is dropped.
+struct OpenGuard;
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        PICKER_OPEN.store(false, Ordering::Release);
+    }
+}
+
+/// Lets the user pick the executable of a game, in a picker that is modal to `window`. On Windows
+/// it shows `.exe` files only; on Linux every file, because a native game has no extension.
+///
+/// Returns `None` when the user cancels, when a picker is already open, or when the picker
+/// returned no local path.
+///
+/// The plugin's callback API runs the picker on the main thread, and waits for it on a thread of
+/// its own. This task only awaits a channel, so neither the async runtime nor the event loop is
+/// blocked while the picker is open.
+pub(crate) async fn pick_game_file(window: &WebviewWindow<Wry>) -> Option<PathBuf> {
+    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
+        tracing::debug!("a picker is already open");
+        return None;
+    }
+    let _guard = OpenGuard;
+
+    let mut builder = window
+        .dialog()
+        .file()
+        .set_title("Add a game")
+        .set_parent(window);
+    if cfg!(windows) {
+        builder = builder.add_filter("Programs", &["exe"]);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        // The receiver is gone if the command was dropped: nothing to do.
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}

@@ -423,3 +423,140 @@ async fn the_matchers_of_a_deleted_game_are_not_found() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_game_has_at_most_32_matchers() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await; // has its exe_name matcher
+    let matchers = core.games().matchers();
+    for i in 1..MAX_MATCHERS_PER_GAME {
+        matchers
+            .create(
+                game.id,
+                new_matcher(MatcherKind::ExeName, &format!("g{i}.exe")),
+            )
+            .await
+            .expect("below the cap");
+    }
+    let mut rx = core.events().subscribe();
+    let error = matchers
+        .create(game.id, new_matcher(MatcherKind::ExeName, "one-more.exe"))
+        .await
+        .expect_err("cap");
+    assert_eq!(error.code(), "validation.invalid");
+    assert_eq!(field_of(&error), None);
+    assert_eq!(drain(&mut rx), Vec::new());
+    // Another game has its own cap.
+    let other = add_game(&core, &dir, "Other").await;
+    matchers
+        .create(other.id, new_matcher(MatcherKind::ExeName, "x.exe"))
+        .await
+        .expect("other game");
+    // Deleting one makes room again.
+    let first = matchers.list(game.id).await.expect("list")[0].id;
+    matchers.delete(first).await.expect("delete");
+    matchers
+        .create(game.id, new_matcher(MatcherKind::ExeName, "one-more.exe"))
+        .await
+        .expect("room again");
+}
+
+#[tokio::test]
+async fn all_games_have_at_most_64_cmdline_matchers() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let matchers = core.games().matchers();
+    let mut games = Vec::new();
+    for g in 0..3 {
+        games.push(add_game(&core, &dir, &format!("Game{g}")).await);
+    }
+    for i in 0..MAX_CMDLINE_MATCHERS {
+        let game = &games[usize::try_from(i).expect("index") % 3];
+        matchers
+            .create(
+                game.id,
+                new_matcher(MatcherKind::CmdlineContains, &format!("--profile={i}")),
+            )
+            .await
+            .expect("below the cap");
+    }
+    let error = matchers
+        .create(
+            games[0].id,
+            new_matcher(MatcherKind::CmdlineContains, "--one-more"),
+        )
+        .await
+        .expect_err("cap");
+    assert_eq!(error.code(), "validation.invalid");
+    // Turning another matcher into a command-line matcher hits the same cap.
+    let exe_name = games[0].matchers[0].id;
+    let error = matchers
+        .update(
+            exe_name,
+            MatcherPatch {
+                kind: Some(MatcherKind::CmdlineContains),
+                ..patch()
+            },
+        )
+        .await
+        .expect_err("cap by update");
+    assert_eq!(error.code(), "validation.invalid");
+    // Other kinds are still fine, and so is changing the value of a command-line matcher.
+    matchers
+        .create(games[0].id, new_matcher(MatcherKind::ExeName, "x.exe"))
+        .await
+        .expect("exe_name");
+    let cmdline = matchers
+        .list(games[1].id)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|m| m.kind == MatcherKind::CmdlineContains)
+        .expect("a cmdline matcher");
+    matchers
+        .update(
+            cmdline.id,
+            MatcherPatch {
+                value: Some("--changed".to_owned()),
+                ..patch()
+            },
+        )
+        .await
+        .expect("change the value");
+    // The matchers of a deleted game do not count.
+    core.games().delete(games[2].id).await.expect("delete");
+    matchers
+        .create(
+            games[0].id,
+            new_matcher(MatcherKind::CmdlineContains, "--one-more"),
+        )
+        .await
+        .expect("room after the delete");
+}
+
+#[tokio::test]
+async fn matcher_values_have_at_most_1024_characters() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    let matchers = core.games().matchers();
+    let root = absolute("");
+    for kind in [MatcherKind::ExePath, MatcherKind::CmdlineContains] {
+        let prefix = if kind == MatcherKind::ExePath {
+            root.as_str()
+        } else {
+            ""
+        };
+        let fits = format!("{prefix}{}", "x".repeat(1024 - prefix.len()));
+        matchers
+            .create(game.id, new_matcher(kind, &fits))
+            .await
+            .expect("1024");
+        let error = matchers
+            .create(game.id, new_matcher(kind, &format!("{fits}y")))
+            .await
+            .expect_err("1025");
+        assert_eq!(field_of(&error).as_deref(), Some("value"));
+    }
+}

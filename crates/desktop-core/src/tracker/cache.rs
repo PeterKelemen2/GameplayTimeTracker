@@ -29,8 +29,9 @@ pub struct ListedProcess {
     /// is the truncated `comm`.
     pub name: Option<Arc<str>>,
     /// Changes when the process may now run a different image although its PID and start time
-    /// stayed the same (Linux `execve`, or Wine renaming its process). A change makes the cache
-    /// read the process again. Always 0 where the OS has no such case (Windows).
+    /// stayed the same (Linux `execve`, or Wine renaming its process; on Windows a PID reused within
+    /// the same second of start time, so the listed image name differs). A change makes the cache
+    /// read the process again. 0 means no check.
     pub stamp: u64,
 }
 

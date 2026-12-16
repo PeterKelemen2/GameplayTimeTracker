@@ -621,3 +621,168 @@ async fn active_matchers_skip_deleted_games() {
     expected.sort_by(|x, y| x.2.cmp(&y.2));
     assert_eq!(active, expected);
 }
+
+#[tokio::test]
+async fn a_path_that_is_the_same_as_text_is_the_same_target() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+    let path = exe(&dir, "Game.exe");
+    let first = core.games().create_from_path(&path).await.expect("first");
+    let base = path_text(dir.path());
+    let sep = std::path::MAIN_SEPARATOR;
+    for same in [
+        format!("{base}{sep}.{sep}Game.exe"),
+        format!("{base}{sep}{sep}Game.exe"),
+        format!("{base}{sep}sub{sep}..{sep}Game.exe"),
+    ] {
+        let error = core.games().create_from_path(&same).await.expect_err(&same);
+        assert_eq!(error.code(), "game.conflict", "{same}");
+        assert_eq!(id_of(&error), Some(first.id.to_string()), "{same}");
+    }
+    // The key is stored with the config, and follows a change of its target.
+    let key: Option<String> =
+        sqlx::query_scalar("SELECT target_key FROM game_launch_config WHERE game_id = ?1")
+            .bind(first.id)
+            .fetch_one(core.pool())
+            .await
+            .expect("key");
+    assert_eq!(key, Some(validate::target_key(&path)));
+    let other = exe(&dir, "Other.exe");
+    core.games()
+        .launch_configs()
+        .update(
+            first.launch_configs[0].id,
+            LaunchConfigPatch {
+                target: Some(other.clone()),
+                ..LaunchConfigPatch::default()
+            },
+        )
+        .await
+        .expect("retarget");
+    core.games()
+        .create_from_path(&path)
+        .await
+        .expect("the old target is free");
+    let error = core
+        .games()
+        .create_from_path(&other)
+        .await
+        .expect_err("the new target is taken");
+    assert_eq!(error.code(), "game.conflict");
+}
+
+#[tokio::test]
+async fn configs_written_before_the_target_key_get_one_when_the_core_opens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("gtt.db");
+    let path = exe(&dir, "Game.exe");
+    let core = Core::open(crate::CoreConfig::new(&db)).await.expect("open");
+    let first = core.games().create_from_path(&path).await.expect("create");
+    sqlx::query("UPDATE game_launch_config SET target_key = NULL")
+        .execute(core.pool())
+        .await
+        .expect("clear keys");
+    core.shutdown().await;
+
+    let core = Core::open(crate::CoreConfig::new(&db))
+        .await
+        .expect("reopen");
+    let error = core
+        .games()
+        .create_from_path(&path)
+        .await
+        .expect_err("duplicate");
+    assert_eq!(id_of(&error), Some(first.id.to_string()));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_app_cannot_add_its_own_executable() {
+    let core = core().await;
+    let own = std::env::current_exe().expect("current_exe");
+    let mut paths = vec![path_text(&own)];
+    if cfg!(target_os = "linux") {
+        paths.push("/proc/self/exe".to_owned());
+    }
+    for path in paths {
+        let error = core.games().create_from_path(&path).await.expect_err(&path);
+        assert_eq!(error.code(), "validation.invalid", "{path}");
+        assert_eq!(field_of(&error).as_deref(), Some("path"));
+    }
+    assert_eq!(count(&core, "game").await, 0);
+}
+
+#[tokio::test]
+async fn a_file_name_with_hidden_characters_is_refused() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in [
+        "Safe\u{202e}gnp.exe",
+        "Ga\u{200b}me.exe",
+        "\u{feff}Game.exe",
+    ] {
+        let path = exe(&dir, name);
+        let error = core.games().create_from_path(&path).await.expect_err(name);
+        assert_eq!(error.code(), "validation.invalid", "{name:?}");
+        assert_eq!(field_of(&error).as_deref(), Some("path"));
+    }
+}
+
+#[tokio::test]
+async fn file_errors_that_the_path_causes_are_validation_errors() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = path_text(dir.path());
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut paths = vec![
+        // A name longer than any file system allows.
+        format!("{base}{sep}{}.exe", "a".repeat(300)),
+        // A path longer than PATH_MAX.
+        format!("{sep}{}.exe", "a".repeat(5000)),
+    ];
+    #[cfg(unix)]
+    {
+        let looped = dir.path().join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).expect("symlink");
+        paths.push(format!("{}.exe", path_text(&looped)));
+        paths.push(format!("{}{sep}x.exe", path_text(&looped)));
+    }
+    for path in &paths {
+        let error = core
+            .games()
+            .create_from_path(path)
+            .await
+            .expect_err("bad path");
+        assert_eq!(
+            error.code(),
+            "validation.invalid",
+            "{:?}",
+            &path[..path.len().min(80)]
+        );
+    }
+}
+
+/// UNC and device paths are refused as text, before the file system sees them. The host does
+/// not exist: a lookup would take seconds, the refusal takes none.
+#[cfg(windows)]
+#[tokio::test]
+async fn unc_and_device_paths_are_refused_without_touching_them() {
+    let core = core().await;
+    for path in [
+        r"\\gtt-test-host.invalid\share\game.exe",
+        "//gtt-test-host.invalid/share/game.exe",
+        r"\\?\UNC\gtt-test-host.invalid\share\game.exe",
+        r"\\.\C:\game.exe",
+        r"C:\Windows\notepad.exe:stream",
+        r"C:Windows\notepad.exe",
+    ] {
+        let started = std::time::Instant::now();
+        let error = core.games().create_from_path(path).await.expect_err(path);
+        assert_eq!(error.code(), "validation.invalid", "{path}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "{path}"
+        );
+    }
+}

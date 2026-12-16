@@ -41,6 +41,11 @@ The app uses the platform's app directories (resolved through Tauri's path API),
 
 The database stores image and backup paths relative to their root, so the user can move the root folder.
 
+If the database cannot be opened, the app shows a native error dialog that names the database and the log folder,
+then quits. It does not start without tracking. For a corrupt file, the dialog also offers **Move it aside and start
+fresh**: it renames the database (with its `-wal` and `-shm` files) to `gtt.db.corrupt-<UTC time>` and starts with a
+new one.
+
 ## IPC surface
 
 Commands and events are declared in Rust and exported with `tauri-specta`, which generates the TypeScript bindings.
@@ -48,7 +53,7 @@ The UI never calls `invoke` with a string literal.
 
 Commands are grouped by module. Examples:
 
-- `games_list`, `games_get`, `games_create_from_path`, `games_update`, `games_delete`
+- `games_list`, `games_get`, `games_add_via_picker`, `games_update`, `games_delete`
 - `launch_configs_*`, `processes_*` (matchers)
 - `launcher_launch(game_id, launch_config_id?)`
 - `assets_refresh(game_id, mode: SgdbFull | HeroFromIcon | IconFromExe)`, `assets_set_custom(game_id, kind, path)`
@@ -76,8 +81,8 @@ restore the timers of sessions that are already running.
 
 ### Webview hardening
 
-Some IPC commands start programs (`launcher_launch`), write files (`backups_restore`) or read any path
-(`games_create_from_path`). A script injected into the webview could call them, so an XSS in the UI equals code
+Some IPC commands start programs (`launcher_launch`), write files (`backups_restore`) or read files the user
+picks (`games_add_via_picker`). A script injected into the webview could call them, so an XSS in the UI equals code
 execution on the user's PC. The UI shows text from outside sources: SGDB names, imported themes and export files, and
 later cloud data.
 
@@ -93,8 +98,11 @@ later cloud data.
   imports and the cloud.
 - **No secrets in the webview.** Tokens and API keys never cross the IPC boundary. The core talks to the cloud and to
   SGDB, and the UI never sees a token or a key.
-- **Paths from the UI are checked in the core.** Commands that take a path check it against what the command needs,
-  for example an image file for `assets_set_custom`. The UI is not trusted to do it.
+- **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
+  from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
+- **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
+  must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
+  trusted to do it.
 
 ## Tracking
 
@@ -117,6 +125,9 @@ trait:
     memory. Doing that for 300 processes every 2 s would cost more than everything else the tracker does.
   - The command line is read only while at least one `cmdline_contains` matcher exists. On Linux, the tracker reads
     it for every new process anyway, because `argv[0]` comes from it and the read is cheap.
+- The tracker leaves its own process out of every snapshot.
+- On Windows, the cache key also carries the process's listed image name, so a reused PID that runs another program
+  is read again.
 - Tests use a scripted fake.
 
 The tracker matches each process against `game_processes` rows. Each row is a matcher:
@@ -126,6 +137,10 @@ The tracker matches each process against `game_processes` rows. Each row is a ma
 | `exe_name`        | The executable file name equals the value. Default kind; case-insensitive on Windows. |
 | `exe_path`        | The full executable path equals the value                               |
 | `cmdline_contains`| The command line contains the value (for launchers, Java, Wine/Proton)  |
+
+Limits keep the matcher index small, so a hostile page cannot slow every poll: at most 32 matchers and 16 launch
+configs per game, at most 64 `cmdline_contains` matchers in total, and at most 1024 characters per matcher value. A
+`cmdline_contains` value needs at least 3 characters.
 
 The tracker keeps an index of the matchers, and rebuilds it on `games-changed`:
 
@@ -218,6 +233,12 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   dangerous (`file:`, `ms-msdt:`, `search-ms:`). The launcher opens schemes from an allowlist of game launchers
   without asking: `steam`, `heroic`, `com.epicgames.launcher`, `lutris`, `itch`, `uplay`, `goggalaxy` and others. Any
   other scheme needs a one-time confirmation for each launch config, and the confirmation shows the full URI.
+- **Confirmation** ([ADR 0014]). Any confirmation the launcher asks for is a native dialog opened from Rust, never a
+  webview modal. It is needed for a scheme outside the allowlist, and for an executable target that changed since
+  its last confirmed launch. The core stores it as a hash of the config's kind, target, arguments and working
+  directory. It cannot be set over IPC, and any change to the config voids it.
+- **Checked again at launch.** The target must still be a regular file, `.exe` on Windows or executable on Linux, and
+  not a UNC path. A stored launch config may have been written by a hostile page.
 
 - **Windows shortcuts.** Adding a `.lnk` or `.url` file resolves it to an executable plus arguments, or to a URI.
   v2 did the same for `.lnk` files.
@@ -433,3 +454,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
+[ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md

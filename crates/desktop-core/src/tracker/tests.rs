@@ -333,7 +333,7 @@ async fn a_gap_longer_than_grace_makes_two_sessions() {
     h.src.kill(1); // last seen 20 000; missed at 22 000 and 24 000: ends
     h.at(25_000).await;
     h.src.add(exe(2, "/g/game")); // seen at 26 000: a new session
-    h.at(37_000).await;
+    h.at(41_000).await;
     let fx = h.effects();
     let s = starts(&fx);
     let e = ends(&fx);
@@ -621,6 +621,77 @@ async fn an_end_waits_for_its_start_while_the_sink_fails() {
     assert_eq!(fx.len(), 2, "{fx:#?}");
     assert_eq!(start(&fx[0]).started_at, W);
     assert_eq!(end(&fx[1]).ended_at, W + 20_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_end_blocks_the_next_session_of_its_game_but_not_other_games() {
+    let g = GameId::generate();
+    let other = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "game"), exe_name(other, "other")],
+        vec![exe(1, "/g/game"), exe(2, "/o/other")],
+    );
+    // A's End is due at 24 000 and fails on every poll up to 40 000. B reaches the minimum at
+    // 36 000, while it still fails.
+    h.sink.with(|s| s.fail_ends = 9);
+    h.at(21_000).await;
+    h.src.kill(1); // A: last seen 20 000, ends at 24 000
+    h.at(25_000).await;
+    h.src.add(exe(3, "/g/game")); // B: first seen 26 000, persisted at 36 000
+    h.at(41_000).await;
+    let fx = h.effects();
+    let a = starts(&fx)
+        .into_iter()
+        .find(|s| s.game_id == g)
+        .expect("A started");
+    // Only A's Start is applied for the game: B's Start waits behind A's End.
+    assert_eq!(fx.iter().filter(|e| e.game_id() == g).count(), 1, "{fx:#?}");
+    // The other game is not held up: its heartbeat of 40 000 went through.
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Heartbeat(hb) if hb.game_id == other)),
+        "{fx:#?}"
+    );
+
+    h.at(43_000).await; // A's End applied at 42 000, then B's Start
+    let fx: Vec<Effect> = h
+        .effects()
+        .into_iter()
+        .filter(|e| e.game_id() == g)
+        .collect();
+    assert_eq!(fx.len(), 3, "{fx:#?}");
+    assert_eq!(start(&fx[0]).session_id, a.session_id);
+    assert_eq!(
+        (end(&fx[1]).session_id, end(&fx[1]).ended_at),
+        (a.session_id, W + 20_000)
+    );
+    let b = start(&fx[2]);
+    assert_ne!(b.session_id, a.session_id);
+    assert_eq!(b.started_at, W + 26_000);
+    // Never attempted out of order.
+    let attempts: Vec<Effect> = h
+        .sink
+        .with(|s| s.attempts.clone())
+        .into_iter()
+        .filter(|e| e.game_id() == g)
+        .collect();
+    let first_b = attempts
+        .iter()
+        .position(|e| e.session_id() == b.session_id)
+        .expect("B attempted");
+    assert!(
+        attempts[..first_b]
+            .iter()
+            .any(|e| matches!(e, Effect::End(end) if end.session_id == a.session_id)),
+        "{attempts:#?}"
+    );
+    assert!(
+        attempts[first_b..]
+            .iter()
+            .all(|e| e.session_id() == b.session_id),
+        "{attempts:#?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
