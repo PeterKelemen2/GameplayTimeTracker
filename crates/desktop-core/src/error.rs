@@ -10,6 +10,9 @@
 
 use serde::Serialize;
 
+use crate::ids::SessionId;
+use crate::model::{SessionSource, Timestamp};
+
 /// The kind of record that an error is about. It is the first part of a `*.not_found` or
 /// `*.conflict` code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +120,24 @@ pub enum CoreError {
         id: Option<String>,
         message: String,
     },
+
+    /// A manual session overlaps a session of the same game ([ADR 0025]). The fields name the
+    /// first overlapping session by `started_at`; `ended_at` is `None` for a running session or
+    /// one the tracker has not written yet.
+    ///
+    /// [ADR 0025]: ../../docs/decisions/0025-manual-sessions-and-session-deletion.md
+    #[error("{}", overlap_message(*session_source))]
+    SessionOverlap {
+        session_id: SessionId,
+        started_at: Timestamp,
+        ended_at: Option<Timestamp>,
+        /// Not `source`: thiserror would take a field of that name for the error's cause.
+        session_source: SessionSource,
+    },
+
+    /// The session still runs, so it cannot be deleted. `id` names it.
+    #[error("The session is still running. It can be deleted after it ends")]
+    SessionRunning { id: SessionId },
 
     /// The launcher could not start a game. `details` names the launch config
     /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
@@ -247,6 +268,8 @@ impl CoreError {
             Self::UnknownSetting { .. } => "settings.unknown_key".to_owned(),
             Self::InvalidSetting { .. } => "settings.invalid_value".to_owned(),
             Self::Conflict { entity, .. } => format!("{}.conflict", entity.as_str()),
+            Self::SessionOverlap { .. } => "session.overlap".to_owned(),
+            Self::SessionRunning { .. } => "session.running".to_owned(),
             Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
             Self::ReadOnly { entity, .. } => format!("{}.read_only", entity.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
@@ -322,10 +345,38 @@ impl CoreError {
                 Some(serde_json::json!({ "key": key }))
             }
             Self::Launch { details, .. } => Some(details.clone()),
+            Self::SessionOverlap {
+                session_id,
+                started_at,
+                ended_at,
+                session_source,
+            } => Some(serde_json::json!({
+                "session_id": session_id,
+                "started_at": started_at,
+                "ended_at": ended_at,
+                "source": session_source,
+            })),
+            Self::SessionRunning { id } => Some(serde_json::json!({ "id": id })),
             Self::Sgdb(sgdb::SgdbError::RateLimited {
                 retry_after: Some(after),
             }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
             _ => None,
+        }
+    }
+}
+
+/// The text of [`CoreError::SessionOverlap`]. It names the kind of session in the way; the UI shows
+/// its times from the details, in the user's time zone.
+fn overlap_message(source: SessionSource) -> &'static str {
+    match source {
+        SessionSource::Tracked => {
+            "The time overlaps a tracked session of this game. Choose another time, or delete that session"
+        }
+        SessionSource::Manual => {
+            "The time overlaps a manual session of this game. Choose another time, or delete that session"
+        }
+        SessionSource::Imported => {
+            "The time overlaps the imported session of this game. Choose another time, or delete that session"
         }
     }
 }
@@ -444,6 +495,21 @@ mod tests {
                 "matcher.conflict",
             ),
             (CoreError::not_found(Entity::Theme, "x"), "theme.not_found"),
+            (
+                CoreError::SessionOverlap {
+                    session_id: SessionId::from_uuid(uuid::Uuid::nil()),
+                    started_at: 0,
+                    ended_at: None,
+                    session_source: SessionSource::Tracked,
+                },
+                "session.overlap",
+            ),
+            (
+                CoreError::SessionRunning {
+                    id: SessionId::from_uuid(uuid::Uuid::nil()),
+                },
+                "session.running",
+            ),
             (
                 CoreError::conflict(Entity::Theme, "x", "m"),
                 "theme.conflict",
@@ -600,6 +666,36 @@ mod tests {
         let payload = ErrorPayload::from(CoreError::Sgdb(sgdb::SgdbError::Server { status: 503 }));
         assert_eq!(payload.code, "sgdb.server_error");
         assert!(!payload.message.contains("http"), "{}", payload.message);
+    }
+
+    #[test]
+    fn session_errors_carry_the_session() {
+        let id = SessionId::from_uuid(uuid::Uuid::nil());
+        let payload = ErrorPayload::from(CoreError::SessionOverlap {
+            session_id: id,
+            started_at: 1_000,
+            ended_at: None,
+            session_source: SessionSource::Imported,
+        });
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap_or_default(),
+            serde_json::json!({
+                "code": "session.overlap",
+                "message": "The time overlaps the imported session of this game. Choose another time, or delete that session",
+                "details": {
+                    "session_id": "00000000-0000-0000-0000-000000000000",
+                    "started_at": 1_000,
+                    "ended_at": null,
+                    "source": "imported",
+                },
+            })
+        );
+        let payload = ErrorPayload::from(CoreError::SessionRunning { id });
+        assert_eq!(payload.code, "session.running");
+        assert_eq!(
+            payload.details,
+            Some(serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }))
+        );
     }
 
     #[test]

@@ -553,3 +553,162 @@ mod sink {
         assert!(error.to_string().contains("Database"), "{error}");
     }
 }
+
+/// Manual sessions against the real tracker (ADR 0025). The manual check reads `now` from the
+/// tracker's fake clocks, which follow tokio's paused clock.
+mod manual {
+    use super::*;
+    use crate::error::CoreError;
+    use crate::model::SessionSource;
+
+    /// `(session_id, started_at, ended_at, source)` of a `session.overlap`.
+    fn overlap(error: &CoreError) -> (SessionId, Timestamp, Option<Timestamp>, SessionSource) {
+        match error {
+            CoreError::SessionOverlap {
+                session_id,
+                started_at,
+                ended_at,
+                session_source,
+            } => (*session_id, *started_at, *ended_at, *session_source),
+            other => panic!("expected session.overlap, got {other:?}"),
+        }
+    }
+
+    /// The race argument of ADR 0025, step by step: the manual command's two halves (the copy
+    /// under the lock, then the SQL statement) with tracker polls in between.
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_between_the_check_and_the_insert_cannot_let_an_overlap_through() {
+        let mut rig = Rig::new().await;
+        let game = rig.add_game("Game").await;
+        let sessions = rig.core.sessions().clone();
+
+        // t = 1000: the command reads `now` (W + 1000) before the tracker sees the game. Its
+        // session ends no later than that.
+        rig.at(1_000).await;
+        let early = sessions
+            .plan_manual(game.id, W - 59_000, 60)
+            .expect("plan before the poll");
+        // A session that would end after now is refused at once.
+        assert_eq!(
+            sessions
+                .plan_manual(game.id, W - 58_999, 60)
+                .expect_err("ends 1 ms after now")
+                .code(),
+            "validation.invalid"
+        );
+        rig.src.add(game_process(10, "Game"));
+
+        // t = 2000: the tracker starts the session in memory, at W + 2000, and publishes it.
+        rig.at(3_000).await;
+        assert!(rig.sessions().await.is_empty());
+        let in_memory = sessions.unwritten().snapshot();
+        assert_eq!(in_memory.len(), 1);
+        assert_eq!(in_memory[0].started_at, W + 2_000);
+
+        // The insert after the poll: the session started after the command's `now`, so the two
+        // cannot overlap, and the insert goes through.
+        let added = held(sessions.insert_manual(early))
+            .await
+            .expect("insert after the poll");
+        assert_eq!(added.ended_at, Some(W + 1_000));
+
+        // A command that reads `now` after the poll finds the session in the copied list, with
+        // no row behind it yet.
+        let error = held(sessions.add_manual(game.id, W + 1_000, 2))
+            .await
+            .expect_err("overlaps the session in memory");
+        assert_eq!(
+            overlap(&error),
+            (
+                in_memory[0].session_id,
+                W + 2_000,
+                None,
+                SessionSource::Tracked
+            )
+        );
+        // Touching its start is fine.
+        held(sessions.add_manual(game.id, W + 1_000, 1))
+            .await
+            .expect("ends at its start");
+
+        // t = 12000: written with the same ID, and the manual sessions did not stop it.
+        rig.at(13_000).await;
+        let start = started(&rig.next_session_event().await);
+        assert_eq!(start.session_id, in_memory[0].session_id);
+
+        // A copy taken while the session ran keeps it, also after its end is written.
+        rig.at(21_000).await;
+        rig.src.kill(10); // last seen 20 000; ended at 24 000
+        let during = sessions
+            .plan_manual(game.id, W + 5_000, 1)
+            .expect("plan while it runs");
+        rig.at(25_000).await;
+        let end = ended(&rig.next_session_event().await);
+        assert_eq!(end.ended_at, W + 20_000);
+        assert!(sessions.unwritten().snapshot().is_empty());
+        let error = held(sessions.insert_manual(during))
+            .await
+            .expect_err("in the copy");
+        assert_eq!(error.code(), "session.overlap");
+
+        // Once it left the list, its row blocks.
+        let error = held(sessions.add_manual(game.id, W + 5_000, 1))
+            .await
+            .expect_err("the row");
+        assert_eq!(
+            overlap(&error),
+            (
+                start.session_id,
+                W + 2_000,
+                Some(W + 20_000),
+                SessionSource::Tracked
+            )
+        );
+        held(sessions.add_manual(game.id, W + 20_000, 5))
+            .await
+            .expect("after its end");
+        rig.assert_no_session_event();
+
+        let rows = rig.sessions().await;
+        assert_eq!(rows.len(), 4);
+        held(rig.core.shutdown()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_session_blocks_manual_sessions_and_cannot_be_deleted() {
+        let mut rig = Rig::new().await;
+        let game = rig.add_game("Game").await;
+        let sessions = rig.core.sessions().clone();
+        rig.at(1_000).await;
+        rig.src.add(game_process(10, "Game"));
+        rig.at(13_000).await;
+        let start = started(&rig.next_session_event().await);
+
+        let error = held(sessions.add_manual(game.id, W + 11_000, 2))
+            .await
+            .expect_err("running");
+        assert_eq!(
+            overlap(&error),
+            (start.session_id, W + 2_000, None, SessionSource::Tracked)
+        );
+        let error = held(sessions.delete(start.session_id))
+            .await
+            .expect_err("running");
+        assert_eq!(error.code(), "session.running");
+
+        // The game ends; its session can then be deleted, and the total follows.
+        rig.at(15_000).await;
+        rig.src.kill(10); // last seen 14 000
+        rig.at(19_000).await;
+        let end = ended(&rig.next_session_event().await);
+        assert_eq!(end.ended_at, W + 14_000);
+        let detail = held(rig.core.games().get(game.id)).await.expect("game");
+        assert_eq!(detail.total_seconds, 12);
+        held(sessions.delete(start.session_id))
+            .await
+            .expect("delete");
+        let detail = held(rig.core.games().get(game.id)).await.expect("game");
+        assert_eq!(detail.total_seconds, 0);
+        held(rig.core.shutdown()).await;
+    }
+}

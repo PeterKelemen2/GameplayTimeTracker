@@ -17,6 +17,7 @@ use super::machine::{
     Effect, MachineConfig, SessionEnd, SessionHeartbeat, SessionMachine, SessionStart,
 };
 use super::source::{ProcessSource, SourceError};
+use super::unwritten::{self, UnwrittenSessions};
 
 /// The smallest poll interval the tracker accepts. A zero interval would make tokio panic.
 pub const MIN_POLL_INTERVAL_MS: u64 = 100;
@@ -135,6 +136,11 @@ impl Outbox {
         self.queue.is_empty()
     }
 
+    /// The sessions that still have an effect queued.
+    fn pending_sessions(&self) -> impl Iterator<Item = crate::ids::SessionId> + Clone + '_ {
+        self.queue.iter().map(|p| p.effect.session_id())
+    }
+
     /// Applies every queued effect it can, in order. A failed effect blocks the later effects of
     /// its game until a later flush applies it.
     async fn flush<K: SessionSink>(&mut self, sink: &K) {
@@ -184,6 +190,8 @@ struct Runner<P, C, K> {
     index: Arc<MatcherIndex>,
     machine: SessionMachine,
     outbox: Outbox,
+    /// The sessions the database does not fully hold yet, shared with the core.
+    unwritten: UnwrittenSessions,
     source_failures: u32,
     /// Counts the finished polls, for [`TrackerHandle::polls`].
     polls: watch::Sender<u64>,
@@ -249,12 +257,25 @@ where
             paths = index.needs_paths(),
             "tracker matchers changed"
         );
-        let effects = self.machine.retain_games(index.games());
+        let effects = {
+            let mut list = self.unwritten.lock();
+            let effects = self.machine.retain_games(index.games());
+            unwritten::record_step(&mut list, &self.machine, &effects);
+            effects
+        };
         self.index = Arc::new(index);
         if !effects.is_empty() {
             self.outbox.extend(effects);
-            self.outbox.flush(&self.sink).await;
+            self.flush().await;
         }
+    }
+
+    /// Applies the queued effects, then takes the sessions whose end is written off the
+    /// unwritten list.
+    async fn flush(&mut self) {
+        self.outbox.flush(&self.sink).await;
+        let mut list = self.unwritten.lock();
+        unwritten::prune_written(&mut list, self.outbox.pending_sessions());
     }
 
     /// The games running now, or `None` when the snapshot failed.
@@ -297,20 +318,33 @@ where
         // A failed snapshot skips the state machine: not seeing anything must not end sessions.
         // If a game exits meanwhile, the next good poll ends it at its last sighting.
         if let Some(seen) = self.seen_games().await {
-            let now = self.clocks.read();
-            let effects = self.machine.poll(now, &seen);
+            // One critical section: the clock reading, the step and the list update (ADR 0025).
+            // A manual session that reads its `now` before it cannot overlap a session started
+            // here, and one that reads it after finds the session in the list.
+            let effects = {
+                let mut list = self.unwritten.lock();
+                let now = self.clocks.read();
+                let effects = self.machine.poll(now, &seen);
+                unwritten::record_step(&mut list, &self.machine, &effects);
+                effects
+            };
             self.outbox.extend(effects);
         }
         if !self.outbox.is_empty() {
-            self.outbox.flush(&self.sink).await;
+            self.flush().await;
         }
         self.polls.send_modify(|n| *n += 1);
     }
 
     async fn shutdown(mut self) {
-        let effects = self.machine.shutdown();
+        let effects = {
+            let mut list = self.unwritten.lock();
+            let effects = self.machine.shutdown();
+            unwritten::record_step(&mut list, &self.machine, &effects);
+            effects
+        };
         self.outbox.extend(effects);
-        self.outbox.flush(&self.sink).await;
+        self.flush().await;
         for pending in &self.outbox.queue {
             tracing::error!(effect = ?pending.effect,
                 "session effect lost at shutdown; crash recovery closes the session at its last heartbeat");
@@ -365,12 +399,16 @@ impl TrackerHandle {
 /// built from `matchers` (with the platform's case rule), runs the [`SessionMachine`] and applies
 /// its effects through `sink`. A sink error is logged and the effect retried on later polls (see
 /// [`SessionSink`]); a snapshot error skips the poll.
+///
+/// It publishes its sessions that the database does not fully hold yet in `unwritten` (see
+/// [`UnwrittenSessions`] for the lock protocol).
 pub fn spawn<P, C, K>(
     source: P,
     clocks: C,
     sink: K,
     config: TrackerConfig,
     matchers: Vec<Matcher>,
+    unwritten: UnwrittenSessions,
 ) -> TrackerHandle
 where
     P: ProcessSource,
@@ -390,6 +428,7 @@ where
         index: Arc::new(index),
         machine: SessionMachine::new(config.machine()),
         outbox: Outbox::default(),
+        unwritten,
         source_failures: 0,
         polls: polls_tx,
     };

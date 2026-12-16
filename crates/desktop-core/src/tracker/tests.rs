@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::*;
-use crate::ids::GameId;
+use crate::ids::{GameId, SessionId};
 use crate::model::{MatcherKind, Timestamp};
 
 const W: Timestamp = 1_750_000_000_000;
@@ -85,6 +85,7 @@ struct Harness {
     src: FakeSource,
     clocks: FakeClocks,
     sink: RecordingSink,
+    unwritten: UnwrittenSessions,
     handle: Option<TrackerHandle>,
     t0: Instant,
 }
@@ -100,11 +101,20 @@ impl Harness {
         let clocks = FakeClocks::following_tokio(W);
         let sink = RecordingSink::default();
         let t0 = Instant::now();
-        let handle = spawn(src.clone(), clocks.clone(), sink.clone(), config, matchers);
+        let unwritten = UnwrittenSessions::default();
+        let handle = spawn(
+            src.clone(),
+            clocks.clone(),
+            sink.clone(),
+            config,
+            matchers,
+            unwritten.clone(),
+        );
         Self {
             src,
             clocks,
             sink,
+            unwritten,
             handle: Some(handle),
             t0,
         }
@@ -1015,4 +1025,140 @@ async fn paths_are_requested_only_while_a_path_or_folder_matcher_exists() {
     h.handle().set_matchers(vec![exe_name(g, "a")]);
     h.at(9_000).await;
     assert_eq!(h.src.paths_requests().last(), Some(&false));
+}
+
+/// The unwritten list (ADR 0025): `(session, started_at, ended_at)` of each entry, by start.
+fn unwritten(h: &Harness) -> Vec<(SessionId, Timestamp, Option<Timestamp>)> {
+    let mut list: Vec<_> = h
+        .unwritten
+        .snapshot()
+        .into_iter()
+        .map(|u| (u.session_id, u.started_at, u.ended_at))
+        .collect();
+    list.sort_by_key(|u| u.1);
+    list
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_unwritten_list_holds_a_session_from_its_first_poll_until_its_end_is_written() {
+    let g = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "game")],
+        vec![exe(1, "/g/game")],
+    );
+    // In the list from the poll that starts it, long before its row is written.
+    h.at(1_000).await;
+    let list = unwritten(&h);
+    assert_eq!(list.len(), 1);
+    let id = list[0].0;
+    assert_eq!(list[0].1, W);
+    assert_eq!(list[0].2, None);
+    assert_eq!(h.unwritten.snapshot()[0].game_id, g);
+    // Written at 10 000 as a running row: still in the list, without an end.
+    h.at(11_000).await;
+    assert_eq!(start(&h.effects()[0]).session_id, id);
+    assert_eq!(unwritten(&h), vec![(id, W, None)]);
+    // Last seen at 20 000, within the grace period at 23 000.
+    h.at(21_000).await;
+    h.src.clear();
+    h.at(23_000).await;
+    assert_eq!(unwritten(&h), vec![(id, W, None)]);
+    // Ended and written at 24 000: gone.
+    h.at(25_000).await;
+    assert_eq!(end(&h.effects()[1]).ended_at, W + 20_000);
+    assert!(unwritten(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_dropped_as_too_short_leaves_the_unwritten_list() {
+    let g = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "game")],
+        vec![exe(1, "/g/game")],
+    );
+    h.at(7_000).await;
+    assert_eq!(unwritten(&h).len(), 1);
+    h.src.clear(); // last seen 6 000; dropped at 10 000
+    h.at(9_000).await;
+    assert_eq!(unwritten(&h).len(), 1);
+    h.at(11_000).await;
+    assert!(unwritten(&h).is_empty());
+    assert!(h.effects().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_end_waits_in_the_retry_queue_stays_in_the_unwritten_list() {
+    let g = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "game")],
+        vec![exe(1, "/g/game")],
+    );
+    h.sink.with(|s| s.fail_ends = 2);
+    h.at(21_000).await;
+    h.src.clear(); // last seen 20 000; the End fails at 24 000 and 26 000
+    h.at(27_000).await;
+    let list = unwritten(&h);
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].1, list[0].2), (W, Some(W + 20_000)));
+    h.at(29_000).await; // applied at 28 000
+    assert_eq!(ends(&h.effects()).len(), 1);
+    assert!(unwritten(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_start_waits_in_the_retry_queue_stays_in_the_unwritten_list() {
+    let g = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "game")],
+        vec![exe(1, "/g/game")],
+    );
+    h.sink.with(|s| s.fail_all = true);
+    h.at(21_000).await;
+    h.src.clear(); // ends at 24 000, behind its failing Start
+    h.at(31_000).await;
+    assert!(h.effects().is_empty());
+    assert_eq!(unwritten(&h)[0].2, Some(W + 20_000));
+    h.sink.with(|s| s.fail_all = false);
+    h.at(33_000).await;
+    assert_eq!(h.effects().len(), 2);
+    assert!(unwritten(&h).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_matchers_and_shutdown_update_the_unwritten_list() {
+    let a = GameId::generate();
+    let b = GameId::generate();
+    let mut h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(a, "a"), exe_name(b, "b")],
+        vec![exe(1, "/g/a"), exe(2, "/g/b")],
+    );
+    h.at(5_000).await;
+    assert_eq!(unwritten(&h).len(), 2);
+    // b is removed before its minimum: dropped, and off the list.
+    h.handle().set_matchers(vec![exe_name(a, "a")]);
+    h.at(5_500).await;
+    let list = h.unwritten.snapshot();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].game_id, a);
+    // Shutdown ends and writes a: off the list.
+    h.at(13_000).await;
+    h.stop().await;
+    assert!(unwritten(&h).is_empty());
+
+    // An end lost at shutdown keeps its session in the list.
+    let g = GameId::generate();
+    let mut h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "g")],
+        vec![exe(1, "/g/g")],
+    );
+    h.sink.with(|s| s.fail_ends = 99);
+    h.at(13_000).await;
+    h.stop().await;
+    assert_eq!(unwritten(&h)[0].2, Some(W + 12_000));
 }

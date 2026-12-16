@@ -136,6 +136,22 @@ export const commands = {
 	 * imported playtime only; the UI adds the running time from its clock.
 	 */
 	statsTotals: (options?: InvokeOptions) => typedError<StatsTotals, ErrorPayload_Serialize>(__TAURI_INVOKE("stats_totals", undefined, options)),
+	/**
+	 * The sessions of a game, at most 200: the running one first, then newest first. `before` (a
+	 * `started_at`) pages back. Works for a deleted game too (ADR 0025).
+	 */
+	sessionsList: (gameId: GameId, before: number | null, options?: InvokeOptions) => typedError<Session_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("sessions_list", { gameId, before }, options)),
+	/**
+	 * Adds a manual session of `duration_s` seconds from `started_at` (epoch ms). The core checks the
+	 * bounds and refuses an overlap with any session of the game (`session.overlap`), then emits
+	 * `games-changed` (ADR 0025).
+	 */
+	sessionsAddManual: (gameId: GameId, startedAt: number, durationS: number, options?: InvokeOptions) => typedError<Session_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("sessions_add_manual", { gameId, startedAt, durationS }, options)),
+	/**
+	 * Deletes an ended session of any source; a running one is refused (`session.running`). Emits
+	 * `games-changed`. There is no undo: the page asks first (ADR 0025).
+	 */
+	sessionsDelete: (id: SessionId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("sessions_delete", { id }, options)),
 };
 
 /** Events */

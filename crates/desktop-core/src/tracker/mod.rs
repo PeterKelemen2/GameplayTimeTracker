@@ -14,6 +14,8 @@
 //! - [`machine`]: the pure [`SessionMachine`] and its [`Effect`]s.
 //! - [`runner`]: the async task that ties them together ([`spawn`], [`TrackerHandle`]), and the
 //!   [`SessionSink`] trait through which it persists sessions.
+//! - [`unwritten`]: the list of sessions the database does not fully hold yet, which the tracker
+//!   publishes for the overlap check of manual sessions ([`UnwrittenSessions`], ADR 0025).
 //!
 //! The tracker does not know the database, the settings registry or the event bus. The core
 //! implements [`SessionSink`], passes [`TrackerConfig`] and the [`Matcher`] list, and updates them
@@ -26,6 +28,7 @@ pub mod machine;
 pub mod runner;
 pub mod source;
 pub mod system;
+pub mod unwritten;
 
 #[cfg(test)]
 mod tests;
@@ -39,3 +42,4 @@ pub use machine::{
 pub use runner::{SessionSink, SinkError, TrackerConfig, TrackerHandle, spawn};
 pub use source::{FakeSource, Needs, ProcessInfo, ProcessSource, SourceError};
 pub use system::SysinfoSource;
+pub use unwritten::{UnwrittenSession, UnwrittenSessions};

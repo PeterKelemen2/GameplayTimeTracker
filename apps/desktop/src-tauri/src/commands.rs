@@ -32,8 +32,9 @@ use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
     NewLaunchConfig, NewMatcher, Relocated,
 };
-use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, ThemeProfileId};
+use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
+use desktop_core::model::Timestamp;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
 use desktop_core::stats::{DailyStats, StatsTotals};
@@ -91,6 +92,9 @@ pub(crate) fn collect() -> Commands<Wry> {
         assets_set_sgdb_id,
         stats_daily,
         stats_totals,
+        sessions_list,
+        sessions_add_manual,
+        sessions_delete,
     ]
 }
 
@@ -521,6 +525,40 @@ pub(crate) async fn stats_daily(
 #[tauri::command]
 pub(crate) async fn stats_totals(core: State<'_, Core>) -> IpcResult<StatsTotals> {
     ipc(core.stats().totals().await)
+}
+
+/// The sessions of a game, at most 200: the running one first, then newest first. `before` (a
+/// `started_at`) pages back. Works for a deleted game too (ADR 0025).
+#[tauri::command]
+pub(crate) async fn sessions_list(
+    core: State<'_, Core>,
+    game_id: GameId,
+    before: Option<Timestamp>,
+) -> IpcResult<Vec<Session>> {
+    ipc(core.sessions().list(game_id, before).await)
+}
+
+/// Adds a manual session of `duration_s` seconds from `started_at` (epoch ms). The core checks the
+/// bounds and refuses an overlap with any session of the game (`session.overlap`), then emits
+/// `games-changed` (ADR 0025).
+#[tauri::command]
+pub(crate) async fn sessions_add_manual(
+    core: State<'_, Core>,
+    game_id: GameId,
+    started_at: Timestamp,
+    duration_s: i64,
+) -> IpcResult<Session> {
+    ipc(core
+        .sessions()
+        .add_manual(game_id, started_at, duration_s)
+        .await)
+}
+
+/// Deletes an ended session of any source; a running one is refused (`session.running`). Emits
+/// `games-changed`. There is no undo: the page asks first (ADR 0025).
+#[tauri::command]
+pub(crate) async fn sessions_delete(core: State<'_, Core>, id: SessionId) -> IpcResult<()> {
+    ipc(core.sessions().delete(id).await)
 }
 
 #[cfg(test)]

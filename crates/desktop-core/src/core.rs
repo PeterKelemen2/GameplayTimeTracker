@@ -218,7 +218,7 @@ impl Core {
         // After the user exists (desktop-schema.md § Notes: the circular reference).
         crate::themes::seed_builtins(&pool, local_user_id).await?;
         let events = EventBus::default();
-        let sessions = Sessions::new(pool.clone(), local_user_id);
+        let sessions = Sessions::new(pool.clone(), local_user_id, events.clone());
         // Before anything else can start a session.
         sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());

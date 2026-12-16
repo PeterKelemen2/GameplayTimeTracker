@@ -48,6 +48,25 @@ pub trait Clocks: Send + Sync + 'static {
     }
 }
 
+/// Shared clocks: the tracker and the manual-session check read the same ones (ADR 0025).
+impl<C: Clocks + ?Sized> Clocks for Arc<C> {
+    fn wall(&self) -> Timestamp {
+        (**self).wall()
+    }
+
+    fn awake(&self) -> i64 {
+        (**self).awake()
+    }
+
+    fn boot(&self) -> i64 {
+        (**self).boot()
+    }
+
+    fn read(&self) -> ClockReading {
+        (**self).read()
+    }
+}
+
 /// The real clocks of this machine.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClocks;

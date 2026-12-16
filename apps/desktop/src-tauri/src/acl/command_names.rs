@@ -50,4 +50,7 @@ pub const COMMANDS: &[&str] = &[
     "assets_set_sgdb_id",
     "stats_daily",
     "stats_totals",
+    "sessions_list",
+    "sessions_add_manual",
+    "sessions_delete",
 ];

@@ -11,6 +11,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::broadcast::error::RecvError;
@@ -204,12 +205,17 @@ impl Tracking {
             matchers = matchers.len(),
             "tracking started"
         );
+        // The manual-session check reads `now` from the tracker's own clock (ADR 0025).
+        let clocks = Arc::new(clocks);
+        sessions.use_clocks(clocks.clone());
+        let unwritten = sessions.unwritten().clone();
         let handle = tracker::spawn(
             source,
             clocks,
             TrackingSink::new(sessions, events),
             config,
             matchers,
+            unwritten,
         );
         let (stop, stop_rx) = oneshot::channel();
         let (reloads_tx, reloads) = watch::channel(0);

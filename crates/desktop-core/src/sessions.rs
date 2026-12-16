@@ -11,25 +11,44 @@
 //! The tracker retries a write whose result it did not see, so each of the three is idempotent
 //! for its session ID: a repeated call with the same values succeeds and changes nothing.
 //!
-//! The service does not send events. Each write returns the [`Session`], and
-//! [`Session::started_event`] and [`Session::ended_event`] build the payload that the caller emits.
+//! These writes send no events. Each returns the [`Session`], and [`Session::started_event`] and
+//! [`Session::ended_event`] build the payload that the caller emits.
 //!
-//! All timestamps come from the caller. The tracker computes them as `started_at` plus the time
-//! elapsed on a clock that a wall-clock change does not move (desktop.md § Failure handling), so they
-//! are never before `started_at`. The database refuses a session that ends before it starts.
+//! All timestamps of these writes come from the caller. The tracker computes them as `started_at`
+//! plus the time elapsed on a clock that a wall-clock change does not move (desktop.md § Failure
+//! handling), so they are never before `started_at`. The database refuses a session that ends
+//! before it starts.
 //!
-//! Manual sessions (M3) will be added here, next to these writes.
+//! The user's own changes (desktop.md § Manual sessions, [ADR 0025]) are here too:
+//! [`Sessions::list`], [`Sessions::add_manual`] and [`Sessions::delete`]. The last two emit
+//! `games-changed` with the game's ID.
 //!
 //! [ADR 0013]: ../../docs/decisions/0013-sessions-written-at-minimum-length.md
+//! [ADR 0025]: ../../docs/decisions/0025-manual-sessions-and-session-deletion.md
+
+use std::sync::{Arc, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
-use crate::events::{SessionEnded, SessionStarted};
+use crate::events::{EventBus, GamesChanged, SessionEnded, SessionStarted};
 use crate::ids::{GameId, LocalUserId, SessionId};
 use crate::model::{SessionSource, Timestamp, Visibility};
+use crate::tracker::{Clocks, SystemClocks, UnwrittenSession, UnwrittenSessions};
+
+/// The shortest manual session, in seconds.
+pub const MANUAL_MIN_DURATION_S: i64 = 1;
+
+/// The longest manual session, in seconds: 7 days, the cloud's limit for any session.
+pub const MANUAL_MAX_DURATION_S: i64 = 604_800;
+
+/// The earliest start of a manual session: 2000-01-01T00:00:00Z, the cloud's lower bound.
+pub const MANUAL_EARLIEST_START: Timestamp = 946_684_800_000;
+
+/// The most sessions [`Sessions::list`] returns at once.
+pub const LIST_PAGE_SIZE: i64 = 200;
 
 /// The columns of [`Session`], in its field order. A macro, so that `concat!` can build each query
 /// as a `&'static str`.
@@ -85,19 +104,112 @@ pub struct Recovery {
     pub discarded: Vec<SessionId>,
 }
 
+/// The wall clock that a manual session's `now` is read from. While tracking runs, it is the
+/// tracker's own clock, so that both sides of the overlap protocol read the same time.
+#[derive(Clone)]
+struct WallClock(Arc<RwLock<Arc<dyn Clocks>>>);
+
+impl WallClock {
+    fn now(&self) -> Timestamp {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).wall()
+    }
+
+    fn set(&self, clocks: Arc<dyn Clocks>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = clocks;
+    }
+}
+
+impl Default for WallClock {
+    fn default() -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(SystemClocks))))
+    }
+}
+
+impl std::fmt::Debug for WallClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WallClock")
+    }
+}
+
+/// A manual session that passed the bounds, with the unwritten sessions of the tracker that
+/// overlap it, copied under the lock ([`Sessions::add_manual`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManualPlan {
+    game_id: GameId,
+    started_at: Timestamp,
+    ended_at: Timestamp,
+    unwritten: Vec<UnwrittenSession>,
+}
+
+/// Whether `[a_start, a_end)` and `[b_start, b_end)` overlap: each starts before the other ends.
+/// An end of `None` is open (a running session).
+const fn overlaps(
+    a_start: Timestamp,
+    a_end: Option<Timestamp>,
+    b_start: Timestamp,
+    b_end: Option<Timestamp>,
+) -> bool {
+    let a_before_b_ends = match b_end {
+        Some(end) => a_start < end,
+        None => true,
+    };
+    let b_before_a_ends = match a_end {
+        Some(end) => b_start < end,
+        None => true,
+    };
+    a_before_b_ends && b_before_a_ends
+}
+
+/// The fields of an overlapping session, for [`CoreError::SessionOverlap`].
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+struct Overlapping {
+    id: SessionId,
+    started_at: Timestamp,
+    ended_at: Option<Timestamp>,
+    source: SessionSource,
+}
+
+impl From<Overlapping> for CoreError {
+    fn from(o: Overlapping) -> Self {
+        Self::SessionOverlap {
+            session_id: o.id,
+            started_at: o.started_at,
+            ended_at: o.ended_at,
+            session_source: o.source,
+        }
+    }
+}
+
 /// The sessions service. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Sessions {
     pool: SqlitePool,
     local_user_id: LocalUserId,
+    events: EventBus,
+    /// The tracker's sessions that have no row with their end yet (ADR 0025).
+    unwritten: UnwrittenSessions,
+    clock: WallClock,
 }
 
 impl Sessions {
-    pub(crate) const fn new(pool: SqlitePool, local_user_id: LocalUserId) -> Self {
+    pub(crate) fn new(pool: SqlitePool, local_user_id: LocalUserId, events: EventBus) -> Self {
         Self {
             pool,
             local_user_id,
+            events,
+            unwritten: UnwrittenSessions::default(),
+            clock: WallClock::default(),
         }
+    }
+
+    /// The list that the tracker publishes its unwritten sessions in.
+    pub(crate) fn unwritten(&self) -> &UnwrittenSessions {
+        &self.unwritten
+    }
+
+    /// Reads `now` for manual sessions from `clocks`: the tracker's clocks, or fakes in tests.
+    pub(crate) fn use_clocks(&self, clocks: Arc<dyn Clocks>) {
+        self.clock.set(clocks);
     }
 
     /// Writes a running tracked session with the ID the tracker chose: `ended_at = NULL`,
@@ -312,6 +424,234 @@ impl Sessions {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| CoreError::not_found(Entity::Session, id))
+    }
+
+    /// The sessions of a game, at most [`LIST_PAGE_SIZE`]: the running one first, then newest
+    /// first by `started_at`. With `before`, only sessions that start before it: pass the
+    /// `started_at` of the last session of a page to get the next page. Works for a deleted game
+    /// too.
+    ///
+    /// # Errors
+    ///
+    /// `game.not_found` if the game does not exist (deleted games do).
+    pub async fn list(
+        &self,
+        game_id: GameId,
+        before: Option<Timestamp>,
+    ) -> CoreResult<Vec<Session>> {
+        let sessions: Vec<Session> = sqlx::query_as(concat!(
+            "SELECT ",
+            session_columns!(),
+            " FROM game_session
+             WHERE game_id = ?1 AND (?2 IS NULL OR started_at < ?2)
+             ORDER BY ended_at IS NULL DESC, started_at DESC, id DESC
+             LIMIT ?3"
+        ))
+        .bind(game_id)
+        .bind(before)
+        .bind(LIST_PAGE_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+        if sessions.is_empty() && self.game_state(game_id).await?.is_none() {
+            return Err(CoreError::not_found(Entity::Game, game_id));
+        }
+        Ok(sessions)
+    }
+
+    /// Adds a manual session `[started_at, started_at + duration_s × 1000)` and returns it, then
+    /// emits `games-changed` with the game's ID ([ADR 0025]). `last_activity_at = ended_at`,
+    /// visibility `public`.
+    ///
+    /// The overlap check covers every session of the game, of any source: the rows (a running
+    /// one counts up to now) and the tracker's sessions that have no row with their end yet. It
+    /// reads the unwritten list and `now` under the tracker's lock, then one SQL statement checks
+    /// the rows and inserts, so a session the tracker starts at the same moment cannot slip
+    /// through (see the ADR for the argument).
+    ///
+    /// # Errors
+    ///
+    /// - `validation.invalid` with the field: `duration_s` outside 1 s to 7 days; `started_at`
+    ///   before 2000-01-01, or a session that ends after now
+    /// - `game.not_found` if the game does not exist or is deleted
+    /// - `session.overlap` with the first overlapping session by `started_at`
+    ///
+    /// [ADR 0025]: ../../docs/decisions/0025-manual-sessions-and-session-deletion.md
+    pub async fn add_manual(
+        &self,
+        game_id: GameId,
+        started_at: Timestamp,
+        duration_s: i64,
+    ) -> CoreResult<Session> {
+        let plan = self.plan_manual(game_id, started_at, duration_s)?;
+        self.insert_manual(plan).await
+    }
+
+    /// The first half of [`add_manual`](Self::add_manual): the bounds, `now` and the copy of the
+    /// overlapping unwritten sessions, all under the tracker's lock. No `.await` here.
+    pub(crate) fn plan_manual(
+        &self,
+        game_id: GameId,
+        started_at: Timestamp,
+        duration_s: i64,
+    ) -> CoreResult<ManualPlan> {
+        if !(MANUAL_MIN_DURATION_S..=MANUAL_MAX_DURATION_S).contains(&duration_s) {
+            return Err(CoreError::invalid_field(
+                "duration_s",
+                "The duration must be from 1 second to 7 days",
+            ));
+        }
+        if started_at < MANUAL_EARLIEST_START {
+            return Err(CoreError::invalid_field(
+                "started_at",
+                "The session cannot start before the year 2000",
+            ));
+        }
+        let in_future =
+            || CoreError::invalid_field("started_at", "The session cannot end in the future");
+        // Within the bounds above the product cannot overflow; the sum can, near i64::MAX.
+        let ended_at = started_at
+            .checked_add(duration_s * 1000)
+            .ok_or_else(in_future)?;
+        let list = self.unwritten.lock();
+        let now = self.clock.now();
+        if ended_at > now {
+            return Err(in_future());
+        }
+        let unwritten = list
+            .iter()
+            .filter(|u| {
+                u.game_id == game_id
+                    && overlaps(started_at, Some(ended_at), u.started_at, u.ended_at)
+            })
+            .copied()
+            .collect();
+        drop(list);
+        Ok(ManualPlan {
+            game_id,
+            started_at,
+            ended_at,
+            unwritten,
+        })
+    }
+
+    /// The second half of [`add_manual`](Self::add_manual): one statement checks the game and
+    /// the rows and inserts.
+    pub(crate) async fn insert_manual(&self, plan: ManualPlan) -> CoreResult<Session> {
+        let ManualPlan {
+            game_id,
+            started_at,
+            ended_at,
+            unwritten,
+        } = plan;
+        if unwritten.is_empty() {
+            let inserted: Option<Session> = sqlx::query_as(concat!(
+                "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at,
+                                           last_activity_at, source, visibility, created_at,
+                                           updated_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?8
+                 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?2 AND is_deleted = 0)
+                   AND NOT EXISTS (SELECT 1 FROM game_session
+                                   WHERE game_id = ?2 AND started_at < ?5
+                                     AND (ended_at IS NULL OR ended_at > ?4))
+                 RETURNING ",
+                session_columns!()
+            ))
+            .bind(SessionId::generate())
+            .bind(game_id)
+            .bind(self.local_user_id)
+            .bind(started_at)
+            .bind(ended_at)
+            .bind(SessionSource::Manual)
+            .bind(Visibility::Public)
+            .bind(db::now())
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(session) = inserted {
+                tracing::debug!(session_id = %session.id, %game_id, "manual session added");
+                self.events.emit(GamesChanged {
+                    game_ids: vec![game_id],
+                });
+                return Ok(session);
+            }
+        }
+
+        // Not inserted: find out why. The game first.
+        if self.game_state(game_id).await? != Some(false) {
+            return Err(CoreError::not_found(Entity::Game, game_id));
+        }
+        let row: Option<Overlapping> = sqlx::query_as(
+            "SELECT id, started_at, ended_at, source FROM game_session
+             WHERE game_id = ?1 AND started_at < ?3 AND (ended_at IS NULL OR ended_at > ?2)
+             ORDER BY started_at, id LIMIT 1",
+        )
+        .bind(game_id)
+        .bind(started_at)
+        .bind(ended_at)
+        .fetch_optional(&self.pool)
+        .await?;
+        // The first by `started_at` of the row and the unwritten sessions. A session can be in
+        // both (written, its end not yet): the row wins a tie.
+        // `min_by_key` keeps the first of equal keys, so the row comes first.
+        let first = row
+            .into_iter()
+            .chain(unwritten.iter().map(|u| Overlapping {
+                id: u.session_id,
+                started_at: u.started_at,
+                ended_at: u.ended_at,
+                source: SessionSource::Tracked,
+            }))
+            .min_by_key(|o| o.started_at);
+        match first {
+            Some(first) => Err(first.into()),
+            None => Err(CoreError::Internal {
+                detail: format!("manual session insert for game {game_id} matched no rule"),
+            }),
+        }
+    }
+
+    /// Deletes an ended session of any source, also of a deleted game, then emits
+    /// `games-changed` with its game's ID. There is no undo ([ADR 0025]).
+    ///
+    /// # Errors
+    ///
+    /// - `session.not_found` if there is no such session (also for the ID of a session the
+    ///   tracker has not written yet)
+    /// - `session.running` if the session still runs: the tracker owns it
+    ///
+    /// [ADR 0025]: ../../docs/decisions/0025-manual-sessions-and-session-deletion.md
+    pub async fn delete(&self, id: SessionId) -> CoreResult<()> {
+        // A second round only if the session ended between the two statements of the first.
+        for _ in 0..2 {
+            let deleted: Option<GameId> = sqlx::query_scalar(
+                "DELETE FROM game_session WHERE id = ?1 AND ended_at IS NOT NULL RETURNING game_id",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(game_id) = deleted {
+                tracing::debug!(session_id = %id, %game_id, "session deleted");
+                self.events.emit(GamesChanged {
+                    game_ids: vec![game_id],
+                });
+                return Ok(());
+            }
+            if self.get(id).await?.ended_at.is_none() {
+                return Err(CoreError::SessionRunning { id });
+            }
+        }
+        Err(CoreError::Internal {
+            detail: format!("session {id} could not be deleted"),
+        })
+    }
+
+    /// `Some(is_deleted)` of a game, or `None` if there is no such game.
+    async fn game_state(&self, game_id: GameId) -> CoreResult<Option<bool>> {
+        Ok(
+            sqlx::query_scalar("SELECT is_deleted FROM game WHERE id = ?1")
+                .bind(game_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
     }
 
     /// Crash recovery, run once on startup before the tracker starts (desktop.md § Failure
@@ -769,3 +1109,6 @@ mod tests {
         core.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod manual_tests;
