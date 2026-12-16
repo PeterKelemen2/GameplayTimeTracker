@@ -79,10 +79,12 @@ The app uses the platform's app directories (resolved through Tauri's path API),
 | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`     |
 | Secrets  | Windows Credential Manager                 | Secret Service, or `secrets.json` next to the database |
 | Images   | `%APPDATA%\GameplayTimeTracker\images\`    | `~/.local/share/GameplayTimeTracker/images/`    |
-| Backups  | configurable, default `…\backups\`         | configurable, default `…/backups/`              |
+| Save backups | configurable, default `…\backups\`     | configurable, default `…/backups/`              |
+| Database backups | `%APPDATA%\GameplayTimeTracker\backups\db\` | `~/.local/share/GameplayTimeTracker/backups/db/` |
 | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `~/.local/state/GameplayTimeTracker/logs/`      |
 
-The database stores image and backup paths relative to their root, so the user can move the root folder.
+The database stores image and backup paths relative to their root, so the user can move the root folder. Database
+backups always stay next to the database, also when M4 moves the save backups root ([ADR 0026]).
 
 If the database cannot be opened, the app shows a native error dialog that names the database and the log folder,
 then quits. It does not start without tracking. For a corrupt file, the dialog also offers **Move it aside and start
@@ -110,7 +112,15 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   - `launcher_locate_via_picker(launch_config_id)` is **Locate…** for a missing program
     ([§ Missing executable](#missing-executable)). It takes no path. It returns `null` if the user cancels, else
     `{ config, suggestions }`.
-- **Sessions.** `sessions_active()`: the running sessions, for the live clocks.
+- **Sessions.** `sessions_active()`: the running sessions, for the live clocks. `sessions_list(game_id, before?)`,
+  `sessions_add_manual(game_id, started_at, duration_s)` and `sessions_delete(id)`
+  ([§ Manual sessions](#manual-sessions)).
+- **Stats** ([§ Stats](#stats)). `stats_daily(from, to, time_zone, game_id?)` and `stats_totals()`.
+- **Transfer** ([§ Export, import and database backup](#export-import-and-database-backup)).
+  `transfer_export_via_picker` (`true` when the file is written) and `transfer_import_via_picker(mode)` with `mode`
+  `merge` or `replace` (the summary, `declined`, or `null` on cancel).
+- **Legacy import** ([legacy-import.md](../legacy-import.md)). `legacy_detect()`, `legacy_import_detected()` (Windows,
+  the default location), `legacy_import_via_picker()` (a folder picker) and `legacy_offer_dismiss()`.
 - **Settings.** `settings_get_all()`, `settings_set(key, value)` ([§ Settings](#settings)).
 - **Secrets.** `secrets_sgdb_key_status()` returns `{ set, storage }`. `secrets_sgdb_key_set(key)` and
   `secrets_sgdb_key_clear()` change the SGDB API key. No command returns the key.
@@ -123,8 +133,7 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   `assets_clear(game_id, kind)` with `kind` `icon` or `hero`, `assets_sgdb_search(query)`, and
   `assets_set_sgdb_id(game_id, sgdb_id | null)`.
 
-Later milestones add the commands of their features: `sessions_*` beyond `sessions_active` (list, manual sessions,
-delete), `stats_*`, `backups_*`, `transfer_*`, `legacy_*` and the cloud commands.
+Later milestones add the commands of their features: `backups_*` and the cloud commands.
 
 Events. The core's bus carries each one except `core-resync`, which the shell makes. The webview may listen to them and
 may not emit any.
@@ -133,7 +142,7 @@ may not emit any.
 |--------------------|-------------------------------------------------|-----------------------------------------------------------|
 | `session-started`  | `{ session_id, game_id, started_at }`           | A tracked process appears                                 |
 | `session-ended`    | `{ session_id, game_id, started_at, ended_at }` | No matching process is left after the grace period        |
-| `games-changed`    | `{ game_ids }`                                  | Any change to games, configs or matchers                  |
+| `games-changed`    | `{ game_ids }`                                  | Any change to games, configs or matchers, and a manual session added or a session deleted |
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window)         |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, or a new OS setting in System mode. The UI then calls `themes_active` |
@@ -147,9 +156,10 @@ restore the timers of sessions that are already running.
 
 ### Webview hardening
 
-Some IPC commands start programs (`launcher_launch`), write files (`themes_export_via_picker`, and later
-`backups_restore`) or read files the user picks (`games_add_via_picker`, `launcher_locate_via_picker`,
-`themes_import_via_picker`, `assets_set_custom_via_picker`). A script injected into the webview could call them, so an
+Some IPC commands start programs (`launcher_launch`), write files (`themes_export_via_picker`,
+`transfer_export_via_picker`, and later `backups_restore`) or read files the user picks (`games_add_via_picker`,
+`launcher_locate_via_picker`, `themes_import_via_picker`, `assets_set_custom_via_picker`,
+`transfer_import_via_picker`, `legacy_import_via_picker`). A script injected into the webview could call them, so an
 XSS in the UI equals code execution on the user's PC. The UI shows text from outside sources: SGDB names, imported
 themes and export files, and later cloud data.
 
@@ -332,15 +342,32 @@ v2 let users edit total playtime by hand. The rewrite does not allow that. Inste
 with `source = 'imported'` ([legacy-import.md](../legacy-import.md#playtime)). Totals always equal the sum of sessions
 plus `game.imported_seconds` ([ADR 0009]).
 
-The core refuses a manual session that overlaps an existing session of the same game. The error names the session it
-overlaps. An hour of play then never counts twice on one PC. The cloud also merges overlaps between PCs
-([ADR 0010]).
+The rules are in [ADR 0025]:
+
+- `sessions_add_manual(game_id, started_at, duration_s)`: 1 s to 7 days, starting no earlier than 2000-01-01 and
+  ending no later than now. The game must exist and not be deleted.
+- The core refuses a manual session that overlaps a session of the same game, of any source, with
+  `session.overlap`. Sessions are half-open intervals. The check includes the running session and the session the
+  tracker holds in memory before it is written ([ADR 0013]): the tracker shares a list of its unwritten sessions with
+  the core under a lock, so the check has no race. The error's details name the overlapping session's id, start and
+  end. An hour of play then never counts twice on one PC. The cloud also merges overlaps between PCs ([ADR 0010]).
+- `sessions_delete(id)` deletes a session of any source, also of a soft-deleted game. A running session is refused
+  with `session.running`.
+- Both emit `games-changed` with the game's id, so totals and stats reload.
 
 ## Stats
 
-- `stats_daily` splits each session at local midnight in the requested IANA time zone, then sums per day. A session
-  from 22:00 to 03:00 adds 2 h to day 1 and 3 h to day 2. This replaces the v2 rule that carried time past
-  24 h over to the next day.
+- `stats_daily(from, to, time_zone, game_id?)` splits each session at the start of each local day in the requested
+  IANA time zone, then sums per day in milliseconds ([ADR 0022]). A session from 22:00 to 03:00 adds 2 h to day 1
+  and 3 h to day 2. This replaces the v2 rule that carried time past 24 h over to the next day.
+  - A day runs from the first instant of its date to the first instant of the next date: 23 h or 25 h on DST days,
+    and a date with no midnight (a DST gap at 00:00) starts at its first instant.
+  - `from` and `to` are dates (`YYYY-MM-DD`), both included, at most 366 days. The zone must be in the time zone
+    database: the system's on Linux, one built into the app on Windows (`jiff`).
+  - A running session counts up to now; the response's `as_of` says when that was.
+- `stats_totals()` returns the all-time totals of the `game_totals` view for every game that is not deleted. Like the
+  view, it counts ended sessions only, and the UI adds the running time from its clock.
+- The stats page draws the days as an SVG bar chart, with a table as its text alternative ([ADR 0023]).
 - All sessions are kept. The 7-day limit from v2 is gone. Indexes on `(game_id, started_at)` and
   `(local_user_id, started_at)` keep range queries fast. Each session row takes about 100 bytes, so 10 years of
   daily play is well under 1 MB.
@@ -658,14 +685,20 @@ its key, scope, type, default value and validation. Values are stored as JSON te
 | `window.close_to_tray`          | application | boolean                                | `true`       | Closing the window hides it in the tray              |
 | `startup.start_minimized`       | application | boolean                                | `false`      | The first window starts hidden in the tray           |
 | `startup.launch_on_login`       | application | boolean                                | `false`      | The shell applies it to the OS ([§ Autostart](#autostart)) |
+| `data.backup_db_on_exit`        | application | boolean                                | `true`       | A database backup on exit, at most once a day ([§ Export, import and database backup](#export-import-and-database-backup)) |
 | `ui.layout`                     | user        | `horizontal`, `vertical` or `compact`  | `horizontal` | The library layout ([frontend.md § Layouts](frontend.md#layouts-desktop)) |
 | `ui.reduced_motion`             | user        | boolean                                | `false`      | Turns animations off ([frontend.md § Theming](frontend.md#theming)) |
 | `assets.prefer_sgdb`            | user        | boolean                                | `true`       | New games get SteamGridDB images first ([§ Assets](#assets-icons-and-hero-images)) |
+| `stats.week_start`              | user        | `monday`, `saturday` or `sunday`       | `monday`     | The first day of a week on the stats page            |
 
 `settings_set` refuses a key that is not in the registry (`settings.unknown_key`) and a value of the wrong type or
 outside its range (`settings.invalid_value`). A stored value that no longer validates reads as the default, and a row
-for a key that this version does not know stays untouched, so a downgrade loses nothing. Later milestones add
-`backups.root_dir` and `data.backup_db_on_exit` (application), and `games.quick_add` and `stats.week_start` (user).
+for a key that this version does not know stays untouched, so a downgrade loses nothing. M4 adds `backups.root_dir`
+(application).
+
+The core also keeps a little internal state in `application_settings`, under keys that are not in the registry:
+`legacy.imported_at` and `legacy.offer_dismissed_at` ([legacy-import.md](../legacy-import.md#detection)).
+`settings_get_all` does not return them, `settings_set` refuses them as unknown keys, and the export leaves them out.
 
 Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: today
 the SGDB API key (`sgdb_api_key`), later the cloud refresh tokens. It is Tauri-free, and the credential store sits
@@ -992,35 +1025,65 @@ A policy has two optional limits and a rule that joins them. The UI shows it as 
 
 ## Export, import and database backup
 
-- **Export** writes one JSON file with no images and no backup blobs:
+The format, the limits and the merge and replace rules are in [ADR 0024]; the database backup is in [ADR 0026].
+
+- **Export** (`transfer_export_via_picker`) writes one JSON file with no images and no backup blobs. Rust opens the
+  save dialog:
 
   ```jsonc
-  { "format": "gtt-export", "version": 1, "exported_at": "…", "app_version": "…",
+  { "format": "gtt-export", "version": 1, "exported_at": 1765900800000, "app_version": "…",
     "games": [...], "launch_configs": [...], "processes": [...], "sessions": [...],
-    "backup_configs": [...], "themes": [...], "settings": {...} }
+    "backup_configs": [], "themes": [...], "settings": {...} }
   ```
 
-  Secrets are never exported. Absolute paths are exported as they are, and the importer warns about paths that do not
-  exist.
-- **Import** offers two modes:
-  - *merge*: upsert by id, and skip sessions that are already present.
-  - *replace*: delete all data first, then import, after the core makes a database backup.
-- **Import review.** An export file can come from someone else. Without a review, importing it could plant a program
-  that runs on the next click on Play, or a save path that an exact restore then empties. Before the import writes
-  anything, it lists:
+  - IDs are UUID strings and timestamps are UTC epoch milliseconds, as in the database.
+  - Never exported: secrets, launch confirmations (`confirmed_hash`), image paths and `icon_source`, built-in themes,
+    running sessions, `startup.launch_on_login` and internal state. Only registry settings are exported.
+  - `backup_configs` is always empty in version 1. M4 adds save backup configs as version 2.
+  - Absolute paths are exported as they are.
+- **Versions.** A reader accepts every older version and refuses a newer one (`transfer.unsupported_version`). Within a
+  version, unknown fields are refused, so every new field bumps the version. Unknown setting keys are skipped and
+  listed.
+- **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a regular file of at most
+  32 MiB, with limits per kind. Every value gets the checks of the IPC command that would create it: names, the
+  typed-path checks for launch targets and matchers, the URI checks, the theme validator, the settings registry, and
+  the session bounds of the cloud. Then a **native** confirmation from Rust shows the counts, the core makes a
+  pre-import database backup, and it imports in one transaction.
+  - *merge*: rows are matched by id, and the file wins. A launch config that the file changes loses its launch
+    confirmation; one that it leaves unchanged keeps it. Sessions that are already present are skipped, and so are
+    sessions that overlap an existing session of the same game ([ADR 0025]); the summary lists both.
+  - *replace*: refused while a game runs. It deletes every game with its sessions, configs and matchers, every
+    custom theme and the exported settings, then imports. It keeps the local user, the built-in themes, the
+    secrets, `startup.launch_on_login` and internal state. The image folders of the deleted games are removed after
+    the commit.
+  - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]). Imported games have no
+    images; the asset pipeline gets them as for a new game.
+- **Import review (M4).** An export file can come from someone else. In M3 the confirmation shows counts only, so a
+  hostile file can still plant launch configs that ask before they start, change matchers, settings and themes, and
+  add playtime ([ADR 0024] lists it all). The M4 review lists, before the import writes anything:
   - every executable path, with its arguments
   - every URI, with its scheme
   - every save path
 
-  The user must confirm the list. Save paths that fail the check in [Restore](#restore) are dropped.
-- **Database backup.** When `data.backup_db_on_exit` is on, the core runs `VACUUM INTO` and writes a consistent copy
-  of the database to `backups/db/`. It keeps the last N copies. This replaces v2's "Backup On Exit". The copy is made
-  at most once every 24 hours, not on every exit. `VACUUM INTO` rewrites the whole database, and a system shutdown
-  often cuts a slow exit short.
+  The user must confirm the list. Save paths that fail the check in [Restore](#restore) are dropped. No import accepts
+  save paths before this review exists.
+- **Database backup.** When `data.backup_db_on_exit` is on (the default), the core runs `VACUUM INTO` and writes a
+  consistent copy of the database to `<data>/backups/db/`, where `<data>` is the folder of the database. This replaces
+  v2's "Backup On Exit".
+  - The copy goes into a temporary file that the core first creates empty with mode `0600` (`O_EXCL`, in a `0700`
+    folder on Unix), then it is renamed to `gtt-<UTC time>.db`. A backup is complete under its name or absent.
+  - It runs at most once every 24 hours, not on every exit: only when the newest `gtt-*.db` is older than that by the
+    time in its name. `VACUUM INTO` rewrites the whole database, and a system shutdown often cuts a slow exit short.
+    The newest 7 are kept.
+  - It runs in `Core::shutdown`, after the tracker has stopped and before the pool closes, inside the shell's shutdown
+    timeout. It is skipped on the short exit after Windows' `WM_ENDSESSION`. A failure is logged and never blocks the
+    exit. Leftover temporary files are deleted by the next run.
+  - Every import (JSON or v2) first makes a `pre-import-<UTC time>.db` backup, kept 5 deep on its own. If it fails,
+    the import stops before it writes anything.
 
 ## Legacy import
 
-See [legacy-import.md](../legacy-import.md).
+See [legacy-import.md](../legacy-import.md), and [ADR 0027] for what M3 imports differently.
 
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
@@ -1037,3 +1100,9 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0019]: ../decisions/0019-shortcut-import.md
 [ADR 0020]: ../decisions/0020-sgdb-images-and-game-identity.md
 [ADR 0021]: ../decisions/0021-theme-token-list-for-the-core.md
+[ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md
+[ADR 0023]: ../decisions/0023-stats-chart-svg-without-a-library.md
+[ADR 0024]: ../decisions/0024-export-format-and-import-safety-in-m3.md
+[ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md
+[ADR 0026]: ../decisions/0026-database-backup.md
+[ADR 0027]: ../decisions/0027-v2-importer-in-m3.md

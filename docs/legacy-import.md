@@ -1,8 +1,12 @@
 # Importing data from v2.0.0
 
 The new desktop app imports data from the old WPF app's last release, v2.0.0, once ([ADR 0009]). The old app ran
-only on Windows, so the importer runs only on Windows by default. On Linux, the user can import by choosing the files
-by hand, for example files copied from a Windows install.
+only on Windows, so the importer finds the files on its own only on Windows. On both platforms, the user can import by
+choosing the folder that holds the files, for example a folder copied from a Windows install.
+
+M3 imports less than this page once described: no save backup settings (they follow in M4), no image files, and
+only launch paths that pass the typed-path checks. [ADR 0027] records each difference; this page describes the M3
+behavior and names the M4 follow-up.
 
 ## Supported versions
 
@@ -36,16 +40,28 @@ never has to carry it (see the [roadmap backlog](roadmap.md#backlog)).
 
 ## Detection
 
-On first run, and whenever the user starts it from Settings → Data, the importer looks for
-`%USERPROFILE%\Documents\Gameplay Time Tracker\data.json` and `settings.json`. The folder name is the old assembly
-name, `Gameplay Time Tracker`, with spaces. The importer resolves `Documents` through the Known Folders API, because
-users can move that folder.
+On Windows, `legacy_detect` looks for `%USERPROFILE%\Documents\Gameplay Time Tracker\data.json` and
+`settings.json`. The folder name is the old assembly name, `Gameplay Time Tracker`, with spaces. The importer resolves
+`Documents` through the Known Folders API, because users can move that folder. The OS gives this location, not the
+page, so the importer trusts it like a picked folder. On Linux, `legacy_detect` finds nothing.
 
-If the files are found, the first-run wizard offers the import and shows how many games and how much total playtime
-it found.
+If the files are found, the import has not run and the offer was not dismissed, the library shows a banner with how
+many games and how much total playtime it found, and **Import…** and **Not now**. There is no first-run wizard.
+**Not now** records `legacy.offer_dismissed_at` and the banner does not come back.
+
+Settings → Data always has **Import from Gameplay Time Tracker 2…**. It opens a native **folder** picker from Rust, on
+both platforms ([ADR 0014]); on Windows it starts in the default location. The user picks the folder that holds
+`data.json` and `settings.json`. The core opens only those two names in it, refuses anything that is not a regular
+file, and reads at most 16 MiB of each.
+
+Before it writes anything, the importer shows a native confirmation with what it found. Then it makes a pre-import
+database backup
+([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
+imports in one transaction.
 
 The importer only reads the old files. It never changes, moves or deletes them. It records the time of the import in
-`application_settings` (`legacy.imported_at`) and does not offer the import again. The user can still run it by hand.
+`application_settings` (`legacy.imported_at`, internal state that is not a setting) and does not offer the import
+again. The user can still run it by hand.
 
 ## `data.json` → games
 
@@ -54,17 +70,17 @@ The importer only reads the old files. It never changes, moves or deletes them. 
 | v2 field                  | Target                                                    | Notes                                                                                                  |
 |---------------------------|-----------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
 | `gameName`                | `game.name`                                               | Trimmed                                                                                                |
-| `exePath`                 | `game_launch_config` (`kind = executable`, `is_default`)  | Imported even if the file is missing; the UI then marks the game as not launchable                      |
-| `exePath` (file name)     | `game_processes` (`exe_name` = file name with extension)  | v2 matched `ProcessName`, the file name without `.exe`. The new matcher compares the full file name.    |
-| `arguments`               | `game_launch_config.launch_arguments`                     |                                                                                                        |
+| `exePath`                 | `game_launch_config` (`kind = executable`, `is_default`)  | Windows only. Gets the typed-path checks of [ADR 0014]; a path that fails is dropped and listed, and the game imports with no launch config. Imported even if the file is missing; the UI then marks the game as not launchable. Never confirmed: the first Play asks ([ADR 0018]) |
+| `exePath` (file name)     | `game_processes` (`exe_name` = file name with extension)  | v2 matched `ProcessName`, the file name without `.exe`. The new matcher compares the full file name. Taken by Windows path rules on both platforms, and kept when the path itself was dropped |
+| `arguments`               | `game_launch_config.launch_arguments`                     | Gets the checks of `launch_configs_create`. If they fail, the launch config is dropped and listed      |
 | `TotalPlay` `[h, m, s]`   | the last session plus `game.imported_seconds`             | See [Playtime](#playtime). The key is literally `TotalPlay`, because the field has no `JsonPropertyName`. |
 | `lastPlay` `[h, m, s]`, `lastPlayDate` | one `game_session` row                       | See [Playtime](#playtime)                                                                              |
 | `totalTime`, `lastPlayedTime` (doubles) | ignored                                     | Older fields that v2.0.0 still writes. `TotalPlay` and `lastPlay` replace them.                      |
-| `iconPath`, `heroPath`    | copied into `images/<game_id>/`                           | Skipped when the value is the bundled `Assets/Default*.png`. If the file is missing, the importer regenerates the image from the executable or SGDB. |
-| `localSavePath`           | `game_backup_config.save_path`                            | No config row is created if the value is empty                                                         |
-| `isRemoteSaveEnabled`     | `game_backup_config.auto_enabled`                         | Now means *local* auto backup. The UI says so in the import summary.                                   |
-| `remoteSaveAfterMinutes`  | `game_backup_config.min_session_minutes`                  |                                                                                                        |
-| `retainSaveForDays`       | `game_backup_config.auto_keep_days`                       | `auto_keep_last` stays empty, so the old behavior is unchanged                                        |
+| `iconPath`, `heroPath`    | ignored                                                   | No image file is read or copied. The asset pipeline gets the images, as for a new game ([ADR 0020]): SGDB with a stored key, the program's icon once its launch config is confirmed |
+| `localSavePath`           | M4: `game_backup_config.save_path`                        | Not imported in M3; the summary counts the games that had one. M4 fills it when the import runs again, through the import review. No config row is created if the value is empty |
+| `isRemoteSaveEnabled`     | M4: `game_backup_config.auto_enabled`                     | Now means *local* auto backup. The M4 summary says so.                                                 |
+| `remoteSaveAfterMinutes`  | M4: `game_backup_config.min_session_minutes`              |                                                                                                        |
+| `retainSaveForDays`       | M4: `game_backup_config.auto_keep_days`                   | `auto_keep_last` stays empty, so the old behavior is unchanged                                        |
 | `playtimeHistory`         | dropped                                                   | At most 7 daily totals with no times. They are already counted in `TotalPlay`.                         |
 
 ### Playtime
@@ -111,19 +127,31 @@ The importer creates no session, and puts all of `TotalPlay` into `imported_seco
 - `lastPlay` is `[0, 0, 0]`
 - `lastPlayDate` is missing or `0001-01-01` (the .NET default value)
 - `lastPlay` is longer than `TotalPlay`, which means the data is inconsistent
+- the session would break the cloud's bounds ([sync.md § Sessions](architecture/sync.md#sessions)): longer than
+  7 days, starting before 2000-01-01, or ending more than 5 minutes in the future
+
+An entry whose `TotalPlay` is over 100 000 h (the cloud's limit for an offset) is skipped and reported.
 
 **Duplicates.** The importer skips an entry and reports it when an existing game has the same `legacy_key`, or when
 the entry's `exePath` matches an existing launch config. Running the import twice therefore does not double playtime.
+On Linux, where no launch config is created, only the `legacy_key` counts.
+
+**M4 re-run.** In M4, running the import again matches entries to their games by `legacy_key` and fills only the
+save backup settings, through the import review. It creates no game, session or offset again.
+
+**Overlaps.** The imported session belongs to a game that the import creates, so it never overlaps an existing
+session. If a later importer adds to an existing game, an overlapping last session is not created and its length goes
+into `imported_seconds` instead, so the total stays `TotalPlay` ([ADR 0027]).
 
 ## `settings.json` → settings and themes
 
 | v2 key                         | Target                                    | Notes                                                                 |
 |--------------------------------|-------------------------------------------|-----------------------------------------------------------------------|
-| `Start with System`            | `startup.launch_on_login`                 | The importer also offers to delete the old `Startup\Gameplay Time Tracker.lnk`, which would otherwise start the old app |
-| `SteamGridDB API key`          | OS credential store                       | Never written to the database                                         |
+| `Start with System`            | `startup.launch_on_login`                 | Only from the default location on Windows; skipped from a picked folder. After the import, on Windows, a native dialog offers to delete the old `Startup\Gameplay Time Tracker.lnk`, which would otherwise start the old app |
+| `SteamGridDB API key`          | OS credential store                       | Only if no key is stored yet, and only after the format check of `secrets_sgdb_key_set`. Never written to the database, a log or the summary |
 | `Dont Show API Key prompt`     | dropped                                   |                                                                       |
 | `Prefer SteamGridDB Image`     | `assets.prefer_sgdb`                      |                                                                       |
-| `Quick Add`                    | `games.quick_add`                         |                                                                       |
+| `Quick Add`                    | dropped                                   | The add flow has no edit step, so the setting has nothing to do       |
 | `Performance Mode`             | `ui.reduced_motion`                       |                                                                       |
 | `Backup On Exit`               | `data.backup_db_on_exit`                  |                                                                       |
 | `Display Type`                 | `ui.layout`                               | Serialized as a number: `0` horizontal, `1` vertical, `2` compact      |
@@ -173,7 +201,15 @@ and test the importer against each of them. The fixtures should include:
   zones, both of which must give the same `legacy_key`
 - a `data.json` with no `TotalPlay`, to test the "download v2.0.0" message
 - a `settings.json` that does not match the v2.0.0 format, to test that the games still import
+- hostile values: an `exePath` that is a UNC path, a device path, relative, or holds control or bidi characters;
+  `arguments` with a line break; a 16 MiB + 1 byte file; wrong JSON types; negative or huge `TotalPlay`; a
+  `lastPlayDate` far in the future; a game name with control characters
+- a `settings.json` with an SGDB key, imported with and without a key already stored
 
 [ADR 0009]: decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: decisions/0010-rankings-count-every-source.md
+[ADR 0014]: decisions/0014-file-paths-from-native-pickers.md
 [ADR 0017]: decisions/0017-built-in-dark-and-light-themes.md
+[ADR 0018]: decisions/0018-launch-confirmations.md
+[ADR 0020]: decisions/0020-sgdb-images-and-game-identity.md
+[ADR 0027]: decisions/0027-v2-importer-in-m3.md

@@ -139,6 +139,8 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop))                                           |
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
+| Stats          | A select for `stats.week_start`                                                                        |
+| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import asks in a native dialog before it writes ([ADR 0024], [ADR 0027]). The section shows the import summary afterwards |
 
 The theme picker and the layout radios are controlled: they show the stored value, so a choice that the core refuses
 leaves them as they were.
@@ -158,10 +160,33 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   SteamGridDB*. With a key, a **SteamGridDB match** part searches by name, shows the candidates with their year and
   verified flag, and sets the game's SGDB ID only after the user confirms the wrong-pick warning. Pickers open from
   Rust, so the page sends no path. The page reloads the game on `assets-changed`.
+- **Sessions.** The game's sessions, newest first (`sessions_list`, paged), with their source, start, end and length;
+  a running one shows its live clock. **Add session** takes a start (date and time, in whole minutes) and a length,
+  and calls `sessions_add_manual`. A `session.overlap` error shows the overlapping session's times under the form.
+  **Delete** asks in the page first and is not offered for a running session ([ADR 0025]). The part reloads on
+  `games-changed`.
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
 keys, Home and End move between enabled items, Escape closes it and returns the focus to the button.
+
+## Stats page (desktop)
+
+The `stats` route (`apps/desktop/src/stats/`) shows the all-time totals (`stats_totals`, plus the running clocks) and
+a daily bar chart for a range: a week (from `stats.week_start`), a month or a year, with previous and next buttons and
+a filter for one game. It calls `stats_daily` with the zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`
+([ADR 0022]), and fetches again on `session-started`, `session-ended` and `games-changed`, and every minute while a
+session runs.
+
+The chart is an SVG that the component renders itself, with no chart library ([ADR 0023]):
+
+- Geometry is in SVG attributes, colors in classes of the component's style block, and every color is a token that
+  the contrast table already covers: bars in `progressStart`, axis and labels in `textMuted`, today's label in
+  `text`, all on `background` or `surface`. No grid lines, gradients, opacity or hover fills.
+- The `<svg>` has `role="img"` and is labelled by the figure's caption (range and total). It is not a tab stop. Each
+  bar has a `<title>`.
+- **Show as table** (a `<details>`) holds a `<table>` with one row per day and a total row: the text alternative,
+  and the way to read the data with the keyboard.
 
 ## Security rules
 
@@ -210,3 +235,8 @@ keys, Home and End move between enabled items, Escape closes it and returns the 
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
+[ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md
+[ADR 0023]: ../decisions/0023-stats-chart-svg-without-a-library.md
+[ADR 0024]: ../decisions/0024-export-format-and-import-safety-in-m3.md
+[ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md
+[ADR 0027]: ../decisions/0027-v2-importer-in-m3.md

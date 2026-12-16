@@ -27,5 +27,11 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
 | 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted |
 | 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted |
+| 0022 | [Stats split sessions into local days with `jiff`; a day runs from one local date start to the next](0022-time-zones-and-dst-for-stats.md) | Accepted |
+| 0023 | [The stats chart is an SVG that Vue renders, with a table as its text alternative](0023-stats-chart-svg-without-a-library.md) | Accepted |
+| 0024 | [The export format, and what an import may do before the M4 review](0024-export-format-and-import-safety-in-m3.md) | Accepted |
+| 0025 | [Manual sessions, the overlap rule, and deleting sessions](0025-manual-sessions-and-session-deletion.md) | Accepted |
+| 0026 | [Database backups: `VACUUM INTO` a private temporary file, then rename; at most one a day, on exit](0026-database-backup.md) | Accepted |
+| 0027 | [The v2 importer in M3: no save paths, no images, checked paths, and a library banner instead of a wizard](0027-v2-importer-in-m3.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.
