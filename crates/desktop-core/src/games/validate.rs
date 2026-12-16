@@ -33,6 +33,7 @@ use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use super::NoFolderReason;
 use crate::error::{CoreError, CoreResult};
 use crate::model::{LaunchKind, MatcherKind};
 
@@ -371,6 +372,8 @@ fn is_valid_scheme(scheme: &str) -> bool {
 /// - `exe_name`: a file name of 1 to [`MAX_EXE_NAME_CHARS`] characters, without `/` or `\`
 /// - `exe_path`: an absolute path (see [`absolute_path`]) of at most [`MAX_MATCHER_VALUE_CHARS`]
 ///   characters
+/// - `exe_folder`: the same as `exe_path`, and not a root or a drive root, which would match every
+///   process
 /// - `cmdline_contains`: [`MIN_CMDLINE_CHARS`] to [`MAX_MATCHER_VALUE_CHARS`] characters after
 ///   trimming
 ///
@@ -401,6 +404,15 @@ fn matcher_on(kind: MatcherKind, value: &str, platform: Platform) -> CoreResult<
         MatcherKind::ExePath => {
             absolute_path_on("value", value, MAX_MATCHER_VALUE_CHARS, platform)?;
         }
+        MatcherKind::ExeFolder => {
+            absolute_path_on("value", value, MAX_MATCHER_VALUE_CHARS, platform)?;
+            if path_parts(value, platform).1.is_empty() {
+                return Err(CoreError::invalid_field(
+                    "value",
+                    "A whole drive cannot be a game's folder: every program would match",
+                ));
+            }
+        }
         MatcherKind::CmdlineContains => {
             let chars = value.chars().count();
             if chars < MIN_CMDLINE_CHARS {
@@ -419,6 +431,103 @@ fn matcher_on(kind: MatcherKind, value: &str, platform: Platform) -> CoreResult<
         }
     }
     Ok(value.to_owned())
+}
+
+/// The drive letter (Windows, upper-case) and the non-empty components of a path, for folder
+/// comparisons. Lexical: `.` and `..` are components like any other.
+fn path_parts(path: &str, platform: Platform) -> (Option<char>, Vec<&str>) {
+    match platform {
+        Platform::Unix => (None, path.split('/').filter(|c| !c.is_empty()).collect()),
+        Platform::Windows => {
+            let bytes = path.as_bytes();
+            let (drive, rest) =
+                if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                    // Two ASCII bytes: slicing after them is on a character boundary.
+                    (Some(char::from(bytes[0].to_ascii_uppercase())), &path[2..])
+                } else {
+                    (None, path)
+                };
+            (
+                drive,
+                rest.split(is_windows_separator)
+                    .filter(|c| !c.is_empty())
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// The top-level Linux folders whose programs are never one game's (desktop.md § Matchers).
+const UNIX_SYSTEM_FOLDERS: &[&str] = &["usr", "bin", "sbin", "lib", "lib64", "etc"];
+
+fn is_program_files(component: &str) -> bool {
+    component.eq_ignore_ascii_case("Program Files")
+        || component.eq_ignore_ascii_case("Program Files (x86)")
+}
+
+/// Why `folder` is too broad to be a game's default `exe_folder` matcher (ADR 0015), or `None` if
+/// it is not. `home` is the user's home folder. Text only: the file system is not touched.
+pub(super) fn folder_too_broad(folder: &str, home: Option<&str>) -> Option<NoFolderReason> {
+    folder_too_broad_on(folder, home, Platform::NATIVE)
+}
+
+fn folder_too_broad_on(
+    folder: &str,
+    home: Option<&str>,
+    platform: Platform,
+) -> Option<NoFolderReason> {
+    let (_, parts) = path_parts(folder, platform);
+    if parts.is_empty() {
+        return Some(NoFolderReason::Root);
+    }
+    if home.is_some_and(|home| same_folder_on(folder, home, platform)) {
+        return Some(NoFolderReason::Home);
+    }
+    match platform {
+        Platform::Unix => {
+            if UNIX_SYSTEM_FOLDERS.contains(&parts[0]) {
+                return Some(NoFolderReason::System);
+            }
+        }
+        Platform::Windows => {
+            if parts[0].eq_ignore_ascii_case("windows") {
+                return Some(NoFolderReason::System);
+            }
+            if parts.len() == 1 && is_program_files(parts[0]) {
+                return Some(NoFolderReason::ProgramFiles);
+            }
+        }
+    }
+    // A Wine prefix's C: drive, wherever the prefix is.
+    if let Some(at) = parts.iter().position(|c| c.eq_ignore_ascii_case("drive_c")) {
+        let inside = &parts[at + 1..];
+        match inside {
+            [] => return Some(NoFolderReason::Root),
+            [first, ..] if first.eq_ignore_ascii_case("windows") => {
+                return Some(NoFolderReason::System);
+            }
+            [only] if is_program_files(only) => return Some(NoFolderReason::ProgramFiles),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether two folders are the same, compared by components: separators at the end and repeated
+/// separators do not count, and on Windows `/` counts as `\` and case is ignored.
+pub(super) fn same_folder(a: &str, b: &str) -> bool {
+    same_folder_on(a, b, Platform::NATIVE)
+}
+
+fn same_folder_on(a: &str, b: &str, platform: Platform) -> bool {
+    let (drive_a, parts_a) = path_parts(a, platform);
+    let (drive_b, parts_b) = path_parts(b, platform);
+    drive_a == drive_b
+        && parts_a.len() == parts_b.len()
+        && parts_a
+            .iter()
+            .zip(&parts_b)
+            .all(|(x, y)| same_with(x, y, platform.ignores_case()))
 }
 
 /// Whether two matcher values are the same on this platform: ignoring case on Windows, whose file
@@ -746,9 +855,10 @@ mod tests {
             for kind in [
                 MatcherKind::ExeName,
                 MatcherKind::ExePath,
+                MatcherKind::ExeFolder,
                 MatcherKind::CmdlineContains,
             ] {
-                let value = if kind == MatcherKind::ExePath {
+                let value = if matches!(kind, MatcherKind::ExePath | MatcherKind::ExeFolder) {
                     format!("/g/{text}")
                 } else {
                     text.clone()
@@ -972,6 +1082,88 @@ mod tests {
         }
         assert!(matcher_on(MatcherKind::ExePath, r"\\host\s\a.exe", Platform::Windows).is_err());
         assert!(matcher_on(MatcherKind::ExePath, r"C:\a.exe:ads", Platform::Windows).is_err());
+    }
+
+    #[test]
+    fn an_exe_folder_is_an_absolute_path_that_is_not_a_root() {
+        let unix = |v: &str| matcher_on(MatcherKind::ExeFolder, v, Platform::Unix);
+        let windows = |v: &str| matcher_on(MatcherKind::ExeFolder, v, Platform::Windows);
+        assert_eq!(unix(" /games/foo/ ").ok().as_deref(), Some("/games/foo/"));
+        assert!(windows(r"C:\Games\Foo").is_ok());
+        assert!(windows("C:/Games/Foo/").is_ok());
+        for bad in ["", "games/foo", "/", "//"] {
+            assert!(unix(bad).is_err(), "{bad:?}");
+        }
+        for bad in [r"C:\", "C:/", r"\\nas\games\foo", r"Games\Foo"] {
+            assert!(windows(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn folders_that_are_too_broad_get_no_folder_matcher() {
+        use NoFolderReason::{Home, ProgramFiles, Root, System};
+        let unix = |f: &str| folder_too_broad_on(f, Some("/home/me"), Platform::Unix);
+        let windows = |f: &str| folder_too_broad_on(f, Some(r"C:\Users\Me"), Platform::Windows);
+
+        for (folder, reason) in [
+            ("/", Some(Root)),
+            ("/home/me", Some(Home)),
+            ("/home/me/", Some(Home)),
+            ("/usr/bin", Some(System)),
+            ("/usr/games", Some(System)),
+            ("/bin", Some(System)),
+            ("/etc/foo", Some(System)),
+            ("/games/pfx/drive_c", Some(Root)),
+            ("/games/pfx/drive_c/windows/system32", Some(System)),
+            ("/games/pfx/drive_c/Program Files (x86)", Some(ProgramFiles)),
+            ("/games/pfx/drive_c/program files", Some(ProgramFiles)),
+            // Fine: a game's own folder, at any depth.
+            (
+                "/games/pfx/drive_c/Program Files (x86)/EA GAMES/NFSU2",
+                None,
+            ),
+            ("/home/me/Games/Foo", None),
+            ("/mnt/data/Games/Cyberpunk 2077", None),
+            ("/opt/foo", None),
+            ("/usrlocal/foo", None),
+        ] {
+            assert_eq!(unix(folder), reason, "{folder}");
+        }
+        for (folder, reason) in [
+            (r"C:\", Some(Root)),
+            ("D:", Some(Root)),
+            (r"c:\users\me", Some(Home)),
+            (r"C:\Windows\System32", Some(System)),
+            (r"C:\Program Files", Some(ProgramFiles)),
+            ("C:/Program Files (x86)/", Some(ProgramFiles)),
+            (r"C:\Program Files (x86)\Steam\steamapps\common\Foo", None),
+            (r"D:\Games\Foo", None),
+        ] {
+            assert_eq!(windows(folder), reason, "{folder}");
+        }
+        assert_eq!(folder_too_broad_on("/home/me", None, Platform::Unix), None);
+    }
+
+    #[test]
+    fn folders_compare_by_components_and_the_case_rule() {
+        assert!(same_folder_on("/games/foo", "/games/foo/", Platform::Unix));
+        assert!(same_folder_on("/games//foo", "/games/foo", Platform::Unix));
+        assert!(!same_folder_on("/games/foo", "/games/Foo", Platform::Unix));
+        assert!(!same_folder_on(
+            "/games/foo",
+            "/games/foo/bar",
+            Platform::Unix
+        ));
+        assert!(same_folder_on(
+            r"C:\Games\Foo",
+            "c:/games/foo/",
+            Platform::Windows
+        ));
+        assert!(!same_folder_on(
+            r"C:\Games\Foo",
+            r"D:\Games\Foo",
+            Platform::Windows
+        ));
     }
 
     #[test]

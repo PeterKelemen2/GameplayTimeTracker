@@ -439,6 +439,84 @@ async fn one_default_launch_config_per_game() {
 }
 
 #[tokio::test]
+async fn migration_3_keeps_every_matcher_and_allows_exe_folder() {
+    // ADR 0015: the CHECK list of game_processes.match_kind is changed by rebuilding the table.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = open(&dir.path().join("gtt.db")).await.expect("open");
+    MIGRATOR.run_to(2, &pool).await.expect("migrate to 2");
+
+    let user = LocalUserId::generate();
+    sqlx::query("INSERT INTO local_users (id, created_at) VALUES (?1, 0)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("user");
+    let game = GameId::generate();
+    sqlx::query("INSERT INTO game (id, name, added_by_id, created_at) VALUES (?1, 'Game', ?2, 0)")
+        .bind(game)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("game");
+    let insert = |kind: &'static str, value: &'static str| {
+        sqlx::query(
+            "INSERT INTO game_processes (id, game_id, match_kind, value) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(MatcherId::generate())
+        .bind(game)
+        .bind(kind)
+        .bind(value)
+    };
+    for (kind, value) in [
+        ("exe_name", "Game.exe"),
+        ("exe_path", "/g/Game.exe"),
+        ("cmdline_contains", "-game"),
+    ] {
+        insert(kind, value).execute(&pool).await.expect("matcher");
+    }
+    assert_rejected(
+        &pool,
+        insert("exe_folder", "/g"),
+        "exe_folder before migration 3",
+    )
+    .await;
+    let before: Vec<(MatcherId, String, String)> =
+        sqlx::query_as("SELECT id, match_kind, value FROM game_processes ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("before");
+
+    migrate(&pool).await.expect("migrate");
+    let after: Vec<(MatcherId, String, String)> =
+        sqlx::query_as("SELECT id, match_kind, value FROM game_processes ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("after");
+    assert_eq!(after, before, "every row is kept");
+    insert("exe_folder", "/g")
+        .execute(&pool)
+        .await
+        .expect("exe_folder");
+    assert_rejected(
+        &pool,
+        insert("exe_name", "Game.exe"),
+        "the unique index is back",
+    )
+    .await;
+    assert_rejected(
+        &pool,
+        insert("exe_glob", "*"),
+        "the CHECK list is still there",
+    )
+    .await;
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .expect("foreign key check");
+    assert!(fk.is_empty(), "{fk:?}");
+}
+
+#[tokio::test]
 async fn matchers_are_unique_per_game_kind_and_value() {
     let core = Core::open_in_memory().await.expect("open");
     let game = insert_game(&core, "Game").await;

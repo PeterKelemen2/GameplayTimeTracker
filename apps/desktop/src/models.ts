@@ -6,6 +6,7 @@ export type {
   LaunchKind,
   Matcher,
   MatcherKind,
+  NoFolderReason,
   Session_Serialize as Session,
   Value,
 } from './bindings'

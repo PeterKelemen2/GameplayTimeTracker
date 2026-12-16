@@ -33,6 +33,7 @@ export const detail = (overrides: Partial<GameDetail> = {}): GameDetail => ({
   ...game(),
   launch_configs: [launchConfig()],
   matchers: [matcher()],
+  no_folder_reason: null,
   ...overrides,
 })
 

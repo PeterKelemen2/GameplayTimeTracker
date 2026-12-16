@@ -10,6 +10,8 @@
 //! - the read happens only for processes new to the cache, by PID, never as a bulk refresh;
 //! - the command line is read only while it is needed (see [`CachedSource::new`]), and when it
 //!   becomes needed it is read once for the processes already cached;
+//! - on Linux, the Linux path of a Wine process (its drive-letter `argv[0]` resolved through the
+//!   prefix's `dosdevices`, ADR 0015) is found once per process, and only while paths are needed;
 //! - processes that are gone leave the cache.
 //!
 //! The OS access itself is behind [`ProcessTable`], so these rules are unit-tested with a fake.
@@ -17,7 +19,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::source::{ProcessInfo, ProcessSource, SourceError, file_name};
+use super::source::{
+    Needs, ProcessInfo, ProcessSource, SourceError, file_name, linux_argv0_path, wine_drive_path,
+    wine_to_linux,
+};
 
 /// One process as the OS lists it on every poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +61,14 @@ pub trait ProcessTable: Send + 'static {
     /// Reads, for each PID, the executable path (if `exe`) and the command line (if `cmd`), and
     /// appends one entry per process that still exists to `out`.
     fn details(&mut self, pids: &[u32], exe: bool, cmd: bool, out: &mut Vec<ProcessDetails>);
+
+    /// The Linux folder that the Wine drive letter `drive` (lower-case) stands for in the prefix
+    /// of process `pid`: `<prefix>/dosdevices/<drive>:`, resolved. `None` where there is no Wine
+    /// (the default), or when the prefix or the drive cannot be found.
+    fn wine_drive(&mut self, pid: u32, drive: char) -> Option<String> {
+        let _ = (pid, drive);
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -66,6 +79,11 @@ struct Entry {
     exe_name: Option<Arc<str>>,
     argv0: Option<Arc<str>>,
     argv0_name: Option<Arc<str>>,
+    /// `argv[0]` when it is an absolute Linux path.
+    argv0_path: Option<Arc<str>>,
+    /// The converted path of a Wine drive-letter `argv[0]`. `None`: not looked up yet.
+    /// `Some(None)`: looked up and not found, or `argv[0]` is no drive-letter path.
+    wine_path: Option<Option<Arc<str>>>,
     /// `None`: never read. `Some(None)`: read, but unreadable or empty.
     cmdline: Option<Option<Arc<str>>>,
 }
@@ -76,6 +94,13 @@ impl Entry {
         self.cmdline = Some((!joined.is_empty()).then(|| Arc::from(joined)));
         if let Some(argv0) = args.first().filter(|a| !a.is_empty()) {
             self.argv0_name = file_name(argv0).map(Arc::from);
+            self.argv0_path = linux_argv0_path(argv0).map(Arc::from);
+            // A drive-letter argv[0] waits for the prefix lookup; anything else has no Wine path.
+            self.wine_path = if wine_drive_path(argv0).is_some() {
+                None
+            } else {
+                Some(None)
+            };
             self.argv0 = Some(Arc::from(argv0.as_str()));
         }
     }
@@ -90,6 +115,8 @@ pub struct CacheStats {
     pub exe_reads: u64,
     /// Processes whose command line was read, in total.
     pub cmd_reads: u64,
+    /// Wine processes whose prefix was looked up, in total.
+    pub wine_reads: u64,
 }
 
 /// A [`ProcessSource`] that caches per-process details over a [`ProcessTable`].
@@ -106,9 +133,11 @@ pub struct CachedSource<T> {
 
 impl<T: ProcessTable> CachedSource<T> {
     /// `cmd_for_argv0`: read the command line of every new process even while no
-    /// `cmdline_contains` matcher needs it, because `argv[0]` comes from it. True on Linux, where
-    /// it is a cheap file read and Proton/Wine games are recognised by their `argv[0]`. False on
-    /// Windows, where it means reading another process's memory and the image path is reliable.
+    /// `cmdline_contains` matcher needs it, because `argv[0]` comes from it, and convert the
+    /// drive-letter `argv[0]` of Wine processes to Linux paths while paths are needed. True on
+    /// Linux, where it is a cheap file read and Proton/Wine games are recognised by their
+    /// `argv[0]`. False on Windows, where it means reading another process's memory and the image
+    /// path is reliable.
     #[must_use]
     pub fn new(table: T, cmd_for_argv0: bool) -> Self {
         Self {
@@ -132,7 +161,8 @@ impl<T: ProcessTable> CachedSource<T> {
         &self.table
     }
 
-    fn snapshot_inner(&mut self, need_cmdline: bool) -> Result<Vec<ProcessInfo>, SourceError> {
+    fn snapshot_inner(&mut self, needs: Needs) -> Result<Vec<ProcessInfo>, SourceError> {
+        let need_cmdline = needs.cmdline;
         self.table.list(&mut self.listed)?;
         if self.listed.is_empty() {
             return Err(SourceError::Empty);
@@ -188,6 +218,8 @@ impl<T: ProcessTable> CachedSource<T> {
                     exe_name,
                     argv0: None,
                     argv0_name: None,
+                    argv0_path: None,
+                    wine_path: None,
                     cmdline: None,
                 };
                 if let Some(cmd) = d.cmd {
@@ -209,6 +241,10 @@ impl<T: ProcessTable> CachedSource<T> {
             }
         }
 
+        if needs.paths && self.cmd_for_argv0 {
+            self.resolve_wine_paths(generation);
+        }
+
         self.cache.retain(|_, e| e.generation == generation);
         self.stats.cached = self.cache.len();
 
@@ -225,6 +261,13 @@ impl<T: ProcessTable> CachedSource<T> {
                 exe_name: e.exe_name.clone(),
                 argv0: e.argv0.clone(),
                 argv0_name: e.argv0_name.clone(),
+                argv0_path: e.argv0_path.clone().or_else(|| {
+                    if needs.paths {
+                        e.wine_path.clone().flatten()
+                    } else {
+                        None
+                    }
+                }),
                 cmdline: if need_cmdline {
                     e.cmdline.clone().flatten()
                 } else {
@@ -236,9 +279,30 @@ impl<T: ProcessTable> CachedSource<T> {
     }
 }
 
+impl<T: ProcessTable> CachedSource<T> {
+    /// Converts the drive-letter `argv[0]` of every cached process of this generation that has not
+    /// been looked up yet. Each process is looked up once; a failure is cached too.
+    fn resolve_wine_paths(&mut self, generation: u64) {
+        let pending: Vec<((u32, u64), Arc<str>)> = self
+            .cache
+            .iter()
+            .filter(|(_, e)| e.generation == generation && e.wine_path.is_none())
+            .filter_map(|(key, e)| e.argv0.clone().map(|argv0| (*key, argv0)))
+            .collect();
+        for (key, argv0) in pending {
+            let table = &mut self.table;
+            let path = wine_to_linux(&argv0, |drive| table.wine_drive(key.0, drive));
+            self.stats.wine_reads += 1;
+            if let Some(entry) = self.cache.get_mut(&key) {
+                entry.wine_path = Some(path.map(Arc::from));
+            }
+        }
+    }
+}
+
 impl<T: ProcessTable> ProcessSource for CachedSource<T> {
-    fn snapshot(&mut self, need_cmdline: bool) -> Result<Vec<ProcessInfo>, SourceError> {
-        self.snapshot_inner(need_cmdline)
+    fn snapshot(&mut self, needs: Needs) -> Result<Vec<ProcessInfo>, SourceError> {
+        self.snapshot_inner(needs)
     }
 }
 
@@ -278,6 +342,9 @@ mod tests {
         procs: Vec<FakeProc>,
         exe_reads: Vec<u32>,
         cmd_reads: Vec<u32>,
+        /// `(pid, drive)` → the drive's Linux folder, for [`ProcessTable::wine_drive`].
+        drives: Vec<(u32, char, &'static str)>,
+        wine_reads: Vec<(u32, char)>,
     }
 
     impl ProcessTable for FakeTable {
@@ -311,6 +378,14 @@ mod tests {
                 });
             }
         }
+
+        fn wine_drive(&mut self, pid: u32, drive: char) -> Option<String> {
+            self.wine_reads.push((pid, drive));
+            self.drives
+                .iter()
+                .find(|(p, d, _)| *p == pid && *d == drive)
+                .map(|(_, _, target)| (*target).to_owned())
+        }
     }
 
     fn source(procs: Vec<FakeProc>, cmd_for_argv0: bool) -> CachedSource<FakeTable> {
@@ -324,7 +399,19 @@ mod tests {
     }
 
     fn snap(src: &mut CachedSource<FakeTable>, need_cmdline: bool) -> Vec<ProcessInfo> {
-        src.snapshot(need_cmdline).unwrap_or_default()
+        src.snapshot(Needs {
+            cmdline: need_cmdline,
+            paths: false,
+        })
+        .unwrap_or_default()
+    }
+
+    fn snap_paths(src: &mut CachedSource<FakeTable>) -> Vec<ProcessInfo> {
+        src.snapshot(Needs {
+            cmdline: false,
+            paths: true,
+        })
+        .unwrap_or_default()
     }
 
     #[test]
@@ -478,6 +565,97 @@ mod tests {
     #[test]
     fn an_empty_list_is_an_error() {
         let mut src = source(vec![], false);
-        assert_eq!(src.snapshot(false), Err(SourceError::Empty));
+        assert_eq!(src.snapshot(Needs::NONE), Err(SourceError::Empty));
+    }
+
+    fn wine_proc(pid: u32, argv0: &'static str) -> FakeProc {
+        proc(
+            pid,
+            1,
+            Some("/usr/lib/wine/x86_64-unix/wine-preloader"),
+            &[argv0],
+        )
+    }
+
+    #[test]
+    fn wine_paths_are_looked_up_once_and_only_while_needed() {
+        let mut src = source(
+            vec![
+                wine_proc(1, r"C:\Program Files (x86)\EA GAMES\NFSU2\SPEED2.EXE"),
+                proc(2, 1, Some("/usr/bin/bash"), &["bash"]),
+                wine_proc(3, "/games/old-wine/drive_c/Foo/Foo.exe"),
+                wine_proc(4, "REDEngineErrorReporter.exe"),
+            ],
+            true,
+        );
+        src.table.drives = vec![(1, 'c', "/games/nfsu2/drive_c")];
+
+        // No path matcher: no lookup, and no converted path. A Linux argv[0] is always a path.
+        let out = snap(&mut src, false);
+        assert!(src.table().wine_reads.is_empty());
+        assert_eq!(out[0].argv0_path, None);
+        assert_eq!(
+            out[2].argv0_path.as_deref(),
+            Some("/games/old-wine/drive_c/Foo/Foo.exe")
+        );
+
+        // A path matcher appears: one lookup for the one drive-letter process.
+        let out = snap_paths(&mut src);
+        assert_eq!(src.table().wine_reads, vec![(1, 'c')]);
+        assert_eq!(
+            out[0].argv0_path.as_deref(),
+            Some("/games/nfsu2/drive_c/Program Files (x86)/EA GAMES/NFSU2/SPEED2.EXE")
+        );
+        assert_eq!(out[1].argv0_path, None, "bash has no Linux argv[0] path");
+        assert_eq!(out[3].argv0_path, None, "a bare file name has no path");
+        snap_paths(&mut src);
+        snap_paths(&mut src);
+        assert_eq!(src.table().wine_reads, vec![(1, 'c')], "cached");
+        assert_eq!(src.stats().wine_reads, 1);
+    }
+
+    #[test]
+    fn a_failed_wine_lookup_is_cached() {
+        let mut src = source(vec![wine_proc(1, r"Q:\Foo\Foo.exe")], true);
+        let out = snap_paths(&mut src);
+        assert_eq!(out[0].argv0_path, None);
+        snap_paths(&mut src);
+        assert_eq!(src.table().wine_reads, vec![(1, 'q')]);
+    }
+
+    #[test]
+    fn a_wine_process_that_becomes_the_game_is_looked_up_again() {
+        // Wine starts the game under the loader's own argv[0], then renames the process
+        // (case 7 run 3 and the AC Revelations GTT test): the stamp changes.
+        let mut p = proc(
+            1,
+            1,
+            Some("/usr/lib/wine/x86_64-unix/wine"),
+            &["/usr/lib/wine/x86_64-unix/wine"],
+        );
+        p.stamp = 1;
+        let mut src = source(vec![p], true);
+        src.table.drives = vec![(1, 'c', "/pfx/drive_c")];
+        let out = snap_paths(&mut src);
+        assert_eq!(out[0].argv0_name.as_deref(), Some("wine"));
+
+        let mut p = wine_proc(1, "C:/Games/AC/ACRSP.exe");
+        p.stamp = 2;
+        src.table.procs = vec![p];
+        let out = snap_paths(&mut src);
+        assert_eq!(out[0].argv0_name.as_deref(), Some("ACRSP.exe"));
+        assert_eq!(
+            out[0].argv0_path.as_deref(),
+            Some("/pfx/drive_c/Games/AC/ACRSP.exe")
+        );
+    }
+
+    #[test]
+    fn windows_mode_never_looks_up_wine_paths() {
+        let mut src = source(vec![wine_proc(1, r"C:\Games\Foo.exe")], false);
+        src.table.drives = vec![(1, 'c', "/x")];
+        let out = src.snapshot(Needs::ALL).unwrap_or_default();
+        assert_eq!(out[0].argv0_path, None);
+        assert!(src.table().wine_reads.is_empty());
     }
 }

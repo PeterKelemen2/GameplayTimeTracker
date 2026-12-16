@@ -136,7 +136,7 @@ trait:
 ### Matchers
 
 The tracker matches each process against `game_processes` rows. Each row is a matcher
-([ADR 0015] for the kinds, the defaults and the Wine rules):
+([ADR 0015] for the kinds, the defaults and the Wine rules, [ADR 0016] for the order):
 
 | Matcher kind       | UI label              | Matches when                                                               |
 |--------------------|-----------------------|----------------------------------------------------------------------------|
@@ -162,22 +162,33 @@ The tracker matches each process against `game_processes` rows. Each row is a ma
 **Letter case.** On Windows, all names and paths compare without regard to case. On Linux they compare exactly, except
 names and paths that come from a drive-letter `argv[0]`: Wine ignores case, so these compare without regard to case.
 
-**Path and folder matches come first.** For each process, the tracker first collects the games that match by
-`exe_path` or `exe_folder`. If there is at least one, only those games count for that process. Otherwise the games that
-match by `exe_name` or `cmdline_contains` count. So two copies of a game in different folders count separately, and
-`exe_name` still matches when no path can be read (a protected process on Windows).
+**The most specific match wins.** For each process, the tracker takes the first of these that matches at least one
+game, and only those games count for the process:
+
+1. `exe_path`
+2. `exe_folder`, the deepest matching folder only
+3. `exe_name` and `cmdline_contains`
+
+So two copies of a game in different folders count separately, a game in a subfolder of another game's folder keeps
+its own processes, and `exe_name` still matches when no path can be read (a protected process on Windows). Games with
+the same path or the same folder all count.
 
 **Default matchers.** Adding a game from an executable gives it two matchers: `exe_name` with the file name, and
 `exe_folder` with the folder of the file. The exe that a user picks is often a stub that starts the real game from the
-same folder or a folder below it, and the folder matcher catches both. There is no default folder matcher when the
-folder is too broad, and the game page says why:
+same folder or a folder below it, and the folder matcher catches both. On Linux, both values have symbolic links
+resolved, as `/proc/<pid>/exe` has; the launch config keeps the path as picked.
+
+If another game already has that folder as its `exe_folder`, the new game gets an `exe_path` matcher with the file's
+path instead. It wins over the other game's folder, so two games in one folder are tracked separately.
+
+There is no default folder matcher when the folder is too broad. The game page says why, and also when the game shares
+its folder:
 
 - a file-system root, a drive root, or a Wine prefix's `drive_c`
 - the user's home folder
 - a folder inside `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/etc` on Linux, or inside a `windows` folder at the top
   of a drive or of a `drive_c`
 - a `Program Files` or `Program Files (x86)` folder itself
-- a folder that contains, or is inside, another game's `exe_folder` value
 
 `cmdline_contains` is never a default. On Linux the launch processes of Steam, Heroic and Lutris carry the game's path
 in their command lines, and they start before the game.
@@ -185,7 +196,8 @@ in their command lines, and they start before the game.
 Limits keep the matcher index small, so a hostile page cannot slow every poll: at most 32 matchers and 16 launch
 configs per game, at most 64 `cmdline_contains` matchers in total, and at most 1024 characters per matcher value. A
 `cmdline_contains` value needs at least 3 characters. An `exe_path` or `exe_folder` value gets the same text checks as
-a launch target ([§ Webview hardening](#webview-hardening)).
+a launch target ([§ Webview hardening](#webview-hardening)), and an `exe_folder` value cannot be a root or a drive root,
+which would match every process.
 
 The tracker keeps an index of the matchers, and rebuilds it on `games-changed`:
 
@@ -500,3 +512,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
 [ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
+[ADR 0016]: ../decisions/0016-most-specific-matcher-wins.md

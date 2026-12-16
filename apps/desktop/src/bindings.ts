@@ -146,6 +146,12 @@ export type GameDetail_Deserialize = {
 	launch_configs: LaunchConfig_Deserialize[],
 	/**  Oldest first. */
 	matchers: Matcher[],
+	/**
+	 *  Set when the game has no `exe_folder` matcher and its default launch config's folder
+	 *  could not have one. `None` when it has one, when the user removed it from a folder that
+	 *  could have one, or when the default config is a URI.
+	 */
+	no_folder_reason?: NoFolderReason | null,
 };
 
 /**  One game with everything that belongs to it. */
@@ -161,6 +167,12 @@ export type GameDetail_Serialize = {
 	launch_configs: LaunchConfig_Serialize[],
 	/**  Oldest first. */
 	matchers: Matcher[],
+	/**
+	 *  Set when the game has no `exe_folder` matcher and its default launch config's folder
+	 *  could not have one. `None` when it has one, when the user removed it from a folder that
+	 *  could have one, or when the default config is a URI.
+	 */
+	no_folder_reason: NoFolderReason | null,
 };
 
 /**  A row of `game`. */
@@ -315,12 +327,14 @@ export type Matcher = {
 /**  A row of `game_processes` (a process matcher). */
 export type MatcherId = string;
 
-/**  How a process matcher compares (desktop.md § Tracking). */
+/**  How a process matcher compares (desktop.md § Matchers). */
 export type MatcherKind = 
 /**  The executable file name equals the value. Case-insensitive on Windows. */
 "exe_name" | 
 /**  The full executable path equals the value. */
 "exe_path" | 
+/**  The executable is in the folder or in a folder below it (ADR 0015). */
+"exe_folder" | 
 /**  The command line contains the value. */
 "cmdline_contains";
 
@@ -385,6 +399,28 @@ export type NewMatcher = {
 	kind: MatcherKind,
 	value: string,
 };
+
+/**
+ *  Why a game that starts an executable has no `exe_folder` matcher (desktop.md § Matchers, ADR
+ *  0015, ADR 0016). The game page shows it, so the user knows why the game matches on less.
+ */
+export type NoFolderReason = 
+/**  The folder is a file-system root, a drive root or a Wine prefix's `drive_c`. */
+"root" | 
+/**  The folder is the user's home folder. */
+"home" | 
+/**
+ *  The folder is inside a system folder (`/usr`, `/bin`, `C:\Windows`, a prefix's
+ *  `drive_c/windows`, …).
+ */
+"system" | 
+/**  The folder is a `Program Files` or `Program Files (x86)` folder itself. */
+"program_files" | 
+/**
+ *  Another game has this folder as its `exe_folder` matcher. This game matches on its program
+ *  path instead, which wins over the other game's folder.
+ */
+"shared_folder";
 
 /**  A row of `game_session`. */
 export type Session = Session_Serialize | Session_Deserialize;

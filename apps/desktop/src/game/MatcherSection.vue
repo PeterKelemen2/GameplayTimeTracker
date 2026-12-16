@@ -4,12 +4,12 @@ import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { ref } from 'vue'
 import { commands } from '../bindings'
 import { toIpcError, unwrap } from '../ipc'
-import type { Matcher } from '../models'
+import type { Matcher, NoFolderReason } from '../models'
 import { describeError } from './errors'
 import MatcherForm from './MatcherForm.vue'
-import { MATCHER_KINDS, matcherKindLabel } from './matcherKinds'
+import { MATCHER_KINDS, NO_FOLDER_MESSAGES, matcherKindLabel } from './matcherKinds'
 
-defineProps<{ gameId: string; matchers: Matcher[] }>()
+defineProps<{ gameId: string; matchers: Matcher[]; noFolderReason: NoFolderReason | null }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const editingId = ref<string | null>(null)
@@ -39,7 +39,7 @@ async function remove(matcher: Matcher): Promise<void> {
     <h2 id="matchers-title">Process matchers</h2>
     <p>
       GTT counts a game as running while a program on your PC matches one of these rules. A game
-      with no matcher is not tracked. A rule can match in three ways:
+      with no matcher is not tracked. A rule can match in four ways:
     </p>
     <dl class="kinds">
       <template v-for="(kind, key) in MATCHER_KINDS" :key="key">
@@ -48,10 +48,13 @@ async function remove(matcher: Matcher): Promise<void> {
       </template>
     </dl>
     <p>
-      Windows games run through Wine or Proton may not show up under their own name on Linux. If
-      such a game is not tracked, add a <strong>Command line contains</strong> matcher with the name
-      of its <code>.exe</code> file.
+      The most exact rule wins. If a program matches a <strong>Program path</strong> rule, only
+      those games count it. If not, the game with the deepest matching
+      <strong>Program folder</strong> counts it. Only a program that matches neither is counted by
+      name or command line. On Linux, Windows games that run through Wine or Proton match by their
+      <code>.exe</code> file, as on Windows.
     </p>
+    <p v-if="noFolderReason" class="notice">{{ NO_FOLDER_MESSAGES[noFolderReason] }}</p>
 
     <p v-if="matchers.length === 0" class="notice">
       This game has no process matcher, so GTT does not track it. Add one below.

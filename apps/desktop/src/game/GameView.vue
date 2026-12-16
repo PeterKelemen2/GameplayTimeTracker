@@ -35,6 +35,7 @@ const detail = useGameDetail(() => id.value)
         :key="`matchers-${detail.state.game.id}`"
         :game-id="detail.state.game.id"
         :matchers="detail.state.game.matchers"
+        :no-folder-reason="detail.state.game.no_folder_reason"
         @changed="detail.reload"
       />
       <LaunchConfigSection

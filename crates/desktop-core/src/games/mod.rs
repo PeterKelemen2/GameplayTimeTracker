@@ -91,6 +91,25 @@ pub struct GameSummary {
     pub created_at: Timestamp,
 }
 
+/// Why a game that starts an executable has no `exe_folder` matcher (desktop.md § Matchers, ADR
+/// 0015, ADR 0016). The game page shows it, so the user knows why the game matches on less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum NoFolderReason {
+    /// The folder is a file-system root, a drive root or a Wine prefix's `drive_c`.
+    Root,
+    /// The folder is the user's home folder.
+    Home,
+    /// The folder is inside a system folder (`/usr`, `/bin`, `C:\Windows`, a prefix's
+    /// `drive_c/windows`, …).
+    System,
+    /// The folder is a `Program Files` or `Program Files (x86)` folder itself.
+    ProgramFiles,
+    /// Another game has this folder as its `exe_folder` matcher. This game matches on its program
+    /// path instead, which wins over the other game's folder.
+    SharedFolder,
+}
+
 /// One game with everything that belongs to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GameDetail {
@@ -105,6 +124,10 @@ pub struct GameDetail {
     pub launch_configs: Vec<LaunchConfig>,
     /// Oldest first.
     pub matchers: Vec<Matcher>,
+    /// Set when the game has no `exe_folder` matcher and its default launch config's folder
+    /// could not have one. `None` when it has one, when the user removed it from a folder that
+    /// could have one, or when the default config is a URI.
+    pub no_folder_reason: Option<NoFolderReason>,
 }
 
 impl GameDetail {
@@ -112,6 +135,7 @@ impl GameDetail {
         summary: GameSummary,
         launch_configs: Vec<LaunchConfig>,
         matchers: Vec<Matcher>,
+        no_folder_reason: Option<NoFolderReason>,
     ) -> Self {
         Self {
             id: summary.id,
@@ -121,6 +145,7 @@ impl GameDetail {
             created_at: summary.created_at,
             launch_configs,
             matchers,
+            no_folder_reason,
         }
     }
 }
@@ -148,7 +173,78 @@ async fn load_detail(
         .ok_or_else(|| CoreError::not_found(Entity::Game, id))?;
     let launch_configs = launch_configs::list_in(conn, id).await?;
     let matchers = matchers::list_in(conn, id).await?;
-    Ok(GameDetail::new(summary, launch_configs, matchers))
+    let no_folder_reason = no_folder_reason_in(conn, id, &launch_configs, &matchers).await?;
+    Ok(GameDetail::new(
+        summary,
+        launch_configs,
+        matchers,
+        no_folder_reason,
+    ))
+}
+
+/// [`GameDetail::no_folder_reason`]: why the folder of the default launch config cannot be the
+/// game's `exe_folder` matcher, if the game has none.
+async fn no_folder_reason_in(
+    conn: &mut SqliteConnection,
+    id: GameId,
+    launch_configs: &[LaunchConfig],
+    matchers: &[Matcher],
+) -> CoreResult<Option<NoFolderReason>> {
+    if matchers.iter().any(|m| m.kind == MatcherKind::ExeFolder) {
+        return Ok(None);
+    }
+    let Some(folder) = launch_configs
+        .iter()
+        .find(|c| c.is_default && c.kind == LaunchKind::Executable)
+        .and_then(|c| Path::new(&c.target).parent())
+        .and_then(Path::to_str)
+    else {
+        return Ok(None);
+    };
+    if let Some(reason) = validate::folder_too_broad(folder, home_folder().as_deref()) {
+        return Ok(Some(reason));
+    }
+    Ok(folder_of_another_game(conn, Some(id), folder)
+        .await?
+        .then_some(NoFolderReason::SharedFolder))
+}
+
+/// Whether a game that is not deleted, other than `except`, has `folder` as an `exe_folder`
+/// matcher. Compared in Rust with [`validate::same_folder`]: a few short values, one per game.
+async fn folder_of_another_game(
+    conn: &mut SqliteConnection,
+    except: Option<GameId>,
+    folder: &str,
+) -> CoreResult<bool> {
+    let folders: Vec<(GameId, String)> = sqlx::query_as(
+        "SELECT p.game_id, p.value
+         FROM game_processes AS p
+         JOIN game AS g ON g.id = p.game_id
+         WHERE g.is_deleted = 0 AND p.match_kind = ?1",
+    )
+    .bind(MatcherKind::ExeFolder)
+    .fetch_all(conn)
+    .await?;
+    Ok(folders
+        .iter()
+        .any(|(game, value)| Some(*game) != except && validate::same_folder(value, folder)))
+}
+
+/// The user's home folder, for [`validate::folder_too_broad`].
+fn home_folder() -> Option<String> {
+    std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
+}
+
+/// The path with every symbolic link resolved, on Linux, as `/proc/<pid>/exe` and the tracker's
+/// Wine paths are. `None` elsewhere, or if it cannot be resolved: the path is then used as given.
+fn resolved_path(path: &str) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        std::fs::canonicalize(path)
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+    } else {
+        None
+    }
 }
 
 /// Runs `body` in a transaction: it commits if `body` succeeds, and rolls back if it fails.
@@ -283,6 +379,10 @@ impl Games {
     /// - a default launch config named "Default": an `executable` with the path as target and the
     ///   file's folder as working directory
     /// - an `exe_name` matcher with the file name, extension included
+    /// - an `exe_folder` matcher with the file's folder (ADR 0015), unless the folder is too broad
+    ///   ([`NoFolderReason`]). If another game already has that folder, an `exe_path` matcher with
+    ///   the file's path instead (ADR 0016). On Linux, both use the path with symbolic links
+    ///   resolved, as the tracker sees processes; the launch config keeps the path as given.
     ///
     /// The path is first checked as text, before anything touches the file system: it must be
     /// absolute, and on Windows no UNC or device path (see the `validate` module). Then it must
@@ -305,11 +405,21 @@ impl Games {
         // As text first: a UNC path must never reach the file system (ADR 0014).
         validate::game_path(path)?;
         let checked = path.to_owned();
-        tokio::task::spawn_blocking(move || validate::game_file(&checked))
-            .await
-            .map_err(|e| CoreError::Internal {
-                detail: e.to_string(),
-            })??;
+        let resolved = tokio::task::spawn_blocking(move || {
+            validate::game_file(&checked)?;
+            Ok::<_, CoreError>(resolved_path(&checked))
+        })
+        .await
+        .map_err(|e| CoreError::Internal {
+            detail: e.to_string(),
+        })??;
+        let real_path = resolved.unwrap_or_else(|| path.to_owned());
+        // The folder matcher, if the folder may have one; checked as text like a typed value.
+        let folder = Path::new(&real_path)
+            .parent()
+            .and_then(Path::to_str)
+            .filter(|folder| validate::folder_too_broad(folder, home_folder().as_deref()).is_none())
+            .and_then(|folder| validate::matcher(MatcherKind::ExeFolder, folder).ok());
 
         let file = Path::new(path);
         let file_name = file
@@ -367,6 +477,13 @@ impl Games {
             .await?;
             launch_configs::insert(conn, id, &config, true).await?;
             matchers::insert(conn, id, MatcherKind::ExeName, file_name).await?;
+            if let Some(folder) = &folder {
+                if !folder_of_another_game(conn, None, folder).await? {
+                    matchers::insert(conn, id, MatcherKind::ExeFolder, folder).await?;
+                } else if let Ok(exe_path) = validate::matcher(MatcherKind::ExePath, &real_path) {
+                    matchers::insert(conn, id, MatcherKind::ExePath, &exe_path).await?;
+                }
+            }
             load_detail(conn, self.local_user_id, id).await
         })
         .await?;

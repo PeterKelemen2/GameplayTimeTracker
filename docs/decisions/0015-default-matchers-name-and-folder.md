@@ -1,6 +1,7 @@
 # 0015: A game added from an exe matches on its file name and its folder; Wine paths come from `argv[0]`
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16). Amended by [ADR 0016](0016-most-specific-matcher-wins.md): the order of
+the matches, and the default for a folder that another game already has.
 
 ## Context
 

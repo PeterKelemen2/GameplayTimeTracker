@@ -9,7 +9,7 @@ fn rename(name: &str) -> GamePatch {
 }
 
 #[tokio::test]
-async fn create_from_path_builds_the_game_its_default_config_and_a_matcher() {
+async fn create_from_path_builds_the_game_its_default_config_and_its_matchers() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let path = exe(&dir, "Hollow Knight.exe");
@@ -33,11 +33,15 @@ async fn create_from_path_builds_the_game_its_default_config_and_a_matcher() {
         "the working directory is the file's folder"
     );
     assert!(config.is_default);
-    assert_eq!(game.matchers.len(), 1);
+    assert_eq!(game.matchers.len(), 2);
     let matcher = &game.matchers[0];
     assert_eq!(matcher.game_id, game.id);
     assert_eq!(matcher.kind, MatcherKind::ExeName);
     assert_eq!(matcher.value, "Hollow Knight.exe", "the extension is kept");
+    let folder = &game.matchers[1];
+    assert_eq!(folder.kind, MatcherKind::ExeFolder, "ADR 0015");
+    assert_eq!(Some(folder.value.as_str()), real_dir(&dir).as_deref());
+    assert_eq!(game.no_folder_reason, None);
     assert_eq!(drain(&mut rx), changed(&[game.id]));
 
     // What was returned is what is stored.
@@ -399,7 +403,7 @@ async fn list_hides_deleted_games() {
 async fn get_returns_configs_and_matchers_and_refuses_missing_and_deleted_games() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let config = core
         .games()
         .launch_configs()
@@ -595,9 +599,9 @@ async fn delete_hides_the_game_and_keeps_its_sessions() {
 async fn active_matchers_skip_deleted_games() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let a = add_game(&core, &dir, "A").await;
-    let b = add_game(&core, &dir, "B").await;
-    let c = add_game(&core, &dir, "C").await;
+    let a = add_game_name_only(&core, &dir, "A").await;
+    let b = add_game_name_only(&core, &dir, "B").await;
+    let c = add_game_name_only(&core, &dir, "C").await;
     let matchers = core.games().matchers();
     matchers
         .create(a.id, new_matcher(MatcherKind::ExePath, &absolute("a.exe")))
@@ -785,4 +789,89 @@ async fn unc_and_device_paths_are_refused_without_touching_them() {
             "{path}"
         );
     }
+}
+
+/// The temp dir with every symbolic link resolved, as the folder matcher stores it on Linux.
+fn real_dir(dir: &tempfile::TempDir) -> Option<String> {
+    let path = if cfg!(target_os = "linux") {
+        std::fs::canonicalize(dir.path()).expect("canonicalize")
+    } else {
+        dir.path().to_path_buf()
+    };
+    path.to_str().map(str::to_owned)
+}
+
+#[tokio::test]
+async fn a_second_game_in_the_same_folder_matches_on_its_path_instead() {
+    // ADR 0016: the first game's folder matcher would take the second game's process, but an
+    // exe_path match is more specific and wins.
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = add_game(&core, &dir, "Game").await;
+    let second = add_game(&core, &dir, "GameMultiplayer").await;
+
+    let kinds = |g: &GameDetail| g.matchers.iter().map(|m| m.kind).collect::<Vec<_>>();
+    assert_eq!(
+        kinds(&first),
+        [MatcherKind::ExeName, MatcherKind::ExeFolder]
+    );
+    assert_eq!(kinds(&second), [MatcherKind::ExeName, MatcherKind::ExePath]);
+    let path = second.launch_configs[0].target.clone();
+    let real = if cfg!(target_os = "linux") {
+        std::fs::canonicalize(&path).expect("canonicalize")
+    } else {
+        std::path::PathBuf::from(&path)
+    };
+    assert_eq!(Some(second.matchers[1].value.as_str()), real.to_str());
+    assert_eq!(second.no_folder_reason, Some(NoFolderReason::SharedFolder));
+    assert_eq!(first.no_folder_reason, None);
+
+    // Once the first game is gone, the folder is free again for a new game.
+    core.games().delete(first.id).await.expect("delete");
+    let third = add_game(&core, &dir, "GameTools").await;
+    assert_eq!(
+        kinds(&third),
+        [MatcherKind::ExeName, MatcherKind::ExeFolder]
+    );
+}
+
+#[tokio::test]
+async fn the_reason_is_none_when_the_user_removed_a_folder_matcher_that_could_be() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game = add_game(&core, &dir, "Game").await;
+    core.games()
+        .matchers()
+        .delete(game.matchers[1].id)
+        .await
+        .expect("delete the folder matcher");
+    let detail = core.games().get(game.id).await.expect("get");
+    assert_eq!(detail.matchers.len(), 1);
+    assert_eq!(detail.no_folder_reason, None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_folder_matcher_has_symbolic_links_resolved() {
+    // /proc/<pid>/exe and the tracker's Wine paths are resolved, so the folder must be too.
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).expect("mkdir");
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).expect("symlink");
+    let target = real.join("Game.exe");
+    std::fs::write(&target, b"MZ").expect("write");
+    let picked = dir.path().join("link/Game.exe");
+    let game = core
+        .games()
+        .create_from_path(picked.to_str().expect("utf-8"))
+        .await
+        .expect("create");
+    assert_eq!(
+        game.launch_configs[0].target,
+        picked.to_str().expect("utf-8"),
+        "kept as given"
+    );
+    let folder = std::fs::canonicalize(&real).expect("canonicalize");
+    assert_eq!(Some(game.matchers[1].value.as_str()), folder.to_str());
 }

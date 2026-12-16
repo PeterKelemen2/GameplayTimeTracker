@@ -58,7 +58,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let processes = match source.snapshot(true) {
+    let processes = match source.snapshot(desktop_core::tracker::Needs::ALL) {
         Ok(processes) => processes,
         Err(e) => {
             eprintln!("cannot read the process list: {e}");
@@ -92,6 +92,7 @@ fn main() {
         println!("  - exe name: {}", field(p.exe_name.as_deref()));
         println!("  - argv[0]: {}", field(p.argv0.as_deref()));
         println!("  - argv[0] name: {}", field(p.argv0_name.as_deref()));
+        println!("  - argv[0] path: {}", field(p.argv0_path.as_deref()));
         println!("  - command line: {}", field(p.cmdline.as_deref()));
         if let Some(argv) = raw_argv(p.pid) {
             // Each element is already escaped (Debug format).

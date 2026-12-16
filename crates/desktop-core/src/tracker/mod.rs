@@ -37,5 +37,5 @@ pub use machine::{
     SessionMachine, SessionStart,
 };
 pub use runner::{SessionSink, SinkError, TrackerConfig, TrackerHandle, spawn};
-pub use source::{FakeSource, ProcessInfo, ProcessSource, SourceError};
+pub use source::{FakeSource, Needs, ProcessInfo, ProcessSource, SourceError};
 pub use system::SysinfoSource;

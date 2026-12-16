@@ -37,11 +37,12 @@ public release (M4) before any cloud work starts.
 **Done:** see the [Proton and Wine investigation](proton-wine-investigation.md) and
 [ADR 0015](decisions/0015-default-matchers-name-and-folder.md).
 
-**Implement ADR 0015.** M1 ends with this, so that M2 starts on a tracker that works for Wine and Proton games.
+**Implement ADR 0015** (amended by [ADR 0016](decisions/0016-most-specific-matcher-wins.md)). M1 ends with this, so
+that M2 starts on a tracker that works for Wine and Proton games.
 
 - The `exe_folder` matcher kind and its migration, and the two default matchers (name and folder) with the checks for
   folders that are too broad.
-- Path and folder matches before name matches.
+- The most specific match wins: `exe_path`, then the deepest `exe_folder`, then names and command lines.
 - On Linux, `argv[0]` converted to a Linux path for Wine processes, through the prefix's `dosdevices`.
 - The UI label and help for "Program folder", and the note on the game page when a game gets no folder matcher.
 - Scripted-process tests for every `argv[0]` form in the investigation, and a Linux run of the poll benchmark.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::cache::{CacheStats, CachedSource, ListedProcess, ProcessDetails, ProcessTable};
-use super::source::{ProcessInfo, ProcessSource, SourceError};
+use super::source::{Needs, ProcessInfo, ProcessSource, SourceError};
 
 /// The OS process table through `sysinfo`.
 ///
@@ -118,6 +118,52 @@ impl ProcessTable for SysinfoTable {
             });
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn wine_drive(&mut self, pid: u32, drive: char) -> Option<String> {
+        let prefix = wine_prefix(pid)?;
+        let link = prefix.join("dosdevices").join(format!("{drive}:"));
+        // Resolved fully, as /proc/<pid>/exe is, so that the path compares with the folder that
+        // the core stores for a game (also resolved on Linux).
+        std::fs::canonicalize(link)
+            .ok()?
+            .into_os_string()
+            .into_string()
+            .ok()
+    }
+}
+
+/// The most of `/proc/<pid>/environ` that is read. A Proton game's environment is a few KiB.
+#[cfg(target_os = "linux")]
+const MAX_ENVIRON_BYTES: u64 = 1 << 20;
+
+/// The Wine prefix of a process (ADR 0015): `WINEPREFIX`, else `STEAM_COMPAT_DATA_PATH` + `/pfx`,
+/// else Wine's default `~/.wine`. `None` if the environment cannot be read (another user's
+/// process). Only these two variables are looked at; the environment is never stored or logged.
+#[cfg(target_os = "linux")]
+fn wine_prefix(pid: u32) -> Option<std::path::PathBuf> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut environ = Vec::new();
+    std::fs::File::open(format!("/proc/{pid}/environ"))
+        .ok()?
+        .take(MAX_ENVIRON_BYTES)
+        .read_to_end(&mut environ)
+        .ok()?;
+    let mut steam = None;
+    for var in environ.split(|b| *b == 0) {
+        if let Some(value) = var.strip_prefix(b"WINEPREFIX=").filter(|v| !v.is_empty()) {
+            return Some(std::ffi::OsStr::from_bytes(value).into());
+        }
+        if let Some(value) = var
+            .strip_prefix(b"STEAM_COMPAT_DATA_PATH=")
+            .filter(|v| !v.is_empty())
+        {
+            steam = Some(std::path::Path::new(std::ffi::OsStr::from_bytes(value)).join("pfx"));
+        }
+    }
+    steam.or_else(|| std::env::home_dir().map(|home| home.join(".wine")))
 }
 
 /// On Windows the listed name is the image file name from the process snapshot, full length.
@@ -195,8 +241,8 @@ impl SysinfoSource {
 }
 
 impl ProcessSource for SysinfoSource {
-    fn snapshot(&mut self, need_cmdline: bool) -> Result<Vec<ProcessInfo>, SourceError> {
-        self.inner.snapshot(need_cmdline)
+    fn snapshot(&mut self, needs: Needs) -> Result<Vec<ProcessInfo>, SourceError> {
+        self.inner.snapshot(needs)
     }
 }
 
@@ -248,7 +294,11 @@ mod tests {
         let me = std::process::id();
         let exe = std::env::current_exe().ok();
         for need_cmdline in [false, true, false] {
-            let snapshot = src.snapshot(need_cmdline).unwrap_or_default();
+            let needs = Needs {
+                cmdline: need_cmdline,
+                paths: need_cmdline,
+            };
+            let snapshot = src.snapshot(needs).unwrap_or_default();
             assert!(
                 snapshot.iter().all(|p| p.pid != me),
                 "this process is in the snapshot"
@@ -271,6 +321,76 @@ mod tests {
         assert!(stats.cached > 0);
         // Everything was read during the first snapshot; later ones read only new processes.
         assert!(stats.exe_reads < 3 * stats.cached as u64);
+    }
+
+    /// Against the real OS: the prefix comes from `WINEPREFIX`, then `STEAM_COMPAT_DATA_PATH`, and
+    /// a drive resolves through the prefix's `dosdevices`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wine_drives_resolve_through_the_prefix_of_the_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prefix = dir.path().join("prefix");
+        std::fs::create_dir_all(prefix.join("drive_c/Games")).expect("drive_c");
+        std::fs::create_dir_all(prefix.join("dosdevices")).expect("dosdevices");
+        std::os::unix::fs::symlink("../drive_c", prefix.join("dosdevices/c:")).expect("c:");
+        let steam = dir.path().join("steam");
+        std::fs::create_dir_all(steam.join("pfx/dosdevices")).expect("steam pfx");
+        std::os::unix::fs::symlink("/", steam.join("pfx/dosdevices/z:")).expect("z:");
+
+        let spawn = |var: &str, value: &std::path::Path| {
+            let exe = std::env::current_exe().expect("current_exe");
+            std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "tracker::system::tests::wait_for_stdin",
+                    "--ignored",
+                ])
+                .env(CHILD_ENV, "1")
+                .env_remove("WINEPREFIX")
+                .env_remove("STEAM_COMPAT_DATA_PATH")
+                .env(var, value)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn the child")
+        };
+        let mut table = SysinfoTable::new(true).expect("table");
+        // Until the child has exec'd, /proc shows the parent's environment (no Wine variables).
+        let wait_for_exec = |child: &std::process::Child| {
+            let me = std::env::current_exe().expect("current_exe");
+            for _ in 0..200 {
+                let exe = std::fs::read_link(format!("/proc/{}/exe", child.id())).ok();
+                let environ =
+                    std::fs::read(format!("/proc/{}/environ", child.id())).unwrap_or_default();
+                if exe.as_deref() == Some(me.as_path())
+                    && environ
+                        .windows(CHILD_ENV.len())
+                        .any(|w| w == CHILD_ENV.as_bytes())
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the child did not start");
+        };
+
+        let mut child = spawn("WINEPREFIX", &prefix);
+        wait_for_exec(&child);
+        let drive_c = std::fs::canonicalize(prefix.join("drive_c")).expect("canonical");
+        assert_eq!(
+            table.wine_drive(child.id(), 'c'),
+            drive_c.to_str().map(str::to_owned)
+        );
+        assert_eq!(table.wine_drive(child.id(), 'q'), None, "no such drive");
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let mut child = spawn("STEAM_COMPAT_DATA_PATH", &steam);
+        wait_for_exec(&child);
+        assert_eq!(table.wine_drive(child.id(), 'z').as_deref(), Some("/"));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

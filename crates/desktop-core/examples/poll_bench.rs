@@ -5,8 +5,9 @@
 //! cargo run --release -p desktop-core --example poll_bench [-- <polls>]
 //! ```
 //!
-//! For each scenario it creates a fresh production source, builds an index of 300 `exe_name`
-//! matchers plus a few `exe_path` (and, in some scenarios, `cmdline_contains`) matchers, then
+//! For each scenario it creates a fresh production source, builds an index of 300 games with the
+//! default matchers of ADR 0015 (an `exe_name` and an `exe_folder` each) plus a few `exe_path` (and,
+//! in some scenarios, `cmdline_contains`) matchers, then
 //! measures the cold first poll (every process is new: paths and command lines are read) and the
 //! average steady-state poll over `<polls>` polls (default 50), as wall time and as CPU time of
 //! this process (user + system: `getrusage` on Unix, `GetProcessTimes` on Windows).
@@ -85,11 +86,27 @@ fn cpu_time() -> Duration {
 }
 
 fn matchers(with_cmdline: bool) -> Vec<Matcher> {
+    // 300 games with the default matchers of ADR 0015: a file name and a folder each.
     let mut out: Vec<Matcher> = (0..300)
-        .map(|i| Matcher {
-            game_id: GameId::generate(),
-            kind: MatcherKind::ExeName,
-            value: format!("SomeGame{i:03}-Win64-Shipping.exe"),
+        .flat_map(|i| {
+            let game_id = GameId::generate();
+            let folder = if cfg!(windows) {
+                format!(r"C:\Program Files (x86)\Steam\steamapps\common\SomeGame{i:03}")
+            } else {
+                format!("/home/me/.local/share/Steam/steamapps/common/SomeGame{i:03}")
+            };
+            [
+                Matcher {
+                    game_id,
+                    kind: MatcherKind::ExeName,
+                    value: format!("SomeGame{i:03}-Win64-Shipping.exe"),
+                },
+                Matcher {
+                    game_id,
+                    kind: MatcherKind::ExeFolder,
+                    value: folder,
+                },
+            ]
         })
         .collect();
     for path in [
@@ -144,7 +161,7 @@ fn scenario(label: &str, exec_check: bool, with_cmdline: bool, polls: u32) {
         }
     };
     let mut poll = || -> usize {
-        let processes = source.snapshot(index.needs_cmdline()).unwrap_or_default();
+        let processes = source.snapshot(index.needs()).unwrap_or_default();
         let seen = index.match_all(&processes);
         std::hint::black_box(seen);
         processes.len()
@@ -178,7 +195,9 @@ fn match_only(polls: u32) {
             std::process::exit(1);
         }
     };
-    let processes = source.snapshot(true).unwrap_or_default();
+    let processes = source
+        .snapshot(desktop_core::tracker::Needs::ALL)
+        .unwrap_or_default();
     for case in [CaseRule::Sensitive, CaseRule::Insensitive] {
         for with_cmdline in [false, true] {
             let index = MatcherIndex::new(&matchers(with_cmdline), case);
@@ -204,7 +223,8 @@ fn main() {
         .filter(|n| *n > 0)
         .unwrap_or(50);
     println!(
-        "Tracker poll benchmark, {} {}, {polls} steady-state polls, {} matchers + 3 path (+ 3 cmdline)",
+        "Tracker poll benchmark, {} {}, {polls} steady-state polls, {} games with a name and a \
+         folder matcher each + 3 path (+ 3 cmdline)",
         std::env::consts::OS,
         std::env::consts::ARCH,
         300

@@ -156,13 +156,13 @@ jobs:
         run: cargo test --workspace
 
       # The roadmap's tracker performance check (M1): the cost of one poll on Windows, where reading
-      # another process's exe path and command line is expensive. The numbers go to the job summary.
+      # another process's exe path and command line is expensive, and on Linux, where Wine processes
+      # also need their prefix looked up (ADR 0015). The numbers go to the job summary.
       - name: Tracker poll benchmark
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           {
-            echo '### Tracker poll benchmark (Windows)'
+            echo '### Tracker poll benchmark (${{ runner.os }})'
             echo '```'
             cargo run --quiet --release -p desktop-core --example poll_bench
             echo '```'

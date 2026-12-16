@@ -37,7 +37,8 @@ const add = useAddGame()
       <p>
         Press <strong>Add game</strong> and choose the program that starts your game: an
         <code>.exe</code> file on Windows, or the game's executable on Linux (a Wine or Proton game
-        is an <code>.exe</code> file too). GTT then counts the time while that program runs.
+        is an <code>.exe</code> file too). GTT then counts the time while that program, or another
+        program in its folder, runs.
       </p>
       <p>
         GTT recognises a game by its process. After you add one, open it to see or change its

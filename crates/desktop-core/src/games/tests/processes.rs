@@ -10,7 +10,7 @@ fn patch() -> MatcherPatch {
 async fn a_matcher_value_is_checked_by_kind() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
 
     let refused = [
@@ -84,7 +84,7 @@ async fn a_matcher_value_is_checked_by_kind() {
 async fn matchers_are_listed_oldest_first() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
     for value in ["-one", "-two", "-three"] {
         matchers
@@ -106,8 +106,8 @@ async fn matchers_are_listed_oldest_first() {
 async fn a_duplicate_matcher_is_a_conflict() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
-    let other = add_game(&core, &dir, "Other").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
+    let other = add_game_name_only(&core, &dir, "Other").await;
     let matchers = core.games().matchers();
     let existing = game.matchers[0].clone();
     let mut rx = core.events().subscribe();
@@ -171,7 +171,7 @@ async fn a_duplicate_matcher_is_a_conflict() {
 async fn update_changes_the_kind_and_the_value() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
     let matcher = matchers
         .create(game.id, new_matcher(MatcherKind::CmdlineContains, "-play"))
@@ -228,7 +228,7 @@ async fn update_changes_the_kind_and_the_value() {
 async fn update_checks_the_result_and_the_duplicates() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
     let exe_name = game.matchers[0].clone();
     let cmdline = matchers
@@ -301,7 +301,7 @@ async fn update_checks_the_result_and_the_duplicates() {
 async fn an_empty_patch_changes_nothing_and_unknown_matchers_are_not_found() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
     let existing = game.matchers[0].clone();
     let mut rx = core.events().subscribe();
@@ -349,8 +349,8 @@ async fn an_empty_patch_changes_nothing_and_unknown_matchers_are_not_found() {
 async fn a_game_may_have_no_matcher_and_is_then_not_tracked() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
-    let other = add_game(&core, &dir, "Other").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
+    let other = add_game_name_only(&core, &dir, "Other").await;
     let matchers = core.games().matchers();
 
     matchers.delete(game.matchers[0].id).await.expect("delete");
@@ -386,7 +386,7 @@ async fn a_game_may_have_no_matcher_and_is_then_not_tracked() {
 async fn the_matchers_of_a_deleted_game_are_not_found() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matcher = game.matchers[0].id;
     let matchers = core.games().matchers();
     core.games().delete(game.id).await.expect("delete");
@@ -428,7 +428,7 @@ async fn the_matchers_of_a_deleted_game_are_not_found() {
 async fn a_game_has_at_most_32_matchers() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await; // has its exe_name matcher
+    let game = add_game_name_only(&core, &dir, "Game").await; // has its exe_name matcher
     let matchers = core.games().matchers();
     for i in 1..MAX_MATCHERS_PER_GAME {
         matchers
@@ -448,7 +448,7 @@ async fn a_game_has_at_most_32_matchers() {
     assert_eq!(field_of(&error), None);
     assert_eq!(drain(&mut rx), Vec::new());
     // Another game has its own cap.
-    let other = add_game(&core, &dir, "Other").await;
+    let other = add_game_name_only(&core, &dir, "Other").await;
     matchers
         .create(other.id, new_matcher(MatcherKind::ExeName, "x.exe"))
         .await
@@ -469,7 +469,7 @@ async fn all_games_have_at_most_64_cmdline_matchers() {
     let matchers = core.games().matchers();
     let mut games = Vec::new();
     for g in 0..3 {
-        games.push(add_game(&core, &dir, &format!("Game{g}")).await);
+        games.push(add_game_name_only(&core, &dir, &format!("Game{g}")).await);
     }
     for i in 0..MAX_CMDLINE_MATCHERS {
         let game = &games[usize::try_from(i).expect("index") % 3];
@@ -539,7 +539,7 @@ async fn all_games_have_at_most_64_cmdline_matchers() {
 async fn matcher_values_have_at_most_1024_characters() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let game = add_game(&core, &dir, "Game").await;
+    let game = add_game_name_only(&core, &dir, "Game").await;
     let matchers = core.games().matchers();
     let root = absolute("");
     for kind in [MatcherKind::ExePath, MatcherKind::CmdlineContains] {

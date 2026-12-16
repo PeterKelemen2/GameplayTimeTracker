@@ -1,10 +1,11 @@
 //! Process matchers: how the tracker recognises a game's process (docs/architecture/desktop.md §
-//! Tracking). One matcher is one row of `game_processes`.
+//! Matchers). One matcher is one row of `game_processes`.
 //!
 //! | kind               | the value                                                              |
 //! |--------------------|------------------------------------------------------------------------|
 //! | `exe_name`         | a file name without a folder, 1 to 260 characters, no `/` or `\`        |
 //! | `exe_path`         | an absolute path of at most 1024 characters (no UNC path on Windows)    |
+//! | `exe_folder`       | as `exe_path`, and not a root or drive root (ADR 0015)                  |
 //! | `cmdline_contains` | 3 to 1024 characters after trimming                                     |
 //!
 //! A `cmdline_contains` value shorter than 3 characters would match almost every process, so the
@@ -18,7 +19,7 @@
 //! - a game has at most [`MAX_MATCHERS_PER_GAME`] matchers (a real game has one to three);
 //! - all games that are not deleted have at most [`MAX_CMDLINE_MATCHERS`] `cmdline_contains`
 //!   matchers together;
-//! - an `exe_path` or `cmdline_contains` value has at most 1024 characters.
+//! - an `exe_path`, `exe_folder` or `cmdline_contains` value has at most 1024 characters.
 //!
 //! A change beyond a cap fails with `validation.invalid`.
 //!

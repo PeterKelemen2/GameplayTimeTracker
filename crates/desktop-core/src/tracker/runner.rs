@@ -246,6 +246,7 @@ where
             matchers = matchers.len(),
             games = index.games().len(),
             cmdline = index.needs_cmdline(),
+            paths = index.needs_paths(),
             "tracker matchers changed"
         );
         let effects = self.machine.retain_games(index.games());
@@ -265,7 +266,7 @@ where
         let index = Arc::clone(&self.index);
         let result = tokio::task::spawn_blocking(move || {
             let mut source = source.lock().unwrap_or_else(PoisonError::into_inner);
-            let processes = source.snapshot(index.needs_cmdline())?;
+            let processes = source.snapshot(index.needs())?;
             Ok::<_, SourceError>(index.match_all(&processes))
         })
         .await;

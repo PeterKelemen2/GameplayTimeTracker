@@ -22,12 +22,14 @@ macro_rules! text_enum {
 }
 
 text_enum!(
-    /// How a process matcher compares (desktop.md § Tracking).
+    /// How a process matcher compares (desktop.md § Matchers).
     MatcherKind {
         /// The executable file name equals the value. Case-insensitive on Windows.
         ExeName,
         /// The full executable path equals the value.
         ExePath,
+        /// The executable is in the folder or in a folder below it (ADR 0015).
+        ExeFolder,
         /// The command line contains the value.
         CmdlineContains,
     }

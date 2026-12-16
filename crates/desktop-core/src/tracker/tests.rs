@@ -860,3 +860,154 @@ async fn dropping_the_handle_stops_the_tracker() {
     h.at(30_000).await;
     assert_eq!(h.src.snapshots_taken(), taken);
 }
+
+fn exe_folder(game: GameId, value: &str) -> Matcher {
+    Matcher {
+        game_id: game,
+        kind: MatcherKind::ExeFolder,
+        value: value.into(),
+    }
+}
+
+/// A Wine process as the production source reports it on Linux: the loader as its exe, a
+/// drive-letter argv[0], and the Linux path converted from it (ADR 0015).
+fn wine(pid: u32, argv0: &str, linux: &str) -> ProcessInfo {
+    ProcessInfo::new(pid, 1_000 + u64::from(pid))
+        .with_exe("/usr/lib/wine/x86_64-unix/wine-preloader")
+        .with_argv0(argv0)
+        .with_argv0_path(linux)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stub_that_hands_over_to_a_game_in_a_subfolder_is_tracked_by_the_folder() {
+    // Cyberpunk 2077 through Heroic (case 3): the picked exe is a stub that runs for a few
+    // seconds, a launcher outside the game folder runs next, and then the game in bin\x64.
+    let g = GameId::generate();
+    let defaults = vec![
+        exe_name(g, "REDprelauncher.exe"),
+        exe_folder(g, "/mnt/data/Games/Cyberpunk 2077"),
+    ];
+    let stub = wine(
+        1,
+        r"S:\Games\Cyberpunk 2077\REDprelauncher.exe",
+        "/mnt/data/Games/Cyberpunk 2077/REDprelauncher.exe",
+    );
+    let launcher = wine(
+        2,
+        r"C:\users\steamuser\AppData\Local\Programs\CD Projekt Red\REDlauncher\REDlauncher.exe",
+        "/pfx/drive_c/users/steamuser/AppData/Local/Programs/CD Projekt Red/REDlauncher/REDlauncher.exe",
+    );
+    let game = wine(
+        3,
+        r"S:\Games\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe",
+        "/mnt/data/Games/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe",
+    );
+    let mut h = Harness::start_with(TrackerConfig::default(), defaults, vec![stub]);
+    h.at(7_000).await;
+    h.src.set(vec![launcher.clone()]); // the stub is gone after 7 s: shorter than the minimum
+    h.at(51_000).await;
+    h.src.set(vec![launcher, game]); // the user clicks Play
+    h.at(81_000).await;
+    h.src.clear();
+    h.at(91_000).await;
+    h.stop().await;
+
+    assert!(
+        h.src.paths_requests().iter().all(|p| *p),
+        "paths were asked for"
+    );
+    let s = starts(&h.effects());
+    let e = ends(&h.effects());
+    assert_eq!(
+        s.len(),
+        1,
+        "the stub alone is too short; the launcher is not the game"
+    );
+    assert_eq!((s[0].game_id, s[0].started_at), (g, W + 52_000));
+    assert_eq!(e[0].ended_at, W + 80_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stub_with_only_a_name_matcher_records_nothing() {
+    // AC Revelations before ADR 0015: the stub runs for 2 s, Ubisoft Connect starts ACRSP.exe
+    // from the same folder, and an exe_name matcher on the stub never sees the game.
+    let g = GameId::generate();
+    let stub = wine(
+        1,
+        r"C:\Ubisoft\games\ACR\AssassinsCreedRevelations.exe",
+        "/pfx/drive_c/Ubisoft/games/ACR/AssassinsCreedRevelations.exe",
+    );
+    let game = wine(
+        2,
+        "C:/Ubisoft/games/ACR/ACRSP.exe",
+        "/pfx/drive_c/Ubisoft/games/ACR/ACRSP.exe",
+    );
+    for (matchers, sessions) in [
+        (vec![exe_name(g, "AssassinsCreedRevelations.exe")], 0),
+        (
+            vec![
+                exe_name(g, "AssassinsCreedRevelations.exe"),
+                exe_folder(g, "/pfx/drive_c/Ubisoft/games/ACR"),
+            ],
+            1,
+        ),
+    ] {
+        let mut h = Harness::start_with(TrackerConfig::default(), matchers, vec![stub.clone()]);
+        h.at(3_000).await;
+        h.src.set(vec![game.clone()]);
+        h.at(41_000).await;
+        h.src.clear();
+        h.at(51_000).await;
+        h.stop().await;
+        assert_eq!(starts(&h.effects()).len(), sessions);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wine_process_that_becomes_the_game_starts_the_session_then() {
+    // The AC Revelations GTT test: the game's PID first shows the Wine loader's own argv[0], then
+    // the game's. The source reports the new argv[0] once the process is read again.
+    let g = GameId::generate();
+    let loader = ProcessInfo::new(7, 1_007)
+        .with_exe("/usr/lib/wine/x86_64-unix/wine-preloader")
+        .with_argv0("/usr/lib/wine/x86_64-unix/wine");
+    let mut h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![
+            exe_name(g, "ACRSP.exe"),
+            exe_folder(g, "/pfx/drive_c/Ubisoft/games/ACR"),
+        ],
+        vec![loader],
+    );
+    h.at(5_000).await;
+    h.src.set(vec![
+        ProcessInfo::new(7, 1_007)
+            .with_exe("/usr/lib/wine/x86_64-unix/wine-preloader")
+            .with_argv0("C:/Ubisoft/games/ACR/ACRSP.exe")
+            .with_argv0_path("/pfx/drive_c/Ubisoft/games/ACR/ACRSP.exe"),
+    ]);
+    h.at(17_000).await;
+    h.stop().await;
+    let s = starts(&h.effects());
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].started_at, W + 6_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn paths_are_requested_only_while_a_path_or_folder_matcher_exists() {
+    let g = GameId::generate();
+    let h = Harness::start_with(
+        TrackerConfig::default(),
+        vec![exe_name(g, "a")],
+        vec![exe(1, "/g/a")],
+    );
+    h.at(3_000).await;
+    assert_eq!(h.src.paths_requests(), vec![false; 2]);
+    h.handle()
+        .set_matchers(vec![exe_name(g, "a"), exe_folder(g, "/g")]);
+    h.at(7_000).await;
+    assert_eq!(h.src.paths_requests().last(), Some(&true));
+    h.handle().set_matchers(vec![exe_name(g, "a")]);
+    h.at(9_000).await;
+    assert_eq!(h.src.paths_requests().last(), Some(&false));
+}

@@ -68,6 +68,24 @@ pub(super) async fn add_game(core: &Core, dir: &TempDir, name: &str) -> GameDeta
         .expect("create game")
 }
 
+/// Adds a game from a new file `<name>.exe`, and removes every default matcher but its `exe_name`
+/// one. For tests about matcher changes, not about the defaults of `create_from_path`.
+pub(super) async fn add_game_name_only(core: &Core, dir: &TempDir, name: &str) -> GameDetail {
+    let game = add_game(core, dir, name).await;
+    for m in game
+        .matchers
+        .iter()
+        .filter(|m| m.kind != MatcherKind::ExeName)
+    {
+        core.games()
+            .matchers()
+            .delete(m.id)
+            .await
+            .expect("delete a default matcher");
+    }
+    core.games().get(game.id).await.expect("get")
+}
+
 /// Writes an ended session for the game through the sessions service.
 pub(super) async fn play(core: &Core, game: GameId, started_at: i64, ended_at: i64) {
     let session = core

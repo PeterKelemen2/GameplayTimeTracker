@@ -34,6 +34,7 @@ describe('process matchers: reading', () => {
             matcher({ id: 'm1', kind: 'exe_name', value: 'Hades.exe' }),
             matcher({ id: 'm2', kind: 'exe_path', value: '/games/Hades/Hades.exe' }),
             matcher({ id: 'm3', kind: 'cmdline_contains', value: 'Hades' }),
+            matcher({ id: 'm4', kind: 'exe_folder', value: '/games/Hades' }),
           ],
         }),
       ),
@@ -41,11 +42,36 @@ describe('process matchers: reading', () => {
     app.wrapper.unmount()
     app = await mountApp('/games/g1')
     const content = text()
-    for (const label of ['Program name', 'Program path', 'Command line contains']) {
+    for (const label of [
+      'Program name',
+      'Program path',
+      'Program folder',
+      'Command line contains',
+    ]) {
       expect(content).toContain(label)
     }
     expect(content).toContain('Hades.exe')
     expect(content).toContain('/games/Hades/Hades.exe')
+  })
+
+  it('says that the most exact rule wins', () => {
+    expect(text()).toContain('The most exact rule wins.')
+  })
+
+  it('says why a game has no folder matcher, and nothing when it has one', async () => {
+    expect(text()).not.toContain('no Program folder matcher')
+    for (const [reason, phrase] of [
+      ['root', 'at the top of a drive'],
+      ['home', 'directly in your home folder'],
+      ['system', 'in a system folder'],
+      ['program_files', 'directly in a Program Files folder'],
+      ['shared_folder', 'Another game uses the same folder'],
+    ] as const) {
+      commands.gamesGet.mockResolvedValue(ok(detail({ no_folder_reason: reason })))
+      app.wrapper.unmount()
+      app = await mountApp('/games/g1')
+      expect(text()).toContain(phrase)
+    }
   })
 
   it('warns that a game with no matcher is not tracked', async () => {
@@ -62,6 +88,8 @@ describe('process matchers: reading', () => {
     expect(text()).toContain("The program's file name equals the value.")
     await kind.setValue('exe_path')
     expect(text()).toContain("The program's full path equals the value.")
+    await kind.setValue('exe_folder')
+    expect(text()).toContain('The program is in this folder or in a folder below it.')
     await kind.setValue('cmdline_contains')
     expect(text()).toContain('The text appears in the command the program was started with.')
   })
