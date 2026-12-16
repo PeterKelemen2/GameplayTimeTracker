@@ -40,9 +40,9 @@ const initial = computed(() => initialOf(props.name))
 }
 
 .game-icon__initial {
-  /* Muted text, so it must be large text: 28 px bold (ADR 0012). The tile has its own surface background. */
+  /* The tile has its own surface background: `textMuted` on `surface` is in the contrast table. */
   color: var(--color-text-muted);
-  font-size: 1.75rem;
+  font-size: 1.5rem;
   font-weight: 700;
 }
 </style>

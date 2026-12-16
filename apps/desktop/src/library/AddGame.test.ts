@@ -42,7 +42,7 @@ describe('adding a game', () => {
     commands.gamesAddViaPicker.mockResolvedValue(ok(detail({ id: 'g7', name: 'Hades' })))
     commands.gamesList.mockResolvedValue(ok([game({ id: 'g7', name: 'Hades' })]))
     await addGame()
-    expect(app.wrapper.findAll('a.card')).toHaveLength(1)
+    expect(app.wrapper.findAll('.card')).toHaveLength(1)
   })
 
   it('does nothing when the user closes the picker', async () => {

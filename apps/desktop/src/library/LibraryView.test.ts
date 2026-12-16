@@ -6,6 +6,7 @@ import { mountApp } from '../test/app'
 import { alerts, button, text } from '../test/dom'
 import { commands, emit, fail, ok, resetCore } from '../test/core'
 import { game, runningSession } from '../test/fixtures'
+import { CARDS } from './cards'
 
 vi.mock('../bindings', () => import('../test/core'))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -45,7 +46,7 @@ describe('library with games', () => {
 
   it('shows a card per game with its name, playtime and last played', async () => {
     const { wrapper } = await mount()
-    const cards = wrapper.findAll('a.card')
+    const cards = wrapper.findAll('.card')
     expect(cards).toHaveLength(2)
     expect(cards[0]?.text()).toContain('Hades')
     expect(cards[0]?.text()).toContain('Playtime: 12 h 5 m')
@@ -58,7 +59,7 @@ describe('library with games', () => {
 
   it('makes each card a real link to the game page', async () => {
     const { wrapper, router } = await mount()
-    const card = wrapper.get('a.card')
+    const card = wrapper.get('a.card__link')
     expect(card.attributes('href')).toBe('/games/g1')
     await card.trigger('click')
     await flushPromises()
@@ -88,7 +89,7 @@ describe('library with games', () => {
     commands.gamesList.mockResolvedValue(ok([game({ id: 'g3', name: 'Tunic' })]))
     emit('games-changed', { game_ids: ['g3'] })
     await flushPromises()
-    expect(wrapper.findAll('a.card')).toHaveLength(1)
+    expect(wrapper.findAll('.card')).toHaveLength(1)
     expect(wrapper.text()).toContain('Tunic')
   })
 
@@ -159,7 +160,7 @@ describe('a running game', () => {
 
   it('shows Playing with the clock, and only on the card of that game', async () => {
     const { wrapper } = await mount()
-    const [hades, celeste] = wrapper.findAll('a.card')
+    const [hades, celeste] = wrapper.findAll('.card')
     expect(hades?.text()).toContain('Playing')
     expect(hades?.text()).toContain('0:01:05')
     expect(hades?.classes()).toContain('card--running')
@@ -170,23 +171,23 @@ describe('a running game', () => {
     const { wrapper } = await mount()
     vi.advanceTimersByTime(1000)
     await nextTick()
-    expect(wrapper.get('a.card').text()).toContain('0:01:06')
+    expect(wrapper.get('.card').text()).toContain('0:01:06')
     vi.advanceTimersByTime(54_000)
     await nextTick()
-    expect(wrapper.get('a.card').text()).toContain('0:02:00')
+    expect(wrapper.get('.card').text()).toContain('0:02:00')
   })
 
   it('adds the running time to the total of the core', async () => {
     const { wrapper } = await mount()
-    expect(wrapper.get('a.card').text()).toContain('Playtime: 1 h 1 m') // 3600 s + 65 s
+    expect(wrapper.get('.card').text()).toContain('Playtime: 1 h 1 m') // 3600 s + 65 s
     vi.advanceTimersByTime(60_000)
     await nextTick()
-    expect(wrapper.get('a.card').text()).toContain('Playtime: 1 h 2 m')
+    expect(wrapper.get('.card').text()).toContain('Playtime: 1 h 2 m')
   })
 
   it('shows Playing for a session that starts while the window is open', async () => {
     const { wrapper } = await mount()
-    const celeste = () => wrapper.findAll('a.card')[1]
+    const celeste = () => wrapper.findAll('.card')[1]
     expect(celeste()?.text()).not.toContain('Playing')
     emit('session-started', { session_id: 's9', game_id: 'g2', started_at: Date.now() })
     await nextTick()
@@ -211,12 +212,64 @@ describe('a running game', () => {
       ended_at: Date.now(),
     })
     await nextTick()
-    const card = wrapper.get('a.card')
+    const card = wrapper.get('.card')
     expect(card.text()).not.toContain('Playing')
     expect(card.text()).toContain('Playtime: 1 h 2 m')
     await flushPromises()
     expect(card.text()).toContain('Playtime: 1 h 2 m')
     expect(card.text()).toContain('Last played: ' + relative(0, 'second'))
     expect(vi.getTimerCount()).toBe(1) // Only the minute clock of the dates is left.
+  })
+})
+
+/** The layouts whose card shows in the library. */
+const used = (wrapper: App['wrapper']) =>
+  Object.entries(CARDS)
+    .filter(([, card]) => wrapper.findComponent(card).exists())
+    .map(([layout]) => layout)
+
+describe('the layout', () => {
+  const GAMES = [game({ id: 'g1', name: 'Hades' }), game({ id: 'g2', name: 'Celeste' })]
+  beforeEach(() => {
+    commands.gamesList.mockResolvedValue(ok(GAMES))
+  })
+
+  it('is the horizontal one on a new install', async () => {
+    const { wrapper } = await mount()
+    expect(used(wrapper)).toEqual(['horizontal'])
+    expect(wrapper.findAllComponents(CARDS.horizontal)).toHaveLength(2)
+    expect(wrapper.get('ul.cards').classes()).toContain('cards--horizontal')
+  })
+
+  it.each(['horizontal', 'vertical', 'compact'] as const)(
+    'shows the %s card for each game, in the grid that suits it',
+    async (layout) => {
+      commands.settingsGetAll.mockResolvedValue(ok({ 'ui.layout': layout }))
+      const { wrapper } = await mount()
+      expect(used(wrapper)).toEqual([layout])
+      expect(wrapper.findAllComponents(CARDS[layout])).toHaveLength(2)
+      expect(wrapper.get('ul.cards').classes()).toContain(`cards--${layout}`)
+      expect(wrapper.text()).toContain('Hades')
+      expect(wrapper.text()).toContain('Celeste')
+    },
+  )
+
+  it('switches the cards when the setting changes, without a reload', async () => {
+    const { wrapper } = await mount()
+    expect(used(wrapper)).toEqual(['horizontal'])
+    for (const layout of ['vertical', 'compact', 'horizontal'] as const) {
+      commands.settingsGetAll.mockResolvedValue(ok({ 'ui.layout': layout }))
+      emit('settings-changed', { keys: ['ui.layout'] })
+      await flushPromises()
+      expect(used(wrapper)).toEqual([layout])
+      expect(wrapper.get('ul.cards').classes()).toContain(`cards--${layout}`)
+      expect(wrapper.findAll('.card')).toHaveLength(2)
+    }
+  })
+
+  it('shows the horizontal cards for a layout that this version does not know', async () => {
+    commands.settingsGetAll.mockResolvedValue(ok({ 'ui.layout': 'constructor' }))
+    const { wrapper } = await mount()
+    expect(used(wrapper)).toEqual(['horizontal'])
   })
 })

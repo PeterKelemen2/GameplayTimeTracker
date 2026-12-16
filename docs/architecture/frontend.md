@@ -82,8 +82,34 @@ The cloud web UI uses the same engine with a fixed default theme. Per-user web t
 
 ## Layouts (desktop)
 
-The three v2 game display layouts stay as variants of the library view: `horizontal`, `vertical` and `compact`.
-Each one is a separate card component that takes the same props. The setting `ui.layout` selects one.
+The three v2 game display layouts stay as variants of the library view: `horizontal`, `vertical` and `compact`. Each
+one is a separate card component in `apps/desktop/src/library/cards/` that takes the same props (`game`, `now`). The
+setting `ui.layout` selects one (default `horizontal`). The library view picks the component and a grid that suits it,
+and switches when the setting changes, with no reload. A value that this build does not know shows `horizontal`.
+Settings → Layout is a radio group that writes the setting through the core.
+
+| Layout       | Card                                                          | Grid                       | Hero                                              |
+|--------------|---------------------------------------------------------------|----------------------------|---------------------------------------------------|
+| `horizontal` | A wide row: icon, text, and the Play button on the right      | One column                 | Fades in on the right of the row                  |
+| `vertical`   | A tall tile: hero on top, the icon on its lower edge, text, Play | Tiles side by side       | Fades out toward the bottom of its band           |
+| `compact`    | One dense line: small icon, name, playtime, Play              | One column, small gap      | None                                              |
+
+Every card shows the icon (`GameIcon`, with the initial of the name as fallback), the name, the playtime and the last
+played time, the running state with the live clock, and the Play action (`usePlay`: the page sends only the game's id,
+[ADR 0018]). A failed launch shows as a message on the card.
+
+- **Structure.** A card is a `div` with a link to the game page and a separate Play button, because a button must not
+  sit inside a link. The link's stretched `::after` makes the whole card its click target, and the button stays above
+  it. The link's accessible name is the card's text (name, playtime, last played, running state). The button's name
+  is `Play <game name>`, which contains its visible text. The tab stops are the link, then the button. The focus ring
+  goes around the whole card.
+- **No text on an image.** An image has no known colors, so no pair of the contrast table could cover text on it. The
+  hero is decoration (`aria-hidden`), a mask fades it into the card's gradient, and the text sits beside it or below
+  it. A game without a hero file shows a surface from the theme tokens. `CardHero.vue` is the one place where the
+  bundled default hero plugs in (marked `assets: default hero`).
+- **Contrast.** The cards need no large-text workaround. Every pair they draw is a row of the table in
+  [§ Accessibility baseline](#accessibility-baseline), and `cards/contrast.test.ts` fails when a card draws a color
+  that no listed pair covers.
 
 ## Security rules
 
@@ -123,7 +149,10 @@ Each one is a separate card component that takes the same props. The setting `ui
   | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here.
+- A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
+  its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
 
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
+[ADR 0018]: ../decisions/0018-launch-confirmations.md

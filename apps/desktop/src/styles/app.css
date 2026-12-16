@@ -1,7 +1,6 @@
 /*
  * Styles that several views share: page layout, buttons, form fields and messages. Colors, radii, shadows and
  * durations come from the theme tokens only (frontend.md § Theming). Component styles stay in their .vue file.
- * Muted text goes on --color-background or --color-surface, never on a card (ADR 0012).
  */
 
 body {
@@ -111,11 +110,15 @@ code {
   color: var(--color-button-text);
   font-weight: 600;
   cursor: pointer;
-  transition: filter calc(120ms * var(--motion-scale));
+  transition: border-color calc(120ms * var(--motion-scale));
 }
 
+/*
+ * Hover draws the border in the label color. It does not change the fill: a lighter fill under a white label (the
+ * Light theme's green Play button) would fall below the contrast pair of the label on the fill.
+ */
 .btn:hover:not(:disabled) {
-  filter: brightness(1.1);
+  border-color: currentColor;
 }
 
 .btn:disabled {

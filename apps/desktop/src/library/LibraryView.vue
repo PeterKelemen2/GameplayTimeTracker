@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import PlusIcon from '@gtt/ui/icons/plus.svg?component'
+import { computed } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
-import GameCard from './GameCard.vue'
+import { CARDS } from './cards'
+import { useLayout } from './layout'
 import { useAddGame } from './useAddGame'
 
 const games = useGames()
+const layout = useLayout()
+// The card component of the chosen layout. All three take the same props.
+const card = computed(() => CARDS[layout.value])
 const now = useCoarseNow()
 const add = useAddGame()
 </script>
@@ -53,22 +58,40 @@ const add = useAddGame()
         process matchers.
       </p>
     </section>
-    <ul v-else class="grid">
+    <ul v-else class="cards" :class="`cards--${layout}`">
       <li v-for="game in games.state.games" :key="game.id">
-        <GameCard :game="game" :now="now" />
+        <component :is="card" :game="game" :now="now" />
       </li>
     </ul>
   </main>
 </template>
 
 <style scoped>
-.grid {
+/* The grid suits the card: wide rows in one column, tall tiles side by side, dense lines close together. */
+.cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
   gap: 1rem;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.cards--horizontal {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cards--vertical {
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+}
+
+.cards--compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+/* Tiles of one row have the same height, so the Play buttons line up. */
+.cards > li {
+  display: grid;
 }
 
 .page-header__actions {

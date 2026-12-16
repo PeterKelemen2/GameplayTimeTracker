@@ -25,3 +25,6 @@ Both pass the 3:1 level for large text.
 - Until then, `Dark` does not meet the baseline for these two pairs at body size, and the UI works around it with
   text size.
 - If M2 changes the values, users who expect v2's exact colors see a small change.
+- [ADR 0017](0017-built-in-dark-and-light-themes.md) removed the exception, and the library cards in M2 removed the
+  workarounds: the rule that kept muted text off cards in `apps/desktop/src/styles/app.css`, and the forced large text
+  of the icon tile. No UI code depends on text size for contrast any more.
