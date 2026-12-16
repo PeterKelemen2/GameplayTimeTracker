@@ -103,7 +103,7 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let core = Core::open_in_memory().await.expect("open core");
+    let core = Core::open_temporary().await.expect("open core");
     let system = Arc::new(FakeSystem::default());
     let launcher =
         Launcher::with_system(core.pool().clone(), Arc::clone(&system) as Arc<dyn System>);
@@ -231,8 +231,8 @@ async fn picked_shortcut(f: &Fixture, name: &str, content: &str) -> GameDetail {
         .expect("create from shortcut")
 }
 
-/// [`picked_shortcut`] without the background image task, which would race the test's next
-/// writes on the shared in-memory database.
+/// [`picked_shortcut`] without the background image task, so that only the launcher's own work
+/// touches the game.
 #[cfg(unix)]
 async fn shortcut_game(f: &Fixture, name: &str, content: &str) -> GameDetail {
     let path = f.dir.path().join(name);

@@ -38,8 +38,8 @@ async fn pragmas_are_set_on_every_pooled_connection() {
 }
 
 #[tokio::test]
-async fn in_memory_pool_shares_one_database_across_connections() {
-    let pool = open_in_memory().await.expect("open");
+async fn a_temporary_database_has_the_app_settings_and_its_own_file() {
+    let (pool, folder) = open_temporary().await.expect("open");
     let mut a = pool.acquire().await.expect("acquire");
     let mut b = pool.acquire().await.expect("acquire");
     sqlx::query("CREATE TABLE t (x INTEGER) STRICT")
@@ -56,19 +56,72 @@ async fn in_memory_pool_shares_one_database_across_connections() {
         .expect("read");
     assert_eq!(n, 1);
     for conn in [&mut a, &mut b] {
-        // An in-memory database has no WAL.
-        assert_eq!(pragmas(conn).await, ("memory".to_owned(), 1, 5000, 1));
+        // The same pragmas as the app's database file.
+        assert_eq!(pragmas(conn).await, ("wal".to_owned(), 1, 5000, 1));
     }
     drop((a, b));
 
-    // A second in-memory database is a different one.
-    let other = open_in_memory().await.expect("open");
+    // A second temporary database is a different one.
+    let (other, _other_folder) = open_temporary().await.expect("open");
     assert!(
         sqlx::query("SELECT * FROM t")
             .execute(&other)
             .await
             .is_err()
     );
+
+    // Dropping the guard removes the folder.
+    let path = folder.folder.clone();
+    assert!(path.join("gtt.db").is_file());
+    pool.close().await;
+    drop(folder);
+    assert!(!path.exists());
+}
+
+/// A write next to another connection's write transaction waits for it (the busy timeout), as
+/// in the app, instead of failing at once with a lock error.
+#[tokio::test]
+async fn a_write_waits_for_another_writer() {
+    let (pool, _folder) = open_temporary().await.expect("open");
+    sqlx::query("CREATE TABLE t (x INTEGER) STRICT")
+        .execute(&pool)
+        .await
+        .expect("create");
+    let mut holder = pool.acquire().await.expect("acquire");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *holder)
+        .await
+        .expect("begin");
+    sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut *holder)
+        .await
+        .expect("insert");
+
+    let writer = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("INSERT INTO t VALUES (2)")
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!writer.is_finished(), "the second write must wait");
+    sqlx::query("COMMIT")
+        .execute(&mut *holder)
+        .await
+        .expect("commit");
+    writer
+        .await
+        .expect("join")
+        .expect("the waiting write succeeds");
+
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(n, 2);
 }
 
 async fn migration_count(pool: &SqlitePool) -> i64 {
@@ -120,7 +173,7 @@ async fn migrations_run_once_and_reopening_is_idempotent() {
 
 #[tokio::test]
 async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let problems: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
         .fetch_all(core.pool())
         .await
@@ -170,7 +223,7 @@ async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
 
 #[tokio::test]
 async fn theme_profile_rules_hold_in_the_schema() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     let user = core.local_user_id();
     let theme = |name: &'static str, settings: &'static str| {
@@ -220,7 +273,7 @@ async fn theme_profile_rules_hold_in_the_schema() {
 
 #[tokio::test]
 async fn ids_are_stored_as_16_byte_blobs() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let game = insert_game(&core, "Game").await;
     core.sessions()
         .start_tracked(crate::ids::SessionId::generate(), game, 0, 10_000)
@@ -262,7 +315,7 @@ async fn assert_rejected(
 
 #[tokio::test]
 async fn foreign_keys_are_enforced() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     assert_rejected(
         pool,
@@ -295,7 +348,7 @@ async fn foreign_keys_are_enforced() {
 
 #[tokio::test]
 async fn purging_a_game_cascades_its_config_but_not_its_sessions() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     let game = insert_game(&core, "Game").await;
     sqlx::query(
@@ -358,7 +411,7 @@ async fn purging_a_game_cascades_its_config_but_not_its_sessions() {
 
 #[tokio::test]
 async fn check_constraints_reject_bad_values() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     let user = core.local_user_id();
     let game = insert_game(&core, "Game").await;
@@ -466,7 +519,7 @@ async fn check_constraints_reject_bad_values() {
 
 #[tokio::test]
 async fn one_default_launch_config_per_game() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     let a = insert_game(&core, "A").await;
     let b = insert_game(&core, "B").await;
@@ -572,7 +625,7 @@ async fn migration_3_keeps_every_matcher_and_allows_exe_folder() {
 
 #[tokio::test]
 async fn matchers_are_unique_per_game_kind_and_value() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let game = insert_game(&core, "Game").await;
     let matcher = |kind: &'static str| {
         sqlx::query("INSERT INTO game_processes (id, game_id, match_kind, value) VALUES (?1, ?2, ?3, 'game.exe')")
@@ -593,7 +646,7 @@ async fn matchers_are_unique_per_game_kind_and_value() {
 
 #[tokio::test]
 async fn totals_view_counts_ended_sessions_plus_imported_seconds() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let pool = core.pool();
     let played = insert_game(&core, "Played").await;
     let untouched = insert_game(&core, "Untouched").await;

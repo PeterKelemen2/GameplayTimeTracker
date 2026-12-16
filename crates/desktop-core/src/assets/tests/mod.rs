@@ -27,7 +27,7 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let images = tempfile::tempdir().expect("images");
-    let core = Core::open_in_memory_with_images(images.path())
+    let core = Core::open_temporary_with_images(images.path())
         .await
         .expect("open core");
     Fixture {
@@ -323,7 +323,7 @@ async fn a_deleted_game_is_not_found_and_keeps_its_files() {
 
 #[tokio::test]
 async fn without_an_images_root_writes_fail_cleanly() {
-    let core = Core::open_in_memory().await.expect("open");
+    let core = Core::open_temporary().await.expect("open");
     let id = crate::db::testing::insert_game(&core, "Hades").await;
     let error = core
         .assets()

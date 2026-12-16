@@ -92,6 +92,9 @@ struct Inner {
     assets: Assets,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
+    /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
+    /// Last, so that it drops after the pool.
+    _temporary: Option<db::TemporaryDatabase>,
 }
 
 #[derive(Debug, Default)]
@@ -106,31 +109,33 @@ impl Core {
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
         let images = ImageStore::new(config.effective_images_root());
-        Self::start(pool, Secrets::new(config.secrets_file), Some(images)).await
+        Self::start(pool, Secrets::new(config.secrets_file), Some(images), None).await
     }
 
-    /// [`open`](Self::open) on a new, empty in-memory database, with secrets in an in-memory
-    /// credential store. For tests: they never touch the OS credential store.
+    /// [`open`](Self::open) on a new, empty database in a temporary folder
+    /// ([`db::open_temporary`]), with secrets in an in-memory credential store. For tests: they
+    /// never touch the OS credential store. The folder is removed when the last handle drops.
     /// It has no images root: asset writes fail with `internal.unexpected`.
-    pub async fn open_in_memory() -> CoreResult<Self> {
-        let pool = db::open_in_memory().await?;
-        Self::start(pool, Secrets::in_memory(), None).await
+    pub async fn open_temporary() -> CoreResult<Self> {
+        let (pool, folder) = db::open_temporary().await?;
+        Self::start(pool, Secrets::in_memory(), None, Some(folder)).await
     }
 
-    /// [`open_in_memory`](Self::open_in_memory) with images in `images_root`, for tests of the
+    /// [`open_temporary`](Self::open_temporary) with images in `images_root`, for tests of the
     /// asset pipeline.
-    pub async fn open_in_memory_with_images(images_root: impl Into<PathBuf>) -> CoreResult<Self> {
-        let pool = db::open_in_memory().await?;
+    pub async fn open_temporary_with_images(images_root: impl Into<PathBuf>) -> CoreResult<Self> {
+        let (pool, folder) = db::open_temporary().await?;
         let images = ImageStore::new(images_root);
-        Self::start(pool, Secrets::in_memory(), Some(images)).await
+        Self::start(pool, Secrets::in_memory(), Some(images), Some(folder)).await
     }
 
     async fn start(
         pool: SqlitePool,
         secrets: Secrets,
         images: Option<ImageStore>,
+        temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
-        match Self::init(pool.clone(), secrets, images).await {
+        match Self::init(pool.clone(), secrets, images, temporary).await {
             Ok(core) => Ok(core),
             Err(error) => {
                 pool.close().await;
@@ -143,6 +148,7 @@ impl Core {
         pool: SqlitePool,
         secrets: Secrets,
         images: Option<ImageStore>,
+        temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
         db::migrate(&pool).await?;
         crate::games::fill_target_keys(&pool).await?;
@@ -178,6 +184,7 @@ impl Core {
                 themes,
                 assets,
                 lifecycle: Mutex::default(),
+                _temporary: temporary,
             }),
         })
     }
@@ -339,7 +346,7 @@ mod tests {
 
     #[tokio::test]
     async fn clones_share_the_same_core() {
-        let core = Core::open_in_memory().await.expect("open");
+        let core = Core::open_temporary().await.expect("open");
         let clone = core.clone();
         assert_eq!(core.local_user_id(), clone.local_user_id());
         clone
@@ -355,7 +362,7 @@ mod tests {
 
     #[tokio::test]
     async fn after_shutdown_calls_fail_with_an_internal_error() {
-        let core = Core::open_in_memory().await.expect("open");
+        let core = Core::open_temporary().await.expect("open");
         core.shutdown().await;
         let error = core.sessions().active().await.expect_err("closed");
         assert_eq!(error.code(), "internal.database");

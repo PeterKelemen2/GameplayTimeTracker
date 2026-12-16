@@ -26,7 +26,8 @@ Later milestones add `backups` (content-addressed save snapshots, restore, reten
 totals), `transfer` (JSON export and import, legacy v2 import) and `cloud` (cloud accounts, auth, sync outbox).
 
 `desktop-core` exposes a `Core` handle (cheap to clone, `Arc` inside) that has one service per module. The Tauri shell
-holds it in managed state. Tests build a `Core` with an in-memory SQLite database and a fake process source.
+holds it in managed state. Tests build a `Core` on a temporary SQLite file, opened with the same settings as the app,
+and a fake process source.
 
 ### Autostart
 

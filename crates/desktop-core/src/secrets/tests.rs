@@ -59,7 +59,7 @@ async fn set_get_status_and_clear_in_the_credential_store() {
 
 #[tokio::test]
 async fn the_in_memory_core_has_its_own_store() {
-    let core = crate::Core::open_in_memory().await.expect("open");
+    let core = crate::Core::open_temporary().await.expect("open");
     let secrets = core.secrets();
     secrets.set_sgdb_api_key(input(KEY)).await.expect("set");
     assert_eq!(

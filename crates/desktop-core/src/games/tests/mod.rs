@@ -1,5 +1,5 @@
-//! Tests of the games, launch configs and matchers services, on real in-memory SQLite and real files
-//! in a temporary folder.
+//! Tests of the games, launch configs and matchers services, on a real temporary SQLite file and
+//! real files in a temporary folder.
 
 mod configs;
 mod from_shortcuts;
@@ -20,7 +20,7 @@ use crate::events::CoreEvent;
 use crate::ids::{LaunchConfigId, MatcherId};
 
 pub(super) async fn core() -> Core {
-    Core::open_in_memory().await.expect("open core")
+    Core::open_temporary().await.expect("open core")
 }
 
 /// An absolute path that does not exist, in the form of the platform.

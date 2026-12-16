@@ -10,7 +10,7 @@
 
 mod local_user;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::SqlitePool;
@@ -31,7 +31,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// enough for the UI's reads plus the tracker's writes.
 const MAX_CONNECTIONS: u32 = 4;
 
-/// Options shared by the file and the in-memory database.
+/// The options of every connection.
 fn base_options() -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .foreign_keys(true)
@@ -62,26 +62,37 @@ pub async fn open(path: &Path) -> CoreResult<SqlitePool> {
     Ok(pool)
 }
 
-/// Opens a new, empty in-memory database that every connection of the returned pool shares. For
-/// tests. Does not run migrations: see [`migrate`].
+/// Opens a new, empty database file in its own temporary folder. For tests. Does not run
+/// migrations: see [`migrate`].
 ///
-/// Each call gets its own database. The connections share it through SQLite's shared cache, under a
-/// unique name. The pool keeps one connection open at all times, because SQLite drops an in-memory
-/// database when its last connection closes. In-memory databases have no WAL; their
-/// `journal_mode` is `memory`.
-pub async fn open_in_memory() -> CoreResult<SqlitePool> {
-    let options = base_options()
-        .filename(format!("file:gtt-memory-{}", uuid::Uuid::new_v4()))
-        .in_memory(true)
-        .shared_cache(true);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .min_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(options)
-        .await?;
-    Ok(pool)
+/// It is opened by [`open`], so a test runs with the same settings as the app: WAL, the busy
+/// timeout and several real connections. An in-memory database with a shared cache would not:
+/// SQLite reports a lock on it at once (`SQLITE_LOCKED`) instead of waiting, so a write next to a
+/// background task failed in tests where the app would wait.
+///
+/// The folder lives as long as the returned [`TemporaryDatabase`].
+pub async fn open_temporary() -> CoreResult<(SqlitePool, TemporaryDatabase)> {
+    let folder = TemporaryDatabase {
+        folder: std::env::temp_dir().join(format!("gtt-test-db-{}", uuid::Uuid::new_v4())),
+    };
+    let pool = open(&folder.folder.join("gtt.db")).await?;
+    Ok((pool, folder))
+}
+
+/// The folder of a database from [`open_temporary`]. Dropping it removes the folder.
+#[derive(Debug)]
+pub struct TemporaryDatabase {
+    folder: PathBuf,
+}
+
+impl Drop for TemporaryDatabase {
+    /// Removes the database, its WAL and its shared-memory file. Best effort: on Windows a file
+    /// that a connection still holds open cannot be removed, and the folder is left behind.
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.folder) {
+            tracing::debug!(%error, "cannot remove a temporary database");
+        }
+    }
 }
 
 /// Applies the migrations that have not run yet. Safe to call on every start.

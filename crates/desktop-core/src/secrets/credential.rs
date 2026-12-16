@@ -2,7 +2,7 @@
 //!
 //! [`OsKeyring`] goes through the `keyring` crate (its `v1` mode): the Windows Credential Manager,
 //! or the Secret Service on Linux (over zbus, with pure-Rust crypto). [`MemoryStore`] keeps the
-//! entries in memory: [`Core::open_in_memory`](crate::Core::open_in_memory) and the tests use it.
+//! entries in memory: [`Core::open_temporary`](crate::Core::open_temporary) and the tests use it.
 //!
 //! The `keyring` errors are never formatted as a whole: `BadEncoding` and `BadDataFormat` carry the
 //! raw bytes of the stored secret. [`describe`] turns each error into a fixed text, with the

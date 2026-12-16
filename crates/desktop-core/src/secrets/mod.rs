@@ -200,7 +200,7 @@ impl Secrets {
     }
 
     /// A credential store in memory and no fallback file, for
-    /// [`Core::open_in_memory`](crate::Core::open_in_memory): tests never touch the real store.
+    /// [`Core::open_temporary`](crate::Core::open_temporary): tests never touch the real store.
     pub(crate) fn in_memory() -> Self {
         Self::with_store(Arc::new(MemoryStore::default()), None)
     }

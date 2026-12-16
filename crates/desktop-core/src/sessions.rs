@@ -366,7 +366,7 @@ mod tests {
     use crate::events::CoreEvent;
 
     async fn core() -> Core {
-        Core::open_in_memory().await.expect("open core")
+        Core::open_temporary().await.expect("open core")
     }
 
     #[tokio::test]

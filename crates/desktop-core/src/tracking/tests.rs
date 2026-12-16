@@ -80,9 +80,9 @@ struct Rig {
 }
 
 impl Rig {
-    /// A core on a new in-memory database, tracking with a fake source and fake clocks.
+    /// A core on a new temporary database, tracking with a fake source and fake clocks.
     async fn new() -> Self {
-        let core = held(Core::open_in_memory()).await.expect("open core");
+        let core = held(Core::open_temporary()).await.expect("open core");
         Self::tracking(core).await
     }
 
@@ -433,7 +433,7 @@ mod sink {
     use crate::db::testing::insert_game;
 
     async fn setup() -> (Core, GameId, TrackingSink, broadcast::Receiver<CoreEvent>) {
-        let core = Core::open_in_memory().await.expect("open core");
+        let core = Core::open_temporary().await.expect("open core");
         let game = insert_game(&core, "Game").await;
         let sink = TrackingSink::new(core.sessions().clone(), core.events().clone());
         let events = core.events().subscribe();

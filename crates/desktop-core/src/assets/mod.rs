@@ -223,7 +223,7 @@ impl Assets {
         }
     }
 
-    /// The image store, or `None` for a core opened without an images root (in-memory tests).
+    /// The image store, or `None` for a core opened without an images root (most tests).
     #[must_use]
     pub fn store(&self) -> Option<&ImageStore> {
         self.inner.store.as_ref()
