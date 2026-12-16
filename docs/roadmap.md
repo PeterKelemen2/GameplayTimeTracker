@@ -55,6 +55,14 @@ that M2 starts on a tracker that works for Wine and Proton games.
   import and export.
 - All three layouts. Autostart.
 
+**Done.** The launcher with native confirmations ([ADR 0018](decisions/0018-launch-confirmations.md)), games from
+shortcut files ([ADR 0019](decisions/0019-shortcut-import.md)), the asset pipeline with SGDB
+([ADR 0020](decisions/0020-sgdb-images-and-game-identity.md)), theme profiles, the editor and System mode
+([ADR 0017](decisions/0017-built-in-dark-and-light-themes.md),
+[ADR 0021](decisions/0021-theme-token-list-for-the-core.md)), the three layouts and autostart. A security review of
+the whole milestone closed three gaps: shortcut arguments, launcher URIs and icon reads now all need a native pick
+or a confirmation. The Windows code paths are not tested on Windows yet.
+
 ## M3: Parity with v2, part 2
 
 - Stats: daily chart with midnight splitting, totals.
