@@ -29,6 +29,7 @@ mod navigation;
 mod paths;
 mod picker;
 mod startup;
+mod theme_files;
 mod tray;
 mod window;
 

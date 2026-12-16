@@ -11,7 +11,8 @@
 //!
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
-//! set: [`games_add_via_picker`] and [`launcher_locate_via_picker`].
+//! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`] and
+//! [`themes_export_via_picker`].
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -34,7 +35,7 @@ use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
-use desktop_core::themes::{ActiveTheme, ThemePatch, ThemeProfile, ThemeSummary};
+use desktop_core::themes::{ActiveTheme, ImportedTheme, ThemePatch, ThemeProfile, ThemeSummary};
 use tauri::{State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
 
@@ -79,6 +80,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         themes_duplicate,
         themes_delete,
         launcher_locate_via_picker,
+        themes_import_via_picker,
+        themes_export_via_picker,
     ]
 }
 
@@ -302,6 +305,52 @@ pub(crate) async fn themes_duplicate(
 #[tauri::command]
 pub(crate) async fn themes_delete(core: State<'_, Core>, id: ThemeProfileId) -> IpcResult<()> {
     ipc(core.themes().delete(id).await)
+}
+
+/// Opens the native file picker over the window, and imports the theme file that the user picks
+/// as a new custom theme. Returns `null` when the user cancels, or when a picker is already open.
+/// The page sets no option of the picker and sends no path; the core reads the file with its size
+/// and type limits and validates the document, and the result lists what it had to repair.
+#[tauri::command]
+pub(crate) async fn themes_import_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<Option<ImportedTheme>> {
+    let Some(path) = crate::theme_files::pick_theme_to_import(&window).await else {
+        return Ok(None);
+    };
+    ipc(core.themes().import_file(&path).await.map(Some))
+}
+
+/// Opens the native save dialog over the window, and writes the theme as a `.gtt-theme.json` file
+/// to the place the user picks (a temporary file, then a rename, so a failure leaves no partial
+/// file). The offered file name comes from the theme's name. Returns `false` when the user
+/// cancels, or when a picker is already open; `true` when the file is written. The page sends only
+/// the theme's id and never learns the path.
+#[tauri::command]
+pub(crate) async fn themes_export_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    id: ThemeProfileId,
+) -> IpcResult<bool> {
+    // Fails with `theme.not_found` before the user is asked where to save.
+    let name = ipc(core.themes().get(id).await)?.name;
+    let Some(path) = crate::theme_files::pick_theme_to_export(&window, &name).await else {
+        return Ok(false);
+    };
+    // The text is made after the pick, so it holds the theme as it is when the file is written.
+    let text = ipc(core.themes().export_document(id).await)?;
+    tracing::debug!(path = %path.display(), "exporting a theme");
+    let written = tokio::task::spawn_blocking(move || {
+        crate::theme_files::write_atomic(&path, text.as_bytes())
+    })
+    .await
+    .map_err(|e| {
+        ErrorPayload::from(CoreError::Internal {
+            detail: e.to_string(),
+        })
+    })?;
+    ipc(written.map(|()| true).map_err(CoreError::from))
 }
 
 /// Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.

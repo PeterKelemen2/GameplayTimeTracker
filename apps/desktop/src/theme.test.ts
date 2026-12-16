@@ -12,7 +12,7 @@ import {
   systemDark,
 } from './test/core'
 import { resetStores, startStores } from './stores'
-import { startTheme } from './theme'
+import { setThemePreview, startTheme } from './theme'
 
 vi.mock('./bindings', () => import('./test/core'))
 
@@ -43,6 +43,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   stopTheme()
+  setThemePreview(null)
   resetStores()
   vi.restoreAllMocks()
 })
@@ -168,4 +169,67 @@ it('stops listening when stopped, even before the listeners are in place', async
   emit('theme-changed')
   await flushPromises()
   expect(token('--color-background')).toBe('#1e2030')
+})
+
+it('shows a preview instead of the active theme, and the active theme again when it is cleared', async () => {
+  commands.themesActive.mockResolvedValue(ok(systemDark()))
+  stopTheme = startTheme()
+  await flushPromises()
+  expect(token('--color-background')).toBe('#1e2030')
+
+  setThemePreview(LIGHT_THEME)
+  await flushPromises()
+  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(root.style.getPropertyValue('color-scheme')).toBe('light')
+
+  setThemePreview(null)
+  await flushPromises()
+  expect(token('--color-background')).toBe('#1e2030')
+  expect(root.style.getPropertyValue('color-scheme')).toBe('dark')
+})
+
+it('keeps a preview when the active theme is loaded again, and shows the new active theme afterwards', async () => {
+  stopTheme = startTheme()
+  await flushPromises()
+  setThemePreview(LIGHT_THEME)
+  await flushPromises()
+
+  commands.themesActive.mockResolvedValue(ok({ ...systemDark(), name: 'Other' }))
+  emit('theme-changed')
+  emit('core-resync')
+  await flushPromises()
+  expect(token('--color-background')).toBe('#f3f5fa')
+
+  const changed = systemDark()
+  const document = changed.document as { colors: Record<string, unknown> }
+  document.colors['background'] = '#102030'
+  commands.themesActive.mockResolvedValue(ok(changed))
+  emit('theme-changed')
+  await flushPromises()
+  expect(token('--color-background')).toBe('#f3f5fa')
+  setThemePreview(null)
+  await flushPromises()
+  expect(token('--color-background')).toBe('#102030')
+})
+
+it('applies a preview through the engine: reduced motion, and normalising', async () => {
+  commands.settingsGetAll.mockResolvedValue(ok({ 'ui.reduced_motion': true }))
+  stopTheme = startTheme()
+  await startStores()
+  await flushPromises()
+
+  const hostile = structuredClone(LIGHT_THEME) as unknown as { colors: Record<string, unknown> }
+  hostile.colors['text'] = 'red; background: url(https://attacker.example)'
+  setThemePreview(hostile as never)
+  await flushPromises()
+  expect(token('--motion-scale')).toBe('0')
+  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-text')).toBe('#1e2030')
+  expect(root.getAttribute('style')).not.toContain('url(')
+})
+
+it('shows a preview that was set before the theme started', async () => {
+  setThemePreview(LIGHT_THEME)
+  stopTheme = startTheme()
+  expect(token('--color-background')).toBe('#f3f5fa')
 })

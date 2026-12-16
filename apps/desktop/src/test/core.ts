@@ -71,6 +71,8 @@ const COMMAND_NAMES = [
   'themesDuplicate',
   'themesDelete',
   'launcherLocateViaPicker',
+  'themesImportViaPicker',
+  'themesExportViaPicker',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -103,7 +105,7 @@ export const fail = (code: string, message = code, details?: unknown) => ({
 
 /**
  * Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings, no
- * SGDB API key, and System mode showing Dark.
+ * SGDB API key, and System mode showing Dark with the two built-in themes listed.
  */
 export function resetCore(): void {
   handlers.clear()
@@ -114,4 +116,14 @@ export function resetCore(): void {
   commands.settingsGetAll.mockResolvedValue(ok({}))
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
+  commands.themesList.mockResolvedValue(ok(builtinThemes()))
+}
+
+/** What `themes_list` returns on a new install: the two built-in themes. */
+export function builtinThemes() {
+  const builtin = { is_builtin: true, created_at: 1_700_000_000_000, updated_at: null }
+  return [
+    { ...builtin, id: DARK_ID, name: 'Dark', color_scheme: 'dark' as const },
+    { ...builtin, id: LIGHT_ID, name: 'Light', color_scheme: 'light' as const },
+  ]
 }

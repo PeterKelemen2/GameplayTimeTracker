@@ -87,6 +87,21 @@ export const commands = {
 	 * the picked file gets the checks of Add game (ADR 0014).
 	 */
 	launcherLocateViaPicker: (launchConfigId: LaunchConfigId, options?: InvokeOptions) => typedError<Relocated_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("launcher_locate_via_picker", { launchConfigId }, options)),
+	/**
+	 * Opens the native file picker over the window, and imports the theme file that the user picks
+	 * as a new custom theme. Returns `null` when the user cancels, or when a picker is already open.
+	 * The page sets no option of the picker and sends no path; the core reads the file with its size
+	 * and type limits and validates the document, and the result lists what it had to repair.
+	 */
+	themesImportViaPicker: (options?: InvokeOptions) => typedError<ImportedTheme_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_import_via_picker", undefined, options)),
+	/**
+	 * Opens the native save dialog over the window, and writes the theme as a `.gtt-theme.json` file
+	 * to the place the user picks (a temporary file, then a rename, so a failure leaves no partial
+	 * file). The offered file name comes from the theme's name. Returns `false` when the user
+	 * cancels, or when a picker is already open; `true` when the file is written. The page sends only
+	 * the theme's id and never learns the path.
+	 */
+	themesExportViaPicker: (id: ThemeProfileId, options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_export_via_picker", { id }, options)),
 };
 
 /** Events */
@@ -313,6 +328,21 @@ export type GamesChanged = {
 
 /**  `games-changed`: games, launch configs or process matchers changed. */
 export type GamesChangedEvent = GamesChanged;
+
+/**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
+export type ImportedTheme = ImportedTheme_Serialize | ImportedTheme_Deserialize;
+
+/**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
+export type ImportedTheme_Deserialize = {
+	profile: ThemeProfile_Deserialize,
+	issues: ThemeIssue[],
+};
+
+/**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
+export type ImportedTheme_Serialize = {
+	profile: ThemeProfile_Serialize,
+	issues: ThemeIssue[],
+};
 
 /**  A row of `game_launch_config`. */
 export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
@@ -667,6 +697,26 @@ export type ThemeChanged = {
 
 /**  `theme-changed`: the active theme or its document changed. The UI calls `themes_active`. */
 export type ThemeChangedEvent = ThemeChanged;
+
+/**  A problem that the validator repaired. Shown to the user after an import. */
+export type ThemeIssue = {
+	/**
+	 *  Dotted path of the value. An unknown key is shown with control and invisible characters
+	 *  replaced by `?`, and cut to 64 characters.
+	 */
+	path: string,
+	code: ThemeIssueCode,
+	message: string,
+};
+
+/**  What was wrong with one value of a document. */
+export type ThemeIssueCode = 
+/**  The value or section is missing; the built-in value was used. */
+"missing" | 
+/**  The value or section has the wrong type or is out of range; the built-in value was used. */
+"invalid" | 
+/**  The key is not in the token list and was dropped. */
+"unknown_key";
 
 /**  Whether the active theme is pinned or follows the OS. */
 export type ThemeMode = 

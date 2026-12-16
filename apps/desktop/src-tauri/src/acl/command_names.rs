@@ -41,4 +41,6 @@ pub const COMMANDS: &[&str] = &[
     "themes_duplicate",
     "themes_delete",
     "launcher_locate_via_picker",
+    "themes_import_via_picker",
+    "themes_export_via_picker",
 ];

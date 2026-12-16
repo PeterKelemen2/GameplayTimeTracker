@@ -35,6 +35,8 @@
     "allow-themes-duplicate",
     "allow-themes-delete",
     "allow-launcher-locate-via-picker",
+    "allow-themes-import-via-picker",
+    "allow-themes-export-via-picker",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

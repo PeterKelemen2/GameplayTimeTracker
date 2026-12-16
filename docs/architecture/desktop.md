@@ -105,7 +105,8 @@ Commands are grouped by module. Examples:
 - `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
 - `stats_daily(game_id?, from, to, tz)`, `stats_totals`
 - `themes_list`, `themes_get`, `themes_active`, `themes_set_active(id | null)`, `themes_create(name, document)`,
-  `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete` (see [Themes](#themes))
+  `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete`, `themes_import_via_picker`,
+  `themes_export_via_picker(id)` (see [Themes](#themes))
 - `settings_get_all`, `settings_set`
 - `secrets_sgdb_key_status`, `secrets_sgdb_key_set(key)`, `secrets_sgdb_key_clear`
 - `backups_*`, `transfer_export`, `transfer_import`, `legacy_detect`, `legacy_import`
@@ -682,8 +683,98 @@ sequenceDiagram
   - The import reads at most 256 KiB + 1 bytes and refuses anything that is not a regular file. It names the theme
     from the file's `name`, else from the file name without `.gtt-theme.json`, else "Imported theme", and adds a
     number when the name is taken. It always creates a custom theme.
-  - Both run in the core (`Themes::import_file`, `Themes::export_document`). The commands that open the native
-    pickers for them come with the theme editor ([ADR 0014]).
+  - Both run in the core (`Themes::import_file`, `Themes::export_document`). The shell opens the native pickers for
+    them ([ADR 0014]): the page sends no path, no file name and no filter, and learns no path.
+    - `themes_import_via_picker` opens an open dialog from Rust, with the filters `*.gtt-theme.json` and `*.json`,
+      and passes the chosen path to `import_file`. It returns the new theme and the list of values the validator
+      repaired (`{ profile, issues }`), or `null` when the user cancels.
+    - `themes_export_via_picker(id)` first reads the theme (`theme.not_found` comes before any dialog), then opens a
+      save dialog from Rust. The file name it offers is the theme's name made safe for file systems, plus
+      `.gtt-theme.json`: characters that Windows refuses, control and invisible characters become `_`, leading and
+      trailing dots and spaces go, a Windows device name (`CON`, `NUL`, `COM1` …) gets a `_` in front, and the name
+      is cut to 200 bytes. After the pick, the shell takes the text from `export_document` and writes it to a new
+      file in the same folder, flushes it, and renames it over the chosen path, so a failure leaves no partial
+      file and keeps an existing file whole. It returns `true` when the file is written, and `false` when the user
+      cancels.
+    - Both commands share the one-picker-at-a-time guard of the game picker. A call while a picker is open returns
+      `null` (`false` for the export) without a second dialog. The chosen path goes to the `debug` log at most.
+
+```mermaid
+sequenceDiagram
+    participant UI as Page
+    participant Shell
+    participant Dialog as Native dialog
+    participant Core
+    UI->>Shell: themes_export_via_picker(id)
+    Shell->>Core: get(id)
+    Core-->>Shell: the theme's name
+    Shell->>Dialog: save dialog, offered name from the theme name
+    Dialog-->>Shell: path, or cancelled
+    Shell->>Core: export_document(id)
+    Core-->>Shell: text of the file
+    Shell->>Shell: write a temporary file, flush, rename to the path
+    Shell-->>UI: true (false when cancelled)
+```
+
+### Theme editor
+
+The theme editor is the **Appearance** section of the settings page. It has no theme logic of its own: the core
+decides what is valid, and the editor shows what the core stored.
+
+- **Theme picker.** One list with a **System** entry (follows the OS; it sets the active theme to `null`) and every
+  theme of `themes_list`, built-in themes marked. The pinned theme is checked and marked "In use"; in System mode the
+  System entry says which theme it shows now. Picking an entry calls `themes_set_active`; the list shows the core's
+  answer, so a refused choice leaves it as it was.
+- **Actions.** **Duplicate** and **Export…** are on every theme. Duplicate is the way to change a built-in theme: the
+  copy is a custom theme. **Edit**, **Rename** and **Delete** are on custom themes only; built-in themes show none
+  of them. Delete asks for a confirmation in the page, and says so when the theme is the pinned one (the core then
+  returns to System mode). **Import…** is below the list. Errors show inline next to the action (`theme.conflict` for
+  a name that is taken, `theme.read_only`, `theme.not_found`), and a finished import or export says what it did. An
+  import also lists the first five values that the validator repaired.
+- **Controls from the token list.** The editor walks `TOKENS` and `TOKEN_GROUPS` from `@gtt/ui/theme`. It has one
+  control for every token, in the order of the groups, with the token's `label`, and it holds no list of tokens of
+  its own, so a token that is added to `tokens.ts` can be edited with no other change. The control follows the
+  token's kind:
+  - `color`: a text field for `#RGB`, `#RRGGBB` or `#RRGGBBAA`, and a color picker. The text is the value:
+    `<input type="color">` has no alpha channel, so the picker changes the red, green and blue digits and keeps the
+    alpha digits of the text. Text that is not a color shows an inline error and is neither saved nor applied.
+  - `px` and `number`: a range input inside the token's `min`, `max` and `step`, with its value beside it.
+  - `boolean`: a checkbox (shadows, gradients, blur, animations).
+- **Live apply and saving.** Every edit changes one value of a draft, which is a complete theme. The page shows the
+  draft at once: the editor hands it to the theme engine (`applyTheme`, through `setThemePreview` in
+  `apps/desktop/src/theme.ts`), so the preview follows `ui.reduced_motion`, the OS setting `prefers-reduced-motion`
+  and the theme's own `motion.enabled`, like any theme. The draft is saved with `themes_update` 300 ms after the last
+  edit. Saves do not overlap: an edit during a save is sent when the save returns. The core validates the document
+  and returns the stored one; if that differs from the draft, the editor shows the stored values, unless the user has
+  edited again meanwhile. A failed save shows inline, keeps the draft on the page, and is tried again at the next
+  edit or at **Done**.
+- **What the page shows while the editor is open.** The page shows the draft, whichever theme is active. Editing an
+  inactive theme therefore previews it, and an event that reloads the active theme (`theme-changed`,
+  `core-resync`) does not replace the preview. **Done** saves what waits and closes the editor, and leaving the
+  settings page does the same: the active theme shows again. **Revert changes** puts the document back as it was when
+  the editor opened, and saves it.
+- **Contrast warnings.** The editor checks the draft against every pair in `CONTRAST_PAIRS` (`checkContrast`) and
+  lists each pair that fails, with the two colors, the ratio and the minimum (4.5 to 1 for text, 3 to 1 for marks
+  such as the focus ring and progress bars). The list updates with every edit. It is a warning: it never blocks a
+  save.
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Editor
+    participant Engine as Theme engine
+    participant Core
+    User->>Editor: change a value
+    Editor->>Editor: change the draft, check the contrast pairs
+    Editor->>Engine: setThemePreview(draft), applied with applyTheme
+    Note over Editor: wait 300 ms after the last edit
+    Editor->>Core: themes_update(id, { document: draft })
+    Core-->>Editor: the stored theme
+    Editor->>Editor: show the stored values if they differ
+    User->>Editor: Done
+    Editor->>Core: themes_update, if an edit is not saved
+    Editor->>Engine: setThemePreview(null), the active theme shows again
+```
 
 ## Local save backups
 

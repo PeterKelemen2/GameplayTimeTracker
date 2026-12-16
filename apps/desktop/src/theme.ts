@@ -5,11 +5,24 @@
 // `themes_active` and applies its document. The core has validated the document, and the engine normalises it once
 // more: nothing from IPC reaches CSS unchecked.
 import { applyTheme, DEFAULT_THEME, parseTheme, type Theme } from '@gtt/ui/theme'
-import { watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { commands, events } from './bindings'
 import { toIpcError, unwrap } from './ipc'
 import { useSettings } from './stores'
 import { listenAll } from './stores/events'
+
+/** A theme that the theme editor shows instead of the active one; `null` when none. */
+const preview = shallowRef<Readonly<Theme> | null>(null)
+
+/**
+ * Shows `theme` on the page instead of the active theme, until it is called with `null`. The theme editor uses it for
+ * a live preview of the theme being edited, active or not. The running `startTheme` writes it with `applyTheme`, so
+ * the preview follows `ui.reduced_motion` and the OS setting like any theme, and an event that reloads the active
+ * theme does not replace it. The theme goes through the engine's normalisation, like every other.
+ */
+export function setThemePreview(theme: Readonly<Theme> | null): void {
+  preview.value = theme
+}
 
 /**
  * Writes the built-in Dark theme to the page at once, then the active theme when the core answers. Applies it again
@@ -29,7 +42,9 @@ export function startTheme(): () => void {
 
   function apply(): void {
     disposeTheme?.()
-    disposeTheme = applyTheme(theme, { reducedMotion: settings.reducedMotion.value })
+    disposeTheme = applyTheme(preview.value ?? theme, {
+      reducedMotion: settings.reducedMotion.value,
+    })
   }
 
   async function reload(): Promise<void> {
@@ -45,7 +60,7 @@ export function startTheme(): () => void {
     }
   }
 
-  const stopWatching = watch(settings.reducedMotion, apply, { immediate: true })
+  const stopWatching = watch([settings.reducedMotion, preview], apply, { immediate: true })
 
   // Listen first, then load, so that a change during the first load is not missed.
   void (async () => {

@@ -18,11 +18,22 @@ use tauri_plugin_dialog::DialogExt;
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Clears [`PICKER_OPEN`] when the pick ends, also when the command's future is dropped.
-struct OpenGuard;
+pub(crate) struct OpenGuard;
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
         PICKER_OPEN.store(false, Ordering::Release);
+    }
+}
+
+/// Claims the one picker slot for another module's picker (the theme file pickers use it), or
+/// returns `None` when a picker is open. The slot is free again when the guard drops.
+pub(crate) fn begin() -> Option<OpenGuard> {
+    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
+        tracing::debug!("a picker is already open");
+        None
+    } else {
+        Some(OpenGuard)
     }
 }
 
