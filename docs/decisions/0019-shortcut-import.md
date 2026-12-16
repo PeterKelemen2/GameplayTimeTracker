@@ -154,3 +154,4 @@ reader. The parsers refuse a larger input too, whoever calls them.
 [ADR 0014]: 0014-file-paths-from-native-pickers.md
 [ADR 0015]: 0015-default-matchers-name-and-folder.md
 [ADR 0016]: 0016-most-specific-matcher-wins.md
+[ADR 0018]: 0018-launch-confirmations.md

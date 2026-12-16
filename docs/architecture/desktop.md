@@ -8,22 +8,22 @@ the webview and talks to the core only through typed Tauri commands (request/res
 The app keeps running in the system tray when the window is closed, so tracking continues. Quitting from the tray
 stops tracking. `tauri-plugin-single-instance` is required: two instances would track every session twice.
 
-```
-desktop-core
-├── db          SQLite pool, migrations, WAL mode
-├── tracker     process polling → session state machine
-├── sessions    session persistence, crash recovery, manual sessions
-├── games       games, launch configs, process matchers
-├── launcher    starts executables / URIs
-├── assets      icon extraction, hero generation, SGDB fetch, image store
-├── themes      theme profiles, built-in themes, validation
-├── settings    typed settings registry over application_settings / user_settings
-├── backups     content-addressed save snapshots, restore, retention
-├── stats       per-day aggregation, totals
-├── transfer    JSON export/import, legacy v2 import
-├── cloud       cloud accounts, auth, sync outbox (later milestone)
-└── events      internal broadcast bus; the shell forwards it to the webview
-```
+| Module      | What it does                                                                         |
+|-------------|--------------------------------------------------------------------------------------|
+| `db`        | SQLite pool, migrations, WAL mode                                                    |
+| `tracker`   | Process polling and the session state machine                                        |
+| `sessions`  | Session persistence and crash recovery                                               |
+| `games`     | Games, launch configs, process matchers, and adding a game from a picked file        |
+| `shortcuts` | Pure parsers for `.lnk`, `.url` and `.desktop` files ([ADR 0019])                    |
+| `launcher`  | Starts executables and URIs, with native launch confirmations ([ADR 0018])           |
+| `assets`    | Icon extraction, hero generation, SGDB fetch, the image store                        |
+| `themes`    | Theme profiles, the built-in themes, validation                                      |
+| `settings`  | The typed settings registry over `application_settings` and `user_settings`          |
+| `secrets`   | Named secrets (today the SGDB API key) in the OS credential store                    |
+| `events`    | The internal broadcast bus; the shell forwards it to the webview                     |
+
+Later milestones add `backups` (content-addressed save snapshots, restore, retention), `stats` (per-day aggregation,
+totals), `transfer` (JSON export and import, legacy v2 import) and `cloud` (cloud accounts, auth, sync outbox).
 
 `desktop-core` exposes a `Core` handle (cheap to clone, `Arc` inside) that has one service per module. The Tauri shell
 holds it in managed state. Tests build a `Core` with an in-memory SQLite database and a fake process source.
@@ -73,13 +73,13 @@ A launch by the user has no marker and shows it.
 
 The app uses the platform's app directories (resolved through Tauri's path API), not `Documents/`:
 
-| Purpose  | Windows                                   | Linux                                      |
-|----------|-------------------------------------------|--------------------------------------------|
-| Database | `%APPDATA%\GameplayTimeTracker\gtt.db`    | `~/.local/share/GameplayTimeTracker/gtt.db`|
-| Secrets  | Windows Credential Manager                | Secret Service, or `…/secrets.json`        |
-| Images   | `…\GameplayTimeTracker\images\`           | `…/GameplayTimeTracker/images/`            |
-| Backups  | configurable, default `…\backups\`        | configurable, default `…/backups/`         |
-| Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`| `~/.local/state/GameplayTimeTracker/logs/` |
+| Purpose  | Windows                                    | Linux                                           |
+|----------|--------------------------------------------|-------------------------------------------------|
+| Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`     |
+| Secrets  | Windows Credential Manager                 | Secret Service, or `secrets.json` next to the database |
+| Images   | `%APPDATA%\GameplayTimeTracker\images\`    | `~/.local/share/GameplayTimeTracker/images/`    |
+| Backups  | configurable, default `…\backups\`         | configurable, default `…/backups/`              |
+| Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `~/.local/state/GameplayTimeTracker/logs/`      |
 
 The database stores image and backup paths relative to their root, so the user can move the root folder.
 
@@ -91,41 +91,54 @@ new one.
 ## IPC surface
 
 Commands and events are declared in Rust and exported with `tauri-specta`, which generates the TypeScript bindings.
-The UI never calls `invoke` with a string literal.
+The UI never calls `invoke` with a string literal. Each command is also named in
+`apps/desktop/src-tauri/src/acl/command_names.rs` and granted to the main window in
+`apps/desktop/src-tauri/capabilities/main.json`; tests in `acl.rs` fail when the three lists differ.
 
-Commands are grouped by module. Examples:
+Every command returns its result, or the error `{ code, message, details? }` with a stable `code`. Commands that take a
+file the user chooses end in `_via_picker`: Rust opens the native picker, and the page sends no path ([ADR 0014]).
 
-- `games_list`, `games_get`, `games_add_via_picker` (an executable or a shortcut, [§ Launcher](#launcher)),
-  `games_update`, `games_delete`
-- `launch_configs_*`, `processes_*` (matchers)
-- `launcher_launch(game_id, launch_config_id?)`
-- `launcher_locate_via_picker(launch_config_id)`: **Locate…** for a missing program ([§ Launcher](#launcher)). It takes
-  no path. It returns `null` if the user cancels, else `{ config, suggestions }`.
-- `assets_refresh(game_id, mode: sgdb_full | hero_from_icon | icon_from_exe)`,
-  `assets_set_custom_via_picker(game_id, kind: icon | hero)`, `assets_clear(game_id, kind)`,
-  `assets_sgdb_search(query)`, `assets_set_sgdb_id(game_id, sgdb_id | null)`
-- `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
-- `stats_daily(game_id?, from, to, tz)`, `stats_totals`
-- `themes_list`, `themes_get`, `themes_active`, `themes_set_active(id | null)`, `themes_create(name, document)`,
-  `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete`, `themes_import_via_picker`,
-  `themes_export_via_picker(id)` (see [Themes](#themes))
-- `settings_get_all`, `settings_set`
-- `secrets_sgdb_key_status`, `secrets_sgdb_key_set(key)`, `secrets_sgdb_key_clear`
-- `backups_*`, `transfer_export`, `transfer_import`, `legacy_detect`, `legacy_import`
+- **Games.** `games_list`, `games_get(id)`, `games_add_via_picker` (an executable or a shortcut, [§ Launcher](#launcher);
+  returns the new game, or `null` when the user cancels), `games_update(id, patch)`, `games_delete(id)`.
+- **Launch configs.** `launch_configs_list(game_id)`, `launch_configs_create(game_id, config)`,
+  `launch_configs_update(id, patch)`, `launch_configs_delete(id)`, `launch_configs_set_default(id)`.
+- **Matchers.** `processes_list(game_id)`, `processes_create(game_id, matcher)`, `processes_update(id, patch)`,
+  `processes_delete(id)`.
+- **Launcher.**
+  - `launcher_launch(game_id, launch_config_id?)` starts a game and returns `launched` or `declined`.
+  - `launcher_locate_via_picker(launch_config_id)` is **Locate…** for a missing program
+    ([§ Missing executable](#missing-executable)). It takes no path. It returns `null` if the user cancels, else
+    `{ config, suggestions }`.
+- **Sessions.** `sessions_active()`: the running sessions, for the live clocks.
+- **Settings.** `settings_get_all()`, `settings_set(key, value)` ([§ Settings](#settings)).
+- **Secrets.** `secrets_sgdb_key_status()` returns `{ set, storage }`. `secrets_sgdb_key_set(key)` and
+  `secrets_sgdb_key_clear()` change the SGDB API key. No command returns the key.
+- **Themes** ([§ Themes](#themes)). `themes_list`, `themes_get(id)`, `themes_active`, `themes_set_active(id | null)`,
+  `themes_create(name, document)`, `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete(id)`,
+  `themes_import_via_picker` (the new theme and the repairs, or `null` on cancel) and `themes_export_via_picker(id)`
+  (`true` when the file is written).
+- **Assets** ([§ Assets](#assets-icons-and-hero-images)). `assets_refresh(game_id, mode)` with `mode` one of
+  `sgdb_full`, `hero_from_icon` or `icon_from_exe`, `assets_set_custom_via_picker(game_id, kind)` and
+  `assets_clear(game_id, kind)` with `kind` `icon` or `hero`, `assets_sgdb_search(query)`, and
+  `assets_set_sgdb_id(game_id, sgdb_id | null)`.
 
-Events:
+Later milestones add the commands of their features: `sessions_*` beyond `sessions_active` (list, manual sessions,
+delete), `stats_*`, `backups_*`, `transfer_*`, `legacy_*` and the cloud commands.
 
-| Event                    | Payload                                        | When                                              |
-|--------------------------|------------------------------------------------|---------------------------------------------------|
-| `session-started`        | `{ session_id, game_id, started_at }`          | A tracked process appears                         |
-| `session-ended`          | `{ session_id, game_id, started_at, ended_at }`| No matching process is left after the grace period|
-| `games-changed`          | `{ game_ids }`                                 | Any change to games, configs or matchers          |
-| `assets-changed`         | `{ game_id }`                                  | An icon or hero image was written                 |
-| `backup-progress`        | `{ game_id, snapshot_id?, phase, done, total }`| While a backup or restore runs                    |
-| `settings-changed`       | `{ keys }`                                     | A setting changed (including from another window) |
-| `theme-changed`          | `{ mode, resolved_id, color_scheme }`          | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, or a new OS setting in System mode. The UI then calls `themes_active` |
-| `core-resync`            | none                                           | The shell missed core events: reload all state    |
-| `sync-status`            | `{ account_id, state, pending }`               | Cloud sync state changes                          |
+Events. The core's bus carries each one except `core-resync`, which the shell makes. The webview may listen to them and
+may not emit any.
+
+| Event              | Payload                                         | When                                                      |
+|--------------------|-------------------------------------------------|-----------------------------------------------------------|
+| `session-started`  | `{ session_id, game_id, started_at }`           | A tracked process appears                                 |
+| `session-ended`    | `{ session_id, game_id, started_at, ended_at }` | No matching process is left after the grace period        |
+| `games-changed`    | `{ game_ids }`                                  | Any change to games, configs or matchers                  |
+| `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
+| `settings-changed` | `{ keys }`                                      | A setting changed (including from another window)         |
+| `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, or a new OS setting in System mode. The UI then calls `themes_active` |
+| `core-resync`      | none                                            | The shell missed core events: reload all state            |
+
+Later milestones add `backup-progress` (while a backup or restore runs) and `sync-status` (cloud sync state).
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
 `now - started_at`. On `session-ended`, it stops the timer. On window open, the UI calls `sessions_active()` to
@@ -133,10 +146,11 @@ restore the timers of sessions that are already running.
 
 ### Webview hardening
 
-Some IPC commands start programs (`launcher_launch`), write files (`backups_restore`) or read files the user
-picks (`games_add_via_picker`, `launcher_locate_via_picker`). A script injected into the webview could call them, so an XSS in the UI equals code
-execution on the user's PC. The UI shows text from outside sources: SGDB names, imported themes and export files, and
-later cloud data.
+Some IPC commands start programs (`launcher_launch`), write files (`themes_export_via_picker`, and later
+`backups_restore`) or read files the user picks (`games_add_via_picker`, `launcher_locate_via_picker`,
+`themes_import_via_picker`, `assets_set_custom_via_picker`). A script injected into the webview could call them, so an
+XSS in the UI equals code execution on the user's PC. The UI shows text from outside sources: SGDB names, imported
+themes and export files, and later cloud data.
 
 - **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
   img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost; object-src 'none';
@@ -147,6 +161,9 @@ later cloud data.
 - **Capabilities.** Tauri 2 capabilities grant the IPC commands to the main window only. The webview never navigates
   to a remote URL. External links open in the system browser through the opener plugin. Plugins that only Rust uses
   (dialog, autostart) get no permission at all: the page cannot open a dialog or register a program to run at login.
+  The only event permissions are `listen` and `unlisten`, so the page cannot fake a core event.
+- **The asset protocol reads the images folder only.** Its static scope in `tauri.conf.json` is empty, and the shell
+  allows the images folder at runtime ([§ Assets](#assets-icons-and-hero-images)). The CSP names it in `img-src` only.
 - **No `v-html`** ([frontend.md § Security rules](frontend.md#security-rules)). Vue then escapes all text from SGDB,
   imports and the cloud.
 - **No secrets in the webview.** Tokens and API keys never cross the IPC boundary. The core talks to the cloud and to
@@ -368,7 +385,6 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   `launcher.no_launch_config`, `launcher.invalid_config`, `launcher.target_missing`, `launcher.not_executable`,
   `launcher.working_directory_missing`, `launcher.scheme_refused` or `launcher.spawn_failed`. The details name the
   `launch_config_id` and the `game_id`; messages never hold the target.
-
 - **Shortcuts** ([ADR 0019]). `games_add_via_picker` also takes a shortcut file, told by its extension, and resolves
   it to an executable (path, arguments, working directory) or to a URI. The picker offers `.exe`, `.lnk` and `.url`
   files on Windows, and every file on Linux, where `.desktop` and `.url` files are shortcuts. A `.lnk` on Linux, a
@@ -398,73 +414,76 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   with the Microsoft C runtime rules (quotes and backslashes as most programs read them), on Linux as POSIX shell
   words without any expansion (an unclosed quote is `launcher.invalid_config`). Nothing runs through a shell: `$VAR`,
   `;`, `|` and globs reach the program as plain text.
-- **Missing executable.** If the target no longer exists when the user clicks Play, the launcher fails with
-  `launcher.target_missing`. The game page then opens a dialog that says the program was not found, and offers
-  **Locate…** and **Cancel**. The dialog is part of the page, because it confirms no launch. Launch confirmations stay
-  native. It is a modal dialog: the focus moves into it, Tab stays inside it, Escape closes it, and the focus goes back
-  to the Play button.
 
-  ```mermaid
-  sequenceDiagram
-      participant P as Game page
-      participant C as Core
-      participant D as Native picker
-      P->>C: launcher_launch
-      C-->>P: launcher.target_missing (launch_config_id)
-      P->>C: launcher_locate_via_picker(launch_config_id)
-      C->>C: nearest existing folder of the stored target
-      C->>D: open in that folder, modal to the main window
-      D-->>C: the picked file, or cancel
-      C->>C: check the file, change the launch config
-      C-->>P: config and matcher suggestions (null after a cancel)
-      P->>C: processes_update for each suggestion the user keeps
-      P->>C: launcher_launch (Play now)
-  ```
+### Missing executable
 
-  - **The picker.** `launcher_locate_via_picker(launch_config_id)` takes no path. The core reads the stored target and
-    checks it as text first ([§ Webview hardening](#webview-hardening)); if that fails, nothing is read and the picker
-    opens where the system puts it. Otherwise the picker starts in the nearest parent of the target that exists as a
-    folder. Rust opens it over the main window, with a `.exe` filter on Windows, through the same
-    one-picker-at-a-time guard as `games_add_via_picker`. A cancel returns `null`, and the dialog stays open.
-  - **The change.** The picked file gets the checks of the add-game flow: text first, then an existing regular file that
-    can be launched and is not GTT itself. The duplicate check holds: if another launch config already starts the
-    file, the call fails with `game.conflict`. Only an `executable` config can be located. The config's `target`
-    becomes the picked path, as picked. The working directory moves to the new folder if it was the old target's
-    folder. An empty one stays empty (the launcher already uses the target's folder), and one of the user's own stays.
-    The arguments stay. The call sends `games-changed`.
-  - **Confirmation.** The user chose the program in a native dialog, so the config is confirmed afterwards
-    ([ADR 0018]), with one limit: nothing may be left that the user has not seen. The config is confirmed if it was
-    confirmed before (the user approved its arguments and working directory in the launcher's dialog), or if it has no
-    arguments and its working directory is empty or the new folder. Otherwise it stays unconfirmed, and the next Play
-    asks, with the full fields in the dialog. Without this limit, a script could store arguments on a config with a
-    missing target, wait for the user to locate the real game, and start it with those arguments and no question.
-  - **Matcher suggestions.** The default matchers of the old file ([§ Matchers](#matchers)) point at nothing now. The
-    result lists the matchers of the game that equal the old file's values, each with the value that the new file
-    gives. The core applies none of them. A suggestion has the `matcher_id` and the `kind`, the `old_value` and the
-    `new_value`.
+If the target no longer exists when the user clicks Play, the launcher fails with
+`launcher.target_missing`. The game page then opens a dialog that says the program was not found, and offers
+**Locate…** and **Cancel**. The dialog is part of the page, because it confirms no launch. Launch confirmations stay
+native. It is a modal dialog: the focus moves into it, Tab stays inside it, Escape closes it, and the focus goes back
+to the Play button.
 
-    | Matcher kind | Offered when it equals                                    | New value                                              |
-    |--------------|-----------------------------------------------------------|--------------------------------------------------------|
-    | `exe_name`   | the old file name                                         | the new file name                                      |
-    | `exe_folder` | the old folder (as the tracker compares folders)          | the new folder, with links resolved on Linux           |
-    | `exe_path`   | the old path                                              | the new path, with links resolved on Linux             |
+```mermaid
+sequenceDiagram
+    participant P as Game page
+    participant C as Core
+    participant D as Native picker
+    P->>C: launcher_launch
+    C-->>P: launcher.target_missing (launch_config_id)
+    P->>C: launcher_locate_via_picker(launch_config_id)
+    C->>C: nearest existing folder of the stored target
+    C->>D: open in that folder, modal to the main window
+    D-->>C: the picked file, or cancel
+    C->>C: check the file, change the launch config
+    C-->>P: config and matcher suggestions (null after a cancel)
+    P->>C: processes_update for each suggestion the user keeps
+    P->>C: launcher_launch (Play now)
+```
 
-    The old values are compared in the form that the default matchers have: on Linux, also with symbolic links
-    resolved as far as the old path still exists. A suggestion is left out if the value did not change, if the new
-    value fails the checks of a typed matcher, if the game already has a matcher with the new value, or, for a folder,
-    if it is too broad or is another game's `exe_folder` ([ADR 0016]).
-  - **In the dialog.** After a pick, the dialog says which program GTT now starts. Each suggestion is a checkbox,
-    checked, that reads "Update the program name matcher from `old.exe` to `new.exe`". **Update matchers** calls
-    `processes_update` for each checked one and loads the game again. A matcher that fails stays in the list, with its
-    error. **Play now** then starts the located config. The page shows paths as plain text: it never builds markup from
-    them.
+- **The picker.** `launcher_locate_via_picker(launch_config_id)` takes no path. The core reads the stored target and
+  checks it as text first ([§ Webview hardening](#webview-hardening)); if that fails, nothing is read and the picker
+  opens where the system puts it. Otherwise the picker starts in the nearest parent of the target that exists as a
+  folder. Rust opens it over the main window, with a `.exe` filter on Windows, through the same
+  one-picker-at-a-time guard as `games_add_via_picker`. A cancel returns `null`, and the dialog stays open.
+- **The change.** The picked file gets the checks of the add-game flow: text first, then an existing regular file that
+  can be launched and is not GTT itself. The duplicate check holds: if another launch config already starts the
+  file, the call fails with `game.conflict`. Only an `executable` config can be located. The config's `target`
+  becomes the picked path, as picked. The working directory moves to the new folder if it was the old target's
+  folder. An empty one stays empty (the launcher already uses the target's folder), and one of the user's own stays.
+  The arguments stay. The call sends `games-changed`.
+- **Confirmation.** The user chose the program in a native dialog, so the config is confirmed afterwards
+  ([ADR 0018]), with one limit: nothing may be left that the user has not seen. The config is confirmed if it was
+  confirmed before (the user approved its arguments and working directory in the launcher's dialog), or if it has no
+  arguments and its working directory is empty or the new folder. Otherwise it stays unconfirmed, and the next Play
+  asks, with the full fields in the dialog. Without this limit, a script could store arguments on a config with a
+  missing target, wait for the user to locate the real game, and start it with those arguments and no question.
+- **Matcher suggestions.** The default matchers of the old file ([§ Matchers](#matchers)) point at nothing now. The
+  result lists the matchers of the game that equal the old file's values, each with the value that the new file
+  gives. The core applies none of them. A suggestion has the `matcher_id` and the `kind`, the `old_value` and the
+  `new_value`.
+
+  | Matcher kind | Offered when it equals                                    | New value                                              |
+  |--------------|-----------------------------------------------------------|--------------------------------------------------------|
+  | `exe_name`   | the old file name                                         | the new file name                                      |
+  | `exe_folder` | the old folder (as the tracker compares folders)          | the new folder, with links resolved on Linux           |
+  | `exe_path`   | the old path                                              | the new path, with links resolved on Linux             |
+
+  The old values are compared in the form that the default matchers have: on Linux, also with symbolic links
+  resolved as far as the old path still exists. A suggestion is left out if the value did not change, if the new
+  value fails the checks of a typed matcher, if the game already has a matcher with the new value, or, for a folder,
+  if it is too broad or is another game's `exe_folder` ([ADR 0016]).
+- **In the dialog.** After a pick, the dialog says which program GTT now starts. Each suggestion is a checkbox,
+  checked, that reads "Update the program name matcher from `old.exe` to `new.exe`". **Update matchers** calls
+  `processes_update` for each checked one and loads the game again. A matcher that fails stays in the list, with its
+  error. **Play now** then starts the located config. The page shows paths as plain text: it never builds markup from
+  them.
 
 ## Assets (icons and hero images)
 
 Each game has at most one icon and one hero image. They live in the images folder (§ Data locations), one folder
 per game:
 
-```
+```text
 images/<game_id>/icon.<hash8>.png
 images/<game_id>/hero.<hash8>.png
 ```
@@ -490,14 +509,14 @@ the asset protocol in `img-src` only.
 
 Sources, in the order the setting `assets.prefer_sgdb` selects:
 
-1. **SteamGridDB** (`assets_refresh(game_id, sgdb_full)`). The core uses `game.sgdb_id` if one is set; otherwise it
+1. **SteamGridDB** (`assets_refresh` with the mode `sgdb_full`). The core uses `game.sgdb_id` if one is set; otherwise it
    searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
    fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
    proxy comes later ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
    to the wrong shared stats.
-2. **Local icon** (`icon_from_exe`). First the icon hint of the shortcut the game was added from, kept in
+2. **Local icon** (the mode `icon_from_exe`). First the icon hint of the shortcut the game was added from, kept in
    `game.icon_source` ([ADR 0019], [ADR 0020]); then the default launch config's executable.
    - A PE file (`.exe`, `.dll`, also on Linux) is read with `pelite`: the group icon at the hint's index (the first
      group without one), and in it the largest entry, then the highest bit depth. The core reads only the headers
@@ -511,7 +530,7 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
      `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
    - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]),
      and a file is opened without blocking and must be a regular file.
-3. **Generated hero** (`hero_from_icon`). `assets::hero::generate` makes a 1920×620 banner from the stored icon. This
+3. **Generated hero** (the mode `hero_from_icon`). `assets::hero::generate` makes a 1920×620 banner from the stored icon. This
    reproduces v2's "Hero Local" option in Rust with the `image` crate:
 
    ```mermaid
@@ -552,18 +571,22 @@ The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `as
 also set a custom image: `assets_set_custom_via_picker(game_id, kind)` opens a native picker from Rust (PNG, JPEG,
 WebP, ICO) and takes no path from the page ([ADR 0014]). `assets_clear(game_id, kind)` removes an image.
 
-**Game page.** The *Images* section of the game page shows the hero, with the icon beside it, and the actions:
+**Game page.** The *Images* section of the game page shows the hero banner, then the icon and the hero image, each with
+its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 
 - **Refresh images** (a menu): *Icon from the program* (`icon_from_exe`), *Hero image from the icon*
   (`hero_from_icon`, needs an icon) and, only when an API key is stored, *Icon and hero image from SteamGridDB*
-  (`sgdb_full`). The page learns whether a key is stored from `secrets_sgdb_key_status`.
+  (`sgdb_full`). The page learns whether a key is stored from `secrets_sgdb_key_status`. Without a key, it points to
+  Settings.
 - **Choose icon… / Choose hero image…** (`assets_set_custom_via_picker`) and **Remove** (`assets_clear`).
 - **SteamGridDB match**, shown only with a key: the user searches (`assets_sgdb_search`, by default for the game's
   name), chooses a result, and **reads the wrong-pick warning before** the page calls `assets_set_sgdb_id`
-  ([ADR 0005], [ADR 0020]). The same step offers to download the match's images, because setting the ID fetches none.
-  A match can also be removed. The page never sets an ID on its own.
+  ([ADR 0005], [ADR 0020]). The same step offers to download the match's images (a checkbox, checked), because setting
+  the ID fetches none. A match can also be removed. The page never sets an ID on its own.
 - The page loads the game again on `assets-changed`, so a new image shows without a reload. Settings has the toggle
   for `assets.prefer_sgdb` ("Game images", after the key).
+
+**Limits.** Every image goes through the same checks:
 
 - All image decoding, encoding and resizing runs on the blocking thread pool (`spawn_blocking`). It never runs on the
   async runtime that also runs the tracker.
@@ -609,14 +632,29 @@ user's key through one interface. The client treats every response as untrusted 
 
 ## Settings
 
-Settings are typed in Rust. A registry declares, for each setting, its key, scope, type, default value and
-validation. Values are stored as JSON text.
+Settings are typed in Rust. A registry (`REGISTRY` in `crates/desktop-core/src/settings.rs`) declares, for each setting,
+its key, scope, type, default value and validation. Values are stored as JSON text.
 
-- **`application_settings`** holds per-machine settings: `startup.launch_on_login` (the shell applies it to the OS,
-  see [§ Autostart](#autostart)), `startup.start_minimized`, `window.close_to_tray`, `tracking.*`, `backups.root_dir`,
-  `data.backup_db_on_exit`.
-- **`user_settings`** holds per-user preferences: `ui.layout` (`horizontal` | `vertical` | `compact`),
-  `ui.reduced_motion`, `games.quick_add`, `assets.prefer_sgdb`, `stats.week_start`.
+- **`application_settings`** holds per-machine settings.
+- **`user_settings`** holds per-user preferences, for the one local user ([ADR 0008]).
+
+| Key                             | Scope       | Type and range                         | Default      | What it does                                         |
+|---------------------------------|-------------|----------------------------------------|--------------|------------------------------------------------------|
+| `tracking.poll_interval_ms`     | application | whole number, 500 to 60000             | 2000         | How often the tracker lists the processes            |
+| `tracking.heartbeat_interval_s` | application | whole number, 5 to 300                 | 30           | How often a running session's `last_activity_at` is written |
+| `tracking.grace_period_ms`      | application | whole number, 0 to 60000               | 4000         | How long no match may be seen before a session ends (two polls at the default interval) |
+| `tracking.min_session_s`        | application | whole number, 0 to 600                 | 10           | Sessions shorter than this are dropped ([ADR 0013])  |
+| `window.close_to_tray`          | application | boolean                                | `true`       | Closing the window hides it in the tray              |
+| `startup.start_minimized`       | application | boolean                                | `false`      | The first window starts hidden in the tray           |
+| `startup.launch_on_login`       | application | boolean                                | `false`      | The shell applies it to the OS ([§ Autostart](#autostart)) |
+| `ui.layout`                     | user        | `horizontal`, `vertical` or `compact`  | `horizontal` | The library layout ([frontend.md § Layouts](frontend.md#layouts-desktop)) |
+| `ui.reduced_motion`             | user        | boolean                                | `false`      | Turns animations off ([frontend.md § Theming](frontend.md#theming)) |
+| `assets.prefer_sgdb`            | user        | boolean                                | `true`       | New games get SteamGridDB images first ([§ Assets](#assets-icons-and-hero-images)) |
+
+`settings_set` refuses a key that is not in the registry (`settings.unknown_key`) and a value of the wrong type or
+outside its range (`settings.invalid_value`). A stored value that no longer validates reads as the default, and a row
+for a key that this version does not know stays untouched, so a downgrade loses nothing. Later milestones add
+`backups.root_dir` and `data.backup_db_on_exit` (application), and `games.quick_add` and `stats.week_start` (user).
 
 Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: today
 the SGDB API key (`sgdb_api_key`), later the cloud refresh tokens. It is Tauri-free, and the credential store sits
@@ -671,7 +709,8 @@ v2's "Saving Frequency" setting is gone. Every change is written to the database
 
 ## Themes
 
-A theme profile is a versioned JSON document in `theme_profile.settings`. This example is the built-in `Dark` theme:
+A theme profile is a versioned JSON document in `theme_profile.settings`. This example is the built-in `Dark` theme,
+abridged (`packages/ui/src/theme/builtin/dark.json` has every token):
 
 ```jsonc
 {
@@ -691,7 +730,7 @@ A theme profile is a versioned JSON document in `theme_profile.settings`. This e
     "footer": "#2C6893",
     "footerText": "#DAE4FF",
     "shadow": "#151515"
-    // …one entry per themable surface; see frontend.md for the full token list
+    // …one entry per themable surface; `tokens.ts` is the full list
   },
   "shape": { "radiusSmall": 4, "radiusMedium": 8, "radiusLarge": 14 },
   "effects": { "shadows": true, "shadowStrength": 0.35, "gradients": true, "blur": false },
@@ -717,7 +756,7 @@ A theme profile is a versioned JSON document in `theme_profile.settings`. This e
   `red; background: url(https://…)` could load remote content or style things it should not. Theme files and
   documents can be at most 256 KiB. A document over the limit, text that is not JSON, a root that is not an object,
   and an unknown version are refused with `validation.invalid` (field `document`); every other problem is repaired
-  and listed as an issue (the import shows them).
+  and listed as an issue (the import shows them; a file full of unknown keys reports at most 20 of them).
 - **Built-in themes** ([ADR 0017]). `Dark` (v2's dark theme, with two colors changed to meet AA) and `Light` are
   seeded and read-only. They are re-seeded on every start, so an upgrade rewrites them, and each has a fixed UUID.
   Changing or deleting one fails with `theme.read_only`. To change one, the user duplicates it. Both documents live
@@ -743,10 +782,10 @@ A theme profile is a versioned JSON document in `theme_profile.settings`. This e
 - **Color scheme.** A theme is light when its background has a relative luminance above 0.179 (black text then has
   more contrast on it than white text), and dark otherwise. The theme engine sets `color-scheme` on `:root` to match,
   so native controls follow the theme. The shell sets the native window theme to the same value (in System mode it
-  sets none), and gives the window the theme's background color before the window is shown, so a light theme never
-  opens with a dark frame.
-- **Window start.** The shell creates the main window hidden, reads the OS setting from it, gives it the active
-  theme's background color and native theme, and then shows it (or keeps it hidden with `startup.start_minimized`).
+  sets none), and the window's background color follows the theme (see **Window start**).
+- **Window start.** The shell creates the main window hidden (`"create": false` in `tauri.conf.json`), reads the OS
+  setting from it, gives it the active theme's background color and native theme, and then shows it (or keeps it
+  hidden with `startup.start_minimized`). A light theme therefore never opens with a dark frame.
 
 ```mermaid
 sequenceDiagram
@@ -873,12 +912,8 @@ sequenceDiagram
 
 Snapshots are content-addressed ([ADR 0006]). Schema: [desktop-schema.md](../data/desktop-schema.md).
 
-```
-<backups.root_dir>/
-└── blobs/
-    └── ab/
-        └── abcdef…(sha256)     one file per unique content
-```
+Blobs live in `<backups.root_dir>/blobs/<aa>/<sha256>`, where `<aa>` is the first two hex digits of the hash: one file
+per unique content.
 
 ### Creating a snapshot
 
@@ -977,9 +1012,10 @@ A policy has two optional limits and a rule that joins them. The UI shows it as 
 See [legacy-import.md](../legacy-import.md).
 
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
-[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0008]: ../decisions/0008-single-local-user.md
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
 [ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md

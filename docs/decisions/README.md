@@ -14,7 +14,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0006 | [Save backups are content-addressed snapshots](0006-content-addressed-backups.md) | Accepted |
 | 0007 | [Polling tracker; sessions stored as timestamps](0007-polling-tracker-timestamp-sessions.md) | Accepted |
 | 0008 | [One local user per install](0008-single-local-user.md) | Accepted |
-| 0009 | [Legacy import: v2.0.0 only; the last session becomes a session](0009-legacy-import-v2-only-with-last-session.md) | Accepted |
+| 0009 | [Legacy import supports v2.0.0 only, and imports the last session as a session](0009-legacy-import-v2-only-with-last-session.md) | Accepted |
 | 0010 | [Rankings count every playtime source, deduplicated and labeled](0010-rankings-count-every-source.md) | Accepted |
 | 0011 | [The Vue compiler checks templates for raw HTML, not oxlint](0011-raw-html-check-in-vue-compiler.md) | Accepted |
 | 0012 | [The Dark theme keeps v2's footer colors below AA, for now](0012-dark-footer-contrast-accepted.md) | Superseded by 0017 |
@@ -23,7 +23,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0015 | [A game added from an exe matches on its file name and its folder; Wine paths come from `argv[0]`](0015-default-matchers-name-and-folder.md) | Accepted, amended by 0016 |
 | 0016 | [The most specific matcher wins; a game in a shared folder matches on its path](0016-most-specific-matcher-wins.md) | Accepted |
 | 0017 | [The built-in themes are Dark and Light, a new install follows the OS, and both meet AA](0017-built-in-dark-and-light-themes.md) | Accepted |
-| 0018 | [Launch confirmations: what asks, what starts confirmed, the hash, the scheme lists](0018-launch-confirmations.md) | Accepted |
+| 0018 | [Launch confirmations](0018-launch-confirmations.md) | Accepted |
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
 | 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted |
 | 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted |

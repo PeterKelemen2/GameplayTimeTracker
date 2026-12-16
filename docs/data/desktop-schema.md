@@ -1,6 +1,6 @@
 # Desktop schema (SQLite)
 
-This schema is based on the original plan. The tables after it list each change and the reason for it.
+This schema is based on the original plan. The table after it lists each change and the reason for it.
 
 Storage conventions are in [overview.md § Cross-cutting conventions](../architecture/overview.md#cross-cutting-conventions):
 
@@ -49,7 +49,7 @@ Table game {
   name varchar [not null]
   icon_path varchar [note: 'relative to images/: <game_id>/icon.<hash8>.png']
   hero_path varchar [note: 'relative to images/: <game_id>/hero.<hash8>.png']
-  icon_source text [null, note: 'JSON icon hint of the shortcut the game was added from (ADR 0020)']
+  icon_source text [null, note: 'JSON icon hint of the shortcut the game was added from (ADR 0019, ADR 0020): {"file":{"path":"…","index":0}} or {"theme":{"name":"…"}}; valid JSON of at most 64 KiB; NULL for a game added from its executable']
   imported_seconds int [not null, default: 0, note: 'legacy v2 playtime with no sessions behind it']
   legacy_key uuid [null, unique, note: 'UUIDv5 from the v2 entry; stable across PCs, see legacy-import.md']
   is_deleted boolean [not null, default: false]
@@ -80,9 +80,9 @@ Table game_session {
 Table theme_profile {
   id uuid [primary key]
   local_user_id uuid [not null]
-  name varchar [not null, note: '1 to 100 characters']
-  is_builtin boolean [not null, default: false]
-  settings text [not null, note: 'versioned JSON, validated by the core, see desktop.md § Themes']
+  name varchar [not null, note: '1 to 100 characters; the core also checks the characters']
+  is_builtin boolean [not null, default: false, note: 'Dark and Light: seeded on every start, read-only']
+  settings text [not null, note: 'versioned JSON, validated by the core, see desktop.md § Themes; valid JSON of at most 256 KiB']
   created_at timestamp [not null]
   updated_at timestamp
 
@@ -118,7 +118,7 @@ Table game_launch_config {
   working_directory varchar
   is_default boolean [not null, default: false]
   target_key varchar [null, note: 'executable target normalised as text, for the duplicate check; NULL for uri']
-  confirmed_hash blob [null, note: 'SHA-256 of the fields the user confirmed for launch (ADR 0018); NULL = not confirmed']
+  confirmed_hash blob [null, note: 'SHA-256 (32 bytes) of the kind, target, arguments and working directory that the user confirmed for launch (ADR 0018); NULL = not confirmed; never sent over IPC']
   created_at timestamp [not null]
   updated_at timestamp
 
@@ -274,16 +274,24 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
   only; the core also compares Unicode lower-case before it writes.
 - **Built-in themes** are not in a migration. The core seeds them on every start under fixed ids
   ([desktop.md § Themes](../architecture/desktop.md#themes)).
+- **Launch confirmation.** `game_launch_config.confirmed_hash` is `NULL` (not confirmed) or exactly 32 bytes. The
+  launcher compares it with the hash of the current fields before each launch, so a stale value never matches, and
+  `launch_configs_update` clears it. No IPC command reads or writes it ([ADR 0018]).
+- **Icon hint.** `game.icon_source` is `NULL` for a game added from its executable, which uses the default launch
+  config's target. For a game added from a shortcut it holds the shortcut's icon hint as JSON
+  (`{"file":{"path":"…","index":0}}` or `{"theme":{"name":"…"}}`), valid and at most 64 KiB. The core checks the value
+  again, as text, every time it reads it ([ADR 0019], [ADR 0020]).
 - **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
   and history survive an accidental delete. Purging is a separate action that the user must confirm.
 - **Hash cache for backups.** The previous snapshot's `(relative_path, size, mtime) → sha256` rows act as the hash
   cache. No separate table is needed.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
-[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
+[ADR 0019]: ../decisions/0019-shortcut-import.md
 [ADR 0020]: ../decisions/0020-sgdb-images-and-game-identity.md

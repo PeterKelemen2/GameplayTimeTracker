@@ -14,7 +14,7 @@ Windows-only WPF app. The rewrite replaces it with two products:
 |----------------------------------------------------------|-----------------------------------------------------------------------|
 | [architecture/overview.md](architecture/overview.md)     | System context, repository layout, stack, cross-cutting conventions   |
 | [architecture/desktop.md](architecture/desktop.md)       | Desktop core: tracking, launcher, assets, themes, backups, export     |
-| [architecture/frontend.md](architecture/frontend.md)     | Shared Vue conventions: router, icons, theming engine, tooling        |
+| [architecture/frontend.md](architecture/frontend.md)     | Vue conventions: router, icons, theming, layouts, settings and game pages, tooling |
 | [architecture/cloud.md](architecture/cloud.md)           | Cloud server: auth, RBAC, storage, uploads, game identity, presence   |
 | [architecture/sync.md](architecture/sync.md)             | Desktop ↔ cloud protocol: pairing, mapping, session and save sync     |
 | [data/desktop-schema.md](data/desktop-schema.md)         | SQLite schema for the desktop app                                     |
@@ -27,7 +27,8 @@ Windows-only WPF app. The rewrite replaces it with two products:
 
 ## Status
 
-Design phase. No code exists on this branch yet.
+The rewrite is being built in milestones. [roadmap.md](roadmap.md) says which are done. These documents describe
+the design, and they are updated with the code: where a section names a later milestone, that part is not built yet.
 
 ## Branches and tags
 

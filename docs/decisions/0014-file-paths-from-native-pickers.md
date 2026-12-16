@@ -22,7 +22,7 @@ user later starts by clicking Play.
 
 - **Picked files.** A command that needs a file the user chooses opens the native picker itself, from Rust, with
   options the page cannot set. It takes no path argument. In M1 this is `games_add_via_picker`, which replaces
-  `games_create_from_path`. M2's `assets_set_custom` and the launcher's **Locate…** follow the same rule.
+  `games_create_from_path`. M2's `assets_set_custom_via_picker` and the launcher's **Locate…** follow the same rule.
 - **No dialog permission in the webview.** The main window's capability does not grant `dialog:*`. Drag and drop of
   files into the window is off, because Tauri sends the dropped paths to the page.
 - **Typed paths.** Values the user types into a form still come over IPC: a launch config's target and working

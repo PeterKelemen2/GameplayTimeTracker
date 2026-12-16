@@ -51,25 +51,21 @@ cloud accounts, and the cloud stores copies of data that the desktop owns.
 
 The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspace at the same root.
 
-```
-.
-├── apps/
-│   ├── desktop/              Vue UI for the desktop app
-│   │   └── src-tauri/        Tauri shell crate (thin)
-│   └── cloud-web/            Vue UI for the cloud server
-├── crates/
-│   ├── desktop-core/
-│   ├── cloud-server/
-│   ├── protocol/
-│   └── sgdb/
-├── packages/
-│   └── ui/                   @gtt/ui
-├── docker/                   Dockerfile, compose example
-├── docs/
-├── Cargo.toml                [workspace]
-├── pnpm-workspace.yaml
-└── package.json              root scripts: lint, fmt, typecheck, test
-```
+| Path                          | Contents                                           |
+|-------------------------------|----------------------------------------------------|
+| `apps/desktop/`               | Vue UI for the desktop app                         |
+| `apps/desktop/src-tauri/`     | Tauri shell crate (thin)                           |
+| `apps/cloud-web/`             | Vue UI for the cloud server                        |
+| `crates/desktop-core/`        | Desktop business logic                             |
+| `crates/cloud-server/`        | Cloud server                                       |
+| `crates/protocol/`            | Types shared by desktop and cloud                  |
+| `crates/sgdb/`                | SteamGridDB client                                 |
+| `packages/ui/`                | `@gtt/ui`                                          |
+| `docker/`                     | Dockerfile, compose example                        |
+| `docs/`                       | This documentation                                 |
+| `Cargo.toml`                  | `[workspace]`                                      |
+| `pnpm-workspace.yaml`         | The pnpm workspace                                 |
+| `package.json`                | Root scripts: lint, fmt, typecheck, test           |
 
 ## Stack
 

@@ -22,8 +22,8 @@ game added from a Steam, Heroic or Lutris shortcut often has no executable of it
 
 ### A name search does not set the identity
 
-- `assets_refresh(game_id, sgdb_full)` uses `game.sgdb_id` when it is set. When it is not, it searches by the game's
-  name and takes the **top result's images**, but it does **not** store that result's ID.
+- `assets_refresh(game_id, mode)` with the mode `sgdb_full` uses `game.sgdb_id` when it is set. When it is not, it
+  searches by the game's name and takes the **top result's images**, but it does **not** store that result's ID.
 - Only an explicit pick by the user sets `game.sgdb_id`: the UI searches with `assets_sgdb_search(query)`, shows the
   candidates (name, release year, verified flag), and calls `assets_set_sgdb_id(game_id, id)` for the one the user
   picks. `null` removes it. The UI warns, before the pick, that a wrong pick attaches the game to the wrong shared
@@ -55,7 +55,7 @@ game added from a Steam, Heroic or Lutris shortcut often has no executable of it
   custom image. It never changes shared stats, which matter more and are harder to see.
 - Games stay unidentified until the user picks; the cloud sync flow of [ADR 0005] asks them then. A user who never
   picks loses nothing in M2.
-- A pick is one more step in the UI. The SGDB picker (a later package) offers it next to the refresh.
+- A pick is one more step in the UI. The SteamGridDB match picker on the game page offers it next to the refresh.
 - `icon_source` is one more column that export and import (M3) must carry, and that the import review (M4) must
   check like a launch target: it names a file that the core reads.
 - The hint is read, never run, so a hostile value can at worst make the core read a file that the user can read

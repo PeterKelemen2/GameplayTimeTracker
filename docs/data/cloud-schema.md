@@ -464,6 +464,6 @@ The session ID prefix makes the lookup a primary-key read. The secret is then co
 Only a match with a hash that was really issued can revoke a session. If any wrong secret revoked it, anyone who knows
 a session ID could log its user out.
 
-[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md

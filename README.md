@@ -1,6 +1,6 @@
 # Gameplay Time Tracker
 
-> **This branch is a full rewrite and is still in the design phase.** The current stable release is
+> **This branch is a full rewrite, built in milestones, and not released yet.** The current stable release is
 > [v2.0.0](../../releases/tag/v2.0.0), a Windows app built with C# and WPF. Its source and documentation are on the
 > `v2.0.0` tag.
 
@@ -22,7 +22,7 @@ The rewrite has two parts:
   - "now playing" for friends on the same server, with private sessions
   - a shared SteamGridDB proxy, so users do not need their own API key
 
-Design documents: [docs/](docs/README.md).
+Design documents and the roadmap: [docs/](docs/README.md).
 
 ## License
 

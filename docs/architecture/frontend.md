@@ -80,6 +80,20 @@ Rules:
 
 The cloud web UI uses the same engine with a fixed default theme. Per-user web themes are out of scope for v1.
 
+### Theme editor (desktop)
+
+The editor is the **Appearance** section of the settings page (`apps/desktop/src/settings/theme/`). It has no theme
+logic of its own: the core validates every document ([desktop.md § Theme editor](desktop.md#theme-editor)).
+
+- One control for each entry of `TOKENS`, in the order of `TOKEN_GROUPS`, with the token's `label`. It holds no token
+  list, so a new token is editable with no change to the editor. The control follows the token's kind: a text field and
+  a color picker for `color`, a range for `px` and `number`, a checkbox for `boolean`.
+- Edits show on the page at once. The editor hands the draft to the engine through `setThemePreview` in
+  `apps/desktop/src/theme.ts`, so the preview follows `ui.reduced_motion`, `prefers-reduced-motion` and the theme's
+  `motion.enabled`. Saving (`themes_update`) comes 300 ms after the last edit.
+- `checkContrast` runs on every edit, and the editor lists each failing pair of the
+  [§ Accessibility baseline](#accessibility-baseline). It warns and never blocks a save.
+
 ## Layouts (desktop)
 
 The three v2 game display layouts stay as variants of the library view: `horizontal`, `vertical` and `compact`. Each
@@ -107,10 +121,47 @@ played time, the running state with the live clock, and the Play action (`usePla
   hero is decoration (`aria-hidden`), a mask fades it into the card's gradient, and the text sits beside it or below
   it. A game without a hero file, or whose file does not load, shows the default hero: the theme's card gradient
   (`assets/defaults/hero.ts`, made of tokens, so it needs no pair). `CardHero.vue` sets it, and `heroBackground()` in
-  `assets.ts` gives the same layering as one `background` value.
+  `assets.ts` gives the same layering as one `background` value, for the hero on the game page.
 - **Contrast.** The cards need no large-text workaround. Every pair they draw is a row of the table in
   [§ Accessibility baseline](#accessibility-baseline), and `cards/contrast.test.ts` fails when a card draws a color
   that no listed pair covers.
+
+## Settings page (desktop)
+
+The `settings` route is a stack of section components in `apps/desktop/src/settings/`, in this order. A section reads
+the stored values through `useSettings()` and changes them only through the core. A refused value shows as an error
+under the control ([desktop.md § Settings](desktop.md#settings) lists every setting).
+
+| Section        | What it holds                                                                                          |
+|----------------|--------------------------------------------------------------------------------------------------------|
+| General        | Toggles: keep running in the tray when the window closes (`window.close_to_tray`), start GTT at login (`startup.launch_on_login`), start hidden in the tray (`startup.start_minimized`), reduce motion (`ui.reduced_motion`) |
+| Appearance     | The theme picker (System, built-in and custom themes), **Import…**, and the theme editor for one custom theme at a time |
+| Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop))                                           |
+| SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
+| Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
+
+The theme picker and the layout radios are controlled: they show the stored value, so a choice that the core refuses
+leaves them as they were.
+
+## Game page (desktop)
+
+The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
+
+- **The header.** The name (with rename), the **Play** button (`usePlay`: the page sends only the ids, and any
+  confirmation is a native dialog, [ADR 0018]), playtime and last played, and delete. When Play fails with
+  `launcher.target_missing`, the header opens `MissingTargetDialog` ([desktop.md § Missing
+  executable](desktop.md#missing-executable)). It is a modal dialog: the focus moves into it, Tab stays inside it,
+  Escape closes it, and the focus returns to Play.
+- **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then the
+  icon and the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds *Icon from the
+  program*, *Hero image from the icon* (needs an icon) and, only when an SGDB key is stored, *Icon and hero image from
+  SteamGridDB*. With a key, a **SteamGridDB match** part searches by name, shows the candidates with their year and
+  verified flag, and sets the game's SGDB ID only after the user confirms the wrong-pick warning. Pickers open from
+  Rust, so the page sends no path. The page reloads the game on `assets-changed`.
+- **Process matchers**, and then **Launch configs**.
+
+The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
+keys, Home and End move between enabled items, Escape closes it and returns the focus to the button.
 
 ## Security rules
 
@@ -138,8 +189,9 @@ played time, the running state with the live clock, and the Play action (`usePla
 
 - Every action works with the keyboard, and focus rings stay visible.
 - Each built-in theme meets WCAG AA contrast for every pair below, at any text size ([ADR 0017]). The pairs are data
-  next to `tokens.ts`. A test checks the built-in themes against them, and the theme editor warns when a pair in a
-  custom theme fails.
+  in `packages/ui/src/theme/contrast.ts` (`CONTRAST_PAIRS`), next to `tokens.ts`; each row below lists every foreground
+  on every background. `checkContrast` lays a translucent foreground over its background first. A test checks the
+  built-in themes against the pairs, and the theme editor warns when a pair in a custom theme fails.
 
   | Foreground                                  | Background                                         | Minimum |
   |---------------------------------------------|----------------------------------------------------|---------|
@@ -149,7 +201,8 @@ played time, the running state with the live clock, and the Play action (`usePla
   | `footerText`                                | `footer`                                           | 4.5:1   |
   | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
 
-  A new token that is drawn as text or as a meaningful mark on another token adds its pairs here.
+  A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
+  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
