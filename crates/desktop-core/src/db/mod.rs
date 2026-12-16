@@ -75,7 +75,7 @@ pub async fn open_temporary() -> CoreResult<(SqlitePool, TemporaryDatabase)> {
     let folder = TemporaryDatabase {
         folder: std::env::temp_dir().join(format!("gtt-test-db-{}", uuid::Uuid::new_v4())),
     };
-    let pool = open(&folder.folder.join("gtt.db")).await?;
+    let pool = open(&folder.db_path()).await?;
     Ok((pool, folder))
 }
 
@@ -83,6 +83,14 @@ pub async fn open_temporary() -> CoreResult<(SqlitePool, TemporaryDatabase)> {
 #[derive(Debug)]
 pub struct TemporaryDatabase {
     folder: PathBuf,
+}
+
+impl TemporaryDatabase {
+    /// The database file in the folder.
+    #[must_use]
+    pub(crate) fn db_path(&self) -> PathBuf {
+        self.folder.join("gtt.db")
+    }
 }
 
 impl Drop for TemporaryDatabase {

@@ -298,7 +298,7 @@ pub(crate) fn check(facts: &Facts, euid: u32) -> Result<(), &'static str> {
 
 /// The effective user ID of the process: the owner that files it creates get.
 #[allow(unsafe_code)]
-fn effective_uid() -> u32 {
+pub(crate) fn effective_uid() -> u32 {
     // SAFETY: `geteuid` takes no arguments, touches no memory of ours and cannot fail.
     unsafe { libc::geteuid() }
 }

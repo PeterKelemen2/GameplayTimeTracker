@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::assets::{Assets, ImageStore};
 use crate::db;
+use crate::db_backup::DbBackups;
 use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
 use crate::games::Games;
@@ -36,6 +37,11 @@ pub struct CoreConfig {
     /// The folder of the game images (desktop.md § Assets). `None`: `images` next to the
     /// database. The shell sets it from its paths module; tests use a temporary folder.
     pub images_root: Option<PathBuf>,
+    /// The folder of the database backups ([ADR 0026]). `None`: `backups/db` next to the
+    /// database. Tests use a temporary folder.
+    ///
+    /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+    pub db_backups_root: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -45,6 +51,7 @@ impl CoreConfig {
             db_path: db_path.into(),
             secrets_file: None,
             images_root: None,
+            db_backups_root: None,
         }
     }
 
@@ -63,12 +70,45 @@ impl CoreConfig {
             .unwrap_or_else(|| self.db_path.with_file_name("images"))
     }
 
+    /// Sets [`db_backups_root`](Self::db_backups_root).
+    #[must_use]
+    pub fn with_db_backups_root(mut self, path: impl Into<PathBuf>) -> Self {
+        self.db_backups_root = Some(path.into());
+        self
+    }
+
+    /// The database backups folder: [`db_backups_root`](Self::db_backups_root), or `backups/db`
+    /// next to the database.
+    #[must_use]
+    pub fn effective_db_backups_root(&self) -> PathBuf {
+        self.db_backups_root
+            .clone()
+            .unwrap_or_else(|| default_db_backups_root(&self.db_path))
+    }
+
     /// Sets [`secrets_file`](Self::secrets_file).
     #[must_use]
     pub fn with_secrets_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.secrets_file = Some(path.into());
         self
     }
+}
+
+/// `backups/db` next to the database `db_path`.
+fn default_db_backups_root(db_path: &std::path::Path) -> PathBuf {
+    db_path.with_file_name("backups").join("db")
+}
+
+/// How [`Core::shutdown_with`] stops the core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownMode {
+    /// Stop the tracker, run the database backup on exit if it is due, close the pool.
+    Full,
+    /// As [`Full`](Self::Full), without the backup: for the short exit after Windows'
+    /// `WM_ENDSESSION`, which the OS cuts short ([ADR 0026]).
+    ///
+    /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+    SkipBackup,
 }
 
 /// The handle to the desktop core. Cheap to clone: every clone shares the same services. The Tauri
@@ -90,6 +130,7 @@ struct Inner {
     launcher: Launcher,
     themes: Themes,
     assets: Assets,
+    db_backups: DbBackups,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -109,7 +150,15 @@ impl Core {
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
         let images = ImageStore::new(config.effective_images_root());
-        Self::start(pool, Secrets::new(config.secrets_file), Some(images), None).await
+        let backups = config.effective_db_backups_root();
+        Self::start(
+            pool,
+            Secrets::new(config.secrets_file),
+            Some(images),
+            backups,
+            None,
+        )
+        .await
     }
 
     /// [`open`](Self::open) on a new, empty database in a temporary folder
@@ -118,7 +167,8 @@ impl Core {
     /// It has no images root: asset writes fail with `internal.unexpected`.
     pub async fn open_temporary() -> CoreResult<Self> {
         let (pool, folder) = db::open_temporary().await?;
-        Self::start(pool, Secrets::in_memory(), None, Some(folder)).await
+        let backups = default_db_backups_root(&folder.db_path());
+        Self::start(pool, Secrets::in_memory(), None, backups, Some(folder)).await
     }
 
     /// [`open_temporary`](Self::open_temporary) with images in `images_root`, for tests of the
@@ -126,16 +176,25 @@ impl Core {
     pub async fn open_temporary_with_images(images_root: impl Into<PathBuf>) -> CoreResult<Self> {
         let (pool, folder) = db::open_temporary().await?;
         let images = ImageStore::new(images_root);
-        Self::start(pool, Secrets::in_memory(), Some(images), Some(folder)).await
+        let backups = default_db_backups_root(&folder.db_path());
+        Self::start(
+            pool,
+            Secrets::in_memory(),
+            Some(images),
+            backups,
+            Some(folder),
+        )
+        .await
     }
 
     async fn start(
         pool: SqlitePool,
         secrets: Secrets,
         images: Option<ImageStore>,
+        db_backups_root: PathBuf,
         temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
-        match Self::init(pool.clone(), secrets, images, temporary).await {
+        match Self::init(pool.clone(), secrets, images, db_backups_root, temporary).await {
             Ok(core) => Ok(core),
             Err(error) => {
                 pool.close().await;
@@ -148,6 +207,7 @@ impl Core {
         pool: SqlitePool,
         secrets: Secrets,
         images: Option<ImageStore>,
+        db_backups_root: PathBuf,
         temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
         db::migrate(&pool).await?;
@@ -170,6 +230,7 @@ impl Core {
         let games = Games::new(pool.clone(), local_user_id, events.clone(), assets.clone());
         let launcher = Launcher::new(pool.clone());
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
+        let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -183,6 +244,7 @@ impl Core {
                 launcher,
                 themes,
                 assets,
+                db_backups,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -239,6 +301,14 @@ impl Core {
     #[must_use]
     pub fn assets(&self) -> &Assets {
         &self.inner.assets
+    }
+
+    /// Database backups: on exit, and before an import ([ADR 0026]).
+    ///
+    /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+    #[must_use]
+    pub fn db_backups(&self) -> &DbBackups {
+        &self.inner.db_backups
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in
@@ -318,21 +388,37 @@ impl Core {
         lifecycle.tracking.as_ref().map(Tracking::probe)
     }
 
-    /// Stops the tracker, then closes the database pool and waits for the connections to finish.
+    /// Stops the tracker, runs the database backup on exit, then closes the database pool and
+    /// waits for the connections to finish. [`shutdown_with`](Self::shutdown_with)
+    /// [`ShutdownMode::Full`].
+    pub async fn shutdown(&self) {
+        self.shutdown_with(ShutdownMode::Full).await;
+    }
+
+    /// Stops the tracker, then (in [`ShutdownMode::Full`]) runs the database backup on exit, then
+    /// closes the database pool and waits for the connections to finish.
     ///
     /// The tracker ends its running sessions first and writes their ends (`session-ended` is
-    /// emitted for each), so the pool closes only after the last write. Every clone of this
-    /// handle is affected: later calls fail with `internal.database`.
+    /// emitted for each), so the backup holds them and the pool closes only after the last write.
+    /// The backup runs only when `data.backup_db_on_exit` is on and the last one is a day old; it
+    /// gets no time of its own (the caller's timeout covers it), and a failure is logged and never
+    /// stops the shutdown ([ADR 0026]). Every clone of this handle is affected: later calls fail
+    /// with `internal.database`.
     ///
     /// Safe to call more than once and from several tasks: a second call waits until the first is
     /// done, and then does nothing.
-    pub async fn shutdown(&self) {
+    ///
+    /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+    pub async fn shutdown_with(&self, mode: ShutdownMode) {
         let mut lifecycle = self.inner.lifecycle.lock().await;
         if lifecycle.shut_down {
             return;
         }
         if let Some(tracking) = lifecycle.tracking.take() {
             tracking.stop().await;
+        }
+        if mode == ShutdownMode::Full {
+            self.inner.db_backups.on_exit(&self.inner.settings).await;
         }
         self.inner.pool.close().await;
         lifecycle.shut_down = true;

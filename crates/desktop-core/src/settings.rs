@@ -145,6 +145,19 @@ pub enum Layout {
 
 const LAYOUT_CHOICES: &[&str] = &["horizontal", "vertical", "compact"];
 
+/// The first day of a week on the stats page (`stats.week_start`, [ADR 0023]).
+///
+/// [ADR 0023]: ../../docs/decisions/0023-stats-chart-svg-without-a-library.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum WeekStart {
+    Monday,
+    Saturday,
+    Sunday,
+}
+
+const WEEK_START_CHOICES: &[&str] = &["monday", "saturday", "sunday"];
+
 /// How much of an unknown key a `settings.unknown_key` error repeats, in characters. The key comes
 /// from the UI, which may send a megabyte of it.
 const MAX_KEY_CHARS_IN_ERRORS: usize = 64;
@@ -217,6 +230,16 @@ pub const STARTUP_LAUNCH_ON_LOGIN: Setting<bool> = Setting::new(&SettingDef {
     kind: SettingKind::Bool { default: false },
 });
 
+/// A database backup on exit, at most once a day ([ADR 0026]). On by default: one copy a day, at
+/// most 7 kept, costs little.
+///
+/// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+pub const DATA_BACKUP_DB_ON_EXIT: Setting<bool> = Setting::new(&SettingDef {
+    key: "data.backup_db_on_exit",
+    scope: SettingScope::Application,
+    kind: SettingKind::Bool { default: true },
+});
+
 /// The library layout.
 pub const UI_LAYOUT: Setting<Layout> = Setting::new(&SettingDef {
     key: "ui.layout",
@@ -242,6 +265,16 @@ pub const ASSETS_PREFER_SGDB: Setting<bool> = Setting::new(&SettingDef {
     kind: SettingKind::Bool { default: true },
 });
 
+/// The first day of a week on the stats page.
+pub const STATS_WEEK_START: Setting<WeekStart> = Setting::new(&SettingDef {
+    key: "stats.week_start",
+    scope: SettingScope::User,
+    kind: SettingKind::Choice {
+        default: "monday",
+        choices: WEEK_START_CHOICES,
+    },
+});
+
 /// Every setting this version knows.
 pub const REGISTRY: &[&SettingDef] = &[
     TRACKING_POLL_INTERVAL_MS.def,
@@ -251,9 +284,11 @@ pub const REGISTRY: &[&SettingDef] = &[
     WINDOW_CLOSE_TO_TRAY.def,
     STARTUP_START_MINIMIZED.def,
     STARTUP_LAUNCH_ON_LOGIN.def,
+    DATA_BACKUP_DB_ON_EXIT.def,
     UI_LAYOUT.def,
     UI_REDUCED_MOTION.def,
     ASSETS_PREFER_SGDB.def,
+    STATS_WEEK_START.def,
 ];
 
 /// The registered setting with this key.
@@ -461,9 +496,11 @@ mod tests {
                 "window.close_to_tray",
                 "startup.start_minimized",
                 "startup.launch_on_login",
+                "data.backup_db_on_exit",
                 "ui.layout",
                 "ui.reduced_motion",
                 "assets.prefer_sgdb",
+                "stats.week_start",
             ])
         );
     }
@@ -480,6 +517,43 @@ mod tests {
             let value = serde_json::to_value(layout).unwrap_or_default();
             assert_eq!(UI_LAYOUT.def().kind.validate(&value), Ok(()));
         }
+    }
+
+    #[test]
+    fn week_start_choices_match_the_week_start_enum() {
+        for choice in WEEK_START_CHOICES {
+            assert!(
+                serde_json::from_value::<WeekStart>(json!(choice)).is_ok(),
+                "{choice}"
+            );
+        }
+        for start in [WeekStart::Monday, WeekStart::Saturday, WeekStart::Sunday] {
+            let value = serde_json::to_value(start).unwrap_or_default();
+            assert_eq!(STATS_WEEK_START.def().kind.validate(&value), Ok(()));
+        }
+        for bad in [json!("tuesday"), json!("Monday"), json!(1), json!(null)] {
+            assert!(STATS_WEEK_START.def().kind.validate(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn week_start_round_trips_as_a_user_setting() {
+        let core = core().await;
+        let settings = core.settings();
+        settings
+            .set_typed(STATS_WEEK_START, &WeekStart::Sunday)
+            .await
+            .expect("set");
+        assert_eq!(
+            settings.get(STATS_WEEK_START).await.ok(),
+            Some(WeekStart::Sunday)
+        );
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM user_settings WHERE key = 'stats.week_start'")
+                .fetch_one(core.pool())
+                .await
+                .expect("query");
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]
@@ -506,6 +580,11 @@ mod tests {
         );
         assert_eq!(settings.get(UI_LAYOUT).await.ok(), Some(Layout::Horizontal));
         assert_eq!(settings.get(UI_REDUCED_MOTION).await.ok(), Some(false));
+        assert_eq!(settings.get(DATA_BACKUP_DB_ON_EXIT).await.ok(), Some(true));
+        assert_eq!(
+            settings.get(STATS_WEEK_START).await.ok(),
+            Some(WeekStart::Monday)
+        );
 
         let all = settings.get_all().await.expect("get_all");
         assert_eq!(all.len(), REGISTRY.len());

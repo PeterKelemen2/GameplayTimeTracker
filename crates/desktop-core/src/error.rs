@@ -189,6 +189,13 @@ pub enum CoreError {
     /// The asset pipeline cannot do this yet, or not on this system. `reason` is a fixed text.
     #[error("{reason}")]
     AssetsUnsupported { reason: &'static str },
+
+    /// The database backup before an import failed, so the import stopped before it wrote
+    /// anything ([ADR 0026]). The detail (which can hold a path) stays in the log.
+    ///
+    /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
+    #[error("The database could not be backed up, so nothing was imported")]
+    BackupFailed { detail: String },
 }
 
 impl From<sgdb::SgdbError> for CoreError {
@@ -254,6 +261,7 @@ impl CoreError {
             Self::ImageRejected { .. } => "assets.invalid_image".to_owned(),
             Self::NoImage { .. } => "assets.no_image".to_owned(),
             Self::AssetsUnsupported { .. } => "assets.unsupported".to_owned(),
+            Self::BackupFailed { .. } => "transfer.backup_failed".to_owned(),
         }
     }
 
@@ -350,6 +358,9 @@ impl From<&CoreError> for ErrorPayload {
             CoreError::Internal { detail } => tracing::error!(%code, %detail, "internal error"),
             CoreError::SecretStore { detail } => {
                 tracing::error!(%code, %detail, "credential store error");
+            }
+            CoreError::BackupFailed { detail } => {
+                tracing::debug!(%code, %detail, "database backup error");
             }
             _ => {}
         }
@@ -506,6 +517,10 @@ mod tests {
             (
                 CoreError::AssetsUnsupported { reason: "x" },
                 "assets.unsupported",
+            ),
+            (
+                CoreError::BackupFailed { detail: "x".into() },
+                "transfer.backup_failed",
             ),
         ];
         for (error, code) in &cases {

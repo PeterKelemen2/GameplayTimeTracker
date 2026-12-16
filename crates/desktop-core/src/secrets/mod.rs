@@ -25,7 +25,7 @@
 
 mod credential;
 #[cfg(unix)]
-mod file;
+pub(crate) mod file;
 
 use std::fmt;
 use std::path::PathBuf;

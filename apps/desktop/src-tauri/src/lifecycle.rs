@@ -1,8 +1,9 @@
 //! Quitting: every way out of the app runs the core's graceful shutdown first.
 //!
-//! The shutdown stops the tracker, which ends the running sessions and writes their ends, and then
-//! closes the database. Without it, crash recovery would close those sessions on the next start,
-//! at their last heartbeat, and up to `tracking.heartbeat_interval_s` of play would be lost.
+//! The shutdown stops the tracker, which ends the running sessions and writes their ends, then
+//! makes the daily database backup if it is due (ADR 0026), and then closes the database. Without
+//! it, crash recovery would close those sessions on the next start, at their last heartbeat, and up
+//! to `tracking.heartbeat_interval_s` of play would be lost.
 //!
 //! The ways out, and what each one runs:
 //!
@@ -12,7 +13,9 @@
 //! - **SIGTERM, SIGINT, SIGHUP** (Linux: logout, `kill`, Ctrl+C): [`watch_signals`] runs [`quit`].
 //!   A second signal exits at once.
 //! - **`RunEvent::Exit`** without a shutdown before it (Windows' `WM_ENDSESSION` at logoff or
-//!   shutdown: tao sends `Exit` and then ends the process itself): a short blocking shutdown.
+//!   shutdown: tao sends `Exit` and then ends the process itself): a short blocking shutdown,
+//!   without the database backup ([`ShutdownMode::SkipBackup`]): Windows ends the process soon,
+//!   and a half-written copy helps nobody.
 //!
 //! Every wait is bounded, so a stuck database can never keep the app from exiting:
 //!
@@ -25,12 +28,13 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use desktop_core::Core;
+use desktop_core::{Core, ShutdownMode};
 use tauri::{AppHandle, Manager, RunEvent, Wry};
 
 use crate::logging;
 
-/// How long the core may take to stop the tracker and close the database.
+/// How long the core may take to stop the tracker, back up the database and close it. The
+/// backup gets no time of its own.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// When the watchdog ends the process if it is still running.
@@ -174,6 +178,7 @@ pub(crate) fn on_run_event(app: &AppHandle<Wry>, event: &RunEvent) {
 }
 
 /// The shutdown for an exit that skipped `ExitRequested`. Blocks the event loop, which is ending.
+/// Skips the database backup: the next graceful quit makes it.
 fn last_chance_shutdown(app: &AppHandle<Wry>) {
     let Some(core) = app.try_state::<Core>() else {
         return;
@@ -181,9 +186,12 @@ fn last_chance_shutdown(app: &AppHandle<Wry>) {
     let core = core.inner().clone();
     tracing::info!("exiting without a shutdown; shutting the core down now");
     let finished = tauri::async_runtime::block_on(async move {
-        tokio::time::timeout(LAST_CHANCE_TIMEOUT, core.shutdown())
-            .await
-            .is_ok()
+        tokio::time::timeout(
+            LAST_CHANCE_TIMEOUT,
+            core.shutdown_with(ShutdownMode::SkipBackup),
+        )
+        .await
+        .is_ok()
     });
     if !finished {
         tracing::error!(

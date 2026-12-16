@@ -1,11 +1,12 @@
 //! Where the app keeps its files (docs/architecture/desktop.md § Data locations).
 //!
-//! | Purpose  | Windows                                    | Linux                                        |
-//! |----------|--------------------------------------------|----------------------------------------------|
-//! | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`  |
-//! | Secrets  | the Credential Manager                     | the Secret Service, or `…/secrets.json`      |
-//! | Images   | `%APPDATA%\GameplayTimeTracker\images\`    | `~/.local/share/GameplayTimeTracker/images/` |
-//! | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`  |
+//! | Purpose    | Windows                                     | Linux                                            |
+//! |------------|---------------------------------------------|--------------------------------------------------|
+//! | Database   | `%APPDATA%\GameplayTimeTracker\gtt.db`      | `~/.local/share/GameplayTimeTracker/gtt.db`      |
+//! | Secrets    | the Credential Manager                      | the Secret Service, or `…/secrets.json`          |
+//! | Images     | `%APPDATA%\GameplayTimeTracker\images\`     | `~/.local/share/GameplayTimeTracker/images/`     |
+//! | DB backups | `%APPDATA%\GameplayTimeTracker\backups\db\` | `~/.local/share/GameplayTimeTracker/backups/db/` |
+//! | Logs       | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`  | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`      |
 //!
 //! `$XDG_STATE_HOME` defaults to `~/.local/state`. The folder is named after the product, not
 //! the bundle identifier, so it does not use Tauri's `app_*_dir` helpers.
@@ -45,6 +46,12 @@ pub(crate) fn images(db_path: &Path) -> PathBuf {
     db_path.with_file_name(IMAGES_DIR)
 }
 
+/// The folder of the database backups, `backups/db` next to the database (ADR 0026). It stays
+/// there when M4 moves the save backups root.
+pub(crate) fn db_backups(db_path: &Path) -> PathBuf {
+    db_path.with_file_name("backups").join("db")
+}
+
 /// The log folder. Logging starts before Tauri does, so this uses the `dirs` crate, which Tauri's
 /// path API is built on. Tauri's API has no state folder.
 ///
@@ -74,6 +81,11 @@ mod tests {
         assert_eq!(images, Path::new("/data/GameplayTimeTracker/images"));
         assert!(!db.starts_with(&images));
         assert!(!secrets_file(db).starts_with(&images));
+        assert!(!db_backups(db).starts_with(&images));
+        assert_eq!(
+            db_backups(db),
+            Path::new("/data/GameplayTimeTracker/backups/db")
+        );
         assert!(!db.with_extension("db-wal").starts_with(&images));
         if let Some(logs) = logs() {
             assert!(!logs.starts_with(&images));

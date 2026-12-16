@@ -7,6 +7,7 @@
 
 pub mod assets;
 pub mod db;
+pub mod db_backup;
 pub mod error;
 pub mod events;
 pub mod games;
@@ -23,4 +24,4 @@ pub mod tracker;
 mod core;
 mod tracking;
 
-pub use crate::core::{Core, CoreConfig};
+pub use crate::core::{Core, CoreConfig, ShutdownMode};
