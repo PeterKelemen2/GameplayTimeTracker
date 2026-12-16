@@ -20,6 +20,7 @@ const add = useAddGame()
     <header class="page-header">
       <h1>Library</h1>
       <div class="page-header__actions">
+        <RouterLink to="stats">Stats</RouterLink>
         <RouterLink to="settings">Settings</RouterLink>
         <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">
           <PlusIcon class="icon" />

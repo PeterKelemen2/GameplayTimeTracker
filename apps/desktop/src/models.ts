@@ -10,3 +10,6 @@ export type {
   Session_Serialize as Session,
   Value,
 } from './bindings'
+
+// Stats (ADR 0022).
+export type { DailyStats, DayPlaytime, GameTotals, StatsTotals } from './bindings'

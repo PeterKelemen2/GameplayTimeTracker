@@ -139,11 +139,11 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop))                                           |
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
-| Stats          | A select for `stats.week_start`                                                                        |
+| Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
 | Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import asks in a native dialog before it writes ([ADR 0024], [ADR 0027]). The section shows the import summary afterwards |
 
-The theme picker and the layout radios are controlled: they show the stored value, so a choice that the core refuses
-leaves them as they were.
+The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
+the core refuses leaves them as they were.
 
 ## Game page (desktop)
 
@@ -172,19 +172,39 @@ keys, Home and End move between enabled items, Escape closes it and returns the 
 
 ## Stats page (desktop)
 
-The `stats` route (`apps/desktop/src/stats/`) shows the all-time totals (`stats_totals`, plus the running clocks) and
-a daily bar chart for a range: a week (from `stats.week_start`), a month or a year, with previous and next buttons and
-a filter for one game. It calls `stats_daily` with the zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`
-([ADR 0022]), and fetches again on `session-started`, `session-ended` and `games-changed`, and every minute while a
-session runs.
+The `stats` route (`apps/desktop/src/stats/`) opens from the **Stats** link in the library's header, next to Settings.
+It shows the all-time totals (`stats_totals`, plus the running clocks) and a daily bar chart for a range
+(`stats_daily`).
+
+- **Range.** The **Week**, **Month** and **Year** buttons choose the kind, and **Previous**, **Next** and **Today**
+  move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
+  **Today** are off while the range holds today, because nothing lies after it. A change of the week start moves the
+  week at once.
+- **Dates are civil dates.** The page does all its range arithmetic on `YYYY-MM-DD` dates (`dates.ts`), never on
+  instants, so month ends, leap years and DST days need no special case. The core splits the sessions at the local
+  midnights of the zone that the page sends, which is `Intl.DateTimeFormat().resolvedOptions().timeZone`
+  ([ADR 0022]). Today's date comes from the same zone. A zone that the core refuses shows as the core's error.
+- **Game filter.** A select above the chart: *All games* or one game by name. It filters the chart only; the totals
+  always list every game. A game that leaves the library stops being the filter.
+- **Totals.** The sum of all games, then one row for each game (the longest first) with its total and its imported
+  time. The core counts ended sessions, and the page adds the running time from its clock. Imported playtime has no
+  date ([ADR 0009]), so the totals include it, the section says so, and the chart never shows it.
+- **Refresh.** The page fetches again on `session-started`, `session-ended`, `games-changed` and `core-resync`. While a
+  session runs, it fetches the chart again every minute, because the core counts the running session up to the time
+  of the query ([ADR 0022]). With no session running, no timer runs. The totals need no timer.
+- **Loading and errors.** The totals and the chart load and fail on their own. An error from the core shows as an
+  alert with **Try again**. A failed refresh of the same range leaves the old chart on the screen.
 
 The chart is an SVG that the component renders itself, with no chart library ([ADR 0023]):
 
-- Geometry is in SVG attributes, colors in classes of the component's style block, and every color is a token that
-  the contrast table already covers: bars in `progressStart`, axis and labels in `textMuted`, today's label in
-  `text`, all on `background` or `surface`. No grid lines, gradients, opacity or hover fills.
+- Geometry is in SVG attributes, from the pure functions in `stats/layout.ts`. Colors are in classes of the
+  component's style block, and every color is a token that the contrast table already covers: bars in
+  `progressStart`, axis and labels in `textMuted`, today's label in `text`, all on `surface`. No grid lines,
+  gradients, opacity or hover fills.
+- The y axis counts in whole minutes or whole hours, with at most five labels. The x axis labels every day up to 14
+  days, then the first day of each week, then each month.
 - The `<svg>` has `role="img"` and is labelled by the figure's caption (range and total). It is not a tab stop. Each
-  bar has a `<title>`.
+  day has a `<title>`, on a column that has no fill but takes the pointer, so a day with a few minutes can be pointed at.
 - **Show as table** (a `<details>`) holds a `<table>` with one row per day and a total row: the text alternative,
   and the way to read the data with the keyboard.
 
@@ -227,11 +247,13 @@ The chart is an SVG that the component renders itself, with no chart library ([A
   | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
-  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers.
+  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
+  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and its chart.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
 
+[ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md

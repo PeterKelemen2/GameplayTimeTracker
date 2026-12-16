@@ -80,6 +80,8 @@ const COMMAND_NAMES = [
   'assetsClear',
   'assetsSgdbSearch',
   'assetsSetSgdbId',
+  'statsDaily',
+  'statsTotals',
 ] as const
 
 export const commands = Object.fromEntries(
