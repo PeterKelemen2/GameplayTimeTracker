@@ -622,9 +622,10 @@ user's key through one interface. The client treats every response as untrusted 
   `https://www.steamgriddb.com/api/v2/`. Only test builds can set another base URL or use plain HTTP, and then only
   to loopback.
 - **Image hosts.** An image URL must use HTTPS, the default port and no user info. Its host must be exactly
-  `cdn2.steamgriddb.com` (the CDN of current assets) or `cdn.steamgriddb.com` (the older CDN name of some old
-  assets). The client does not trust a URL because the API sent it: it checks the URL when it reads a list, before
-  the download, at each redirect and on the final URL. A list item with another host is dropped.
+  `cdn2.steamgriddb.com` (the CDN that serves the images) or `cdn.steamgriddb.com` (the older CDN name, which serves
+  no images and only redirects old-format links to `cdn2`). The client does not trust a URL because the API sent it:
+  it checks the URL when it reads a list, before the download, at each redirect and on the final URL. A list item
+  with another host is dropped.
 - **Redirects.** API calls follow no redirects. A download follows at most 3, each to an allowed host.
 - **Caps.** API JSON: 2 MiB. Images: 20 MiB. The client refuses a larger `Content-Length` before it reads the body,
   and it counts the bytes of the stream, so a false length cannot pass the cap.

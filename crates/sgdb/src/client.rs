@@ -34,9 +34,11 @@ use crate::{ApiKey, SgdbError, SgdbFuture, SgdbSource};
 pub const API_BASE: &str = "https://www.steamgriddb.com/api/v2/";
 
 /// The hosts images may be downloaded from. `cdn2.steamgriddb.com` serves every `url` and `thumb`
-/// in current API responses; `cdn.steamgriddb.com` is SGDB's older CDN name, still found on some
-/// old assets. Both are subdomains SGDB runs. The match is exact: no wildcard, no other subdomain,
-/// and not `www.steamgriddb.com` (the API host never serves images).
+/// in current API responses. `cdn.steamgriddb.com` is SGDB's older CDN name: it serves no images
+/// itself, and only redirects old-format links (`/grid/<hash>.png`) to `cdn2`. It stays allowed so
+/// that such a link still downloads; each redirect hop is checked again. Both are subdomains SGDB
+/// runs. The match is exact: no wildcard, no other subdomain, and not `www.steamgriddb.com` (the
+/// API host never serves images).
 pub const CDN_HOSTS: &[&str] = &["cdn2.steamgriddb.com", "cdn.steamgriddb.com"];
 
 /// The longest search term, in characters (the same cap as the cloud proxy, cloud.md § SGDB
