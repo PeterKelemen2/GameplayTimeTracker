@@ -7,6 +7,7 @@ import AssetSection from './AssetSection.vue'
 import GameHeader from './GameHeader.vue'
 import LaunchConfigSection from './LaunchConfigSection.vue'
 import MatcherSection from './MatcherSection.vue'
+import SessionSection from './SessionSection.vue'
 import { useGameDetail } from './useGameDetail'
 
 const route = useRoute<typeof routes>()
@@ -37,6 +38,7 @@ const detail = useGameDetail(() => id.value)
         :game="detail.state.game"
         @changed="detail.reload"
       />
+      <SessionSection :key="`sessions-${detail.state.game.id}`" :game-id="detail.state.game.id" />
       <MatcherSection
         :key="`matchers-${detail.state.game.id}`"
         :game-id="detail.state.game.id"

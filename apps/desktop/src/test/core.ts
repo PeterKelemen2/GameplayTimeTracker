@@ -82,6 +82,9 @@ const COMMAND_NAMES = [
   'assetsSetSgdbId',
   'statsDaily',
   'statsTotals',
+  'sessionsList',
+  'sessionsAddManual',
+  'sessionsDelete',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -122,6 +125,7 @@ export function resetCore(): void {
   for (const event of Object.values(events)) event.listen.mockClear()
   commands.gamesList.mockResolvedValue(ok([]))
   commands.sessionsActive.mockResolvedValue(ok([]))
+  commands.sessionsList.mockResolvedValue(ok([]))
   commands.settingsGetAll.mockResolvedValue(ok({}))
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))

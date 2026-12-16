@@ -50,3 +50,15 @@ export const runningSession = (overrides: Partial<Session> = {}): Session => ({
   visibility: 'public',
   ...overrides,
 })
+
+/** An ended session. The defaults are one hour on 2026-12-14, in UTC. */
+export const endedSession = (overrides: Partial<Session> = {}): Session => ({
+  id: 's2',
+  game_id: 'g1',
+  started_at: Date.UTC(2026, 11, 14, 20, 0),
+  ended_at: Date.UTC(2026, 11, 14, 21, 0),
+  last_activity_at: Date.UTC(2026, 11, 14, 21, 0),
+  source: 'tracked',
+  visibility: 'public',
+  ...overrides,
+})

@@ -144,18 +144,20 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 2.5rem;
   height: 2.5rem;
   padding: 0;
-  border: 0;
+  border: 2px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
   cursor: pointer;
 }
 
+/* Like .btn: hover draws the border in the label color and keeps the fill, so no new contrast pair appears. */
 .icon-btn:hover:not(:disabled) {
-  background: var(--color-border);
+  border-color: currentColor;
 }
 
 .icon-btn:disabled {

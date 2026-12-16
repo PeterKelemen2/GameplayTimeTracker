@@ -1,9 +1,12 @@
 import type { IpcError } from '../ipc'
+import type { SessionSource } from '../bindings'
 
 const MISSING: Record<string, string> = {
   'game.not_found': 'This game no longer exists. It may have been deleted.',
   'matcher.not_found': 'This process matcher no longer exists. It may have been deleted.',
   'launch_config.not_found': 'This launch config no longer exists. It may have been deleted.',
+  'session.not_found': 'This session no longer exists. It may have been deleted already.',
+  'session.running': 'This session is still running. You can delete it after it ends.',
 }
 
 /**
@@ -58,4 +61,36 @@ export function describeAssetError(error: IpcError, failure: string): string {
   if (advice !== undefined) return advice
   if (OWN_ASSET_MESSAGES.has(error.code)) return error.message
   return describeError(error, failure)
+}
+
+/** The session in the way of a manual session: the details of `session.overlap` (ADR 0025). */
+export interface Overlap {
+  /** Epoch milliseconds. */
+  startedAt: number
+  /** Epoch milliseconds, or `null` for a session that is still running or not written yet. */
+  endedAt: number | null
+  source: SessionSource | null
+}
+
+const SOURCES: readonly string[] = ['tracked', 'manual', 'imported']
+
+/**
+ * The details of a `session.overlap` error, or `null` if the error is another one or its details are not what the
+ * core sends. The details are checked here, so a wrong shape gives the core's own message and never a broken text.
+ */
+export function overlapOf(error: IpcError): Overlap | null {
+  if (error.code !== 'session.overlap') return null
+  const details = error.details
+  if (typeof details !== 'object' || details === null || Array.isArray(details)) return null
+  const { started_at: startedAt, ended_at: endedAt, source } = details
+  if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null
+  if (endedAt !== null && endedAt !== undefined) {
+    if (typeof endedAt !== 'number' || !Number.isFinite(endedAt)) return null
+  }
+  return {
+    startedAt,
+    endedAt: typeof endedAt === 'number' ? endedAt : null,
+    source:
+      typeof source === 'string' && SOURCES.includes(source) ? (source as SessionSource) : null,
+  }
 }

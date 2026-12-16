@@ -160,11 +160,32 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   SteamGridDB*. With a key, a **SteamGridDB match** part searches by name, shows the candidates with their year and
   verified flag, and sets the game's SGDB ID only after the user confirms the wrong-pick warning. Pickers open from
   Rust, so the page sends no path. The page reloads the game on `assets-changed`.
-- **Sessions.** The game's sessions, newest first (`sessions_list`, paged), with their source, start, end and length;
-  a running one shows its live clock. **Add session** takes a start (date and time, in whole minutes) and a length,
-  and calls `sessions_add_manual`. A `session.overlap` error shows the overlapping session's times under the form.
-  **Delete** asks in the page first and is not offered for a running session ([ADR 0025]). The part reloads on
-  `games-changed`.
+- **Sessions** (`SessionSection`, [desktop.md § Manual sessions](desktop.md#manual-sessions)). The form comes first, then
+  the history. Times are in the user's local time zone and locale (`Intl`), so the page needs no zone setting.
+  - **The history** (`sessions_list`). Newest first, the running session on top with its live clock (the shared
+    `useNow()` clock) and *Still running* in place of an end. Each row shows the length, the source (*Tracked*,
+    *Manual* or *Imported*), the start and the end. A page holds up to 200 sessions. **Show older** asks for the
+    sessions before the oldest one shown (`before`), and a reload fetches every page again, so older pages stay.
+    The list reloads on `games-changed` for this game (or with no game ids), on `session-started` and
+    `session-ended` of this game, and on `core-resync`.
+  - **Delete** is an icon button on each ended session, named with its start time. It opens a confirmation in the
+    row, not a modal: the focus moves to **Cancel**, Escape cancels, and **Confirm delete** calls `sessions_delete`
+    ([ADR 0025]). A running session has no Delete. After a delete the focus goes to the section heading, and after
+    a cancel or an error back to the button. `session.running` and `session.not_found` get a message and a reload.
+  - **Add session** takes *Start date* and *Start time* (whole minutes, local time) and *Hours* and *Minutes*. The
+    page checks the input first, so each message names its field, and repeats the bounds of the core: the length is
+    1 minute to 7 days, the start is not before 2000, and the session does not end in the future. The page sends
+    whole seconds, and the core still decides. A `validation.invalid` error with `started_at` marks the start
+    fields, one with `duration_s` marks the length fields.
+  - **Local time to an instant** (`localTime.ts`). The page finds the instants itself, so it does not depend on how an
+    engine treats a skipped or repeated time. A time that the clocks skip (02:30 when 02:00 jumps to 03:00) is
+    refused with a message, because shifting it would add an hour the user did not choose. A time that happens
+    twice (02:30 when 03:00 falls back to 02:00) takes the first, earlier instant, and a note under the field says
+    so. The overlap rule of the core catches the case where that hour is already taken.
+  - **Overlap.** `session.overlap` shows as one message under the form fields. It names the session in the way by its
+    source and its local times, from the error's details: *from … to …*, or *that started at … and is still running*
+    when `ended_at` is `null`. The page uses its own text, and falls back to the core's message when the details
+    are not what the core sends.
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -249,6 +270,8 @@ The chart is an SVG that the component renders itself, with no chart library ([A
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
   `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
   `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and its chart.
+  `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
+  shared classes of `app.css` that the part uses, and fails when one of them draws a color that no pair covers.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
