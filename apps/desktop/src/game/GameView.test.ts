@@ -74,7 +74,7 @@ describe('the game page', () => {
     await open()
     expect(text()).toContain('Playing 0:01:05')
     expect(text()).toContain('Playtime: 1 h 1 m')
-    expect(text()).toContain('Last played: Now')
+    expect(text()).toContain('Last played: now')
     vi.advanceTimersByTime(1000)
     await nextTick()
     expect(text()).toContain('Playing 0:01:06')

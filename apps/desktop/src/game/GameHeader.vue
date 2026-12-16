@@ -25,7 +25,7 @@ const { running, elapsedSeconds, totalWithRunning } = useGameClock(
   () => props.game.total_seconds,
 )
 const lastPlayed = computed(() =>
-  running.value ? 'Now' : formatRelative(props.game.last_played_at, now.value),
+  running.value ? 'now' : formatRelative(props.game.last_played_at, now.value),
 )
 
 // Rename

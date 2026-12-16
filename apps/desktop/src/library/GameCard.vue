@@ -19,7 +19,7 @@ const { running, elapsedSeconds, totalWithRunning } = useGameClock(
 // character outside the basic plane whole.
 const initial = computed(() => Array.from(props.game.name.trim())[0]?.toUpperCase() ?? '?')
 const lastPlayed = computed(() =>
-  running.value ? 'Now' : formatRelative(props.game.last_played_at, props.now),
+  running.value ? 'now' : formatRelative(props.game.last_played_at, props.now),
 )
 </script>
 
