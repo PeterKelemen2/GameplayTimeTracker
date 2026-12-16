@@ -67,6 +67,7 @@ it('shows the core refusing the launch on login setting', async () => {
   input.dispatchEvent(new Event('change'))
   await flushPromises()
   expect(alerts()).toEqual(['expected true or false'])
+  expect(checkbox('Start GTT when you log in').checked).toBe(false)
 })
 
 it('stores a toggled setting through the core', async () => {

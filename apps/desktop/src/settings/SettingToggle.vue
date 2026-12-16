@@ -16,7 +16,8 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 
 async function toggle(event: Event): Promise<void> {
-  const value = (event.target as HTMLInputElement).checked
+  const input = event.target as HTMLInputElement
+  const value = input.checked
   busy.value = true
   error.value = null
   try {
@@ -25,6 +26,9 @@ async function toggle(event: Event): Promise<void> {
     error.value = toIpcError(thrown).message
   } finally {
     busy.value = false
+    // The box shows what the core stored, not the click: after a refusal the stored value is unchanged, so Vue does
+    // not patch `checked` again, and the box would keep showing the refused value.
+    input.checked = checked.value
   }
 }
 </script>
