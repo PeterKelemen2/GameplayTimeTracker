@@ -38,7 +38,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::model::{LaunchKind, MatcherKind};
 
 /// The longest game name, in characters.
-pub(super) const MAX_GAME_NAME_CHARS: usize = 200;
+pub(crate) const MAX_GAME_NAME_CHARS: usize = 200;
 /// The longest launch config name, in characters.
 pub(super) const MAX_CONFIG_NAME_CHARS: usize = 100;
 /// The longest `exe_name` value, in characters. The Windows limit for a path (`MAX_PATH`).
@@ -51,7 +51,7 @@ pub(super) const MAX_MATCHER_VALUE_CHARS: usize = 1024;
 pub(super) const MIN_CMDLINE_CHARS: usize = 3;
 /// The longest path, URI or argument string, in characters. The Windows limit for a command
 /// line, and more than any path.
-const MAX_TEXT_CHARS: usize = 32_767;
+pub(crate) const MAX_TEXT_CHARS: usize = 32_767;
 
 /// Schemes that a launch config may never use. They run code (`javascript:`, `vbscript:`), carry
 /// content (`data:`) or read local files (`file:`), and no game launcher needs them.
@@ -66,14 +66,14 @@ const WINDOWS_RESERVED_CHARS: &[char] = &['<', '>', '"', '|', '?', '*'];
 
 /// Whose path rules apply. [`Platform::NATIVE`] in the app; the tests also run the other one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Platform {
+pub(crate) enum Platform {
     Windows,
     Unix,
 }
 
 impl Platform {
     /// The platform this build runs on.
-    pub(super) const NATIVE: Self = if cfg!(windows) {
+    pub(crate) const NATIVE: Self = if cfg!(windows) {
         Self::Windows
     } else {
         Self::Unix
@@ -144,7 +144,7 @@ fn is_hidden(c: char) -> bool {
 /// Refuses control characters (line breaks, NUL, escape codes), Unicode format characters (bidi
 /// overrides, zero-width characters, the BOM) and the line and paragraph separators in a value that
 /// is shown or used as a name, path, URI or process text.
-pub(super) fn plain_text(field: &str, value: &str) -> CoreResult<()> {
+pub(crate) fn plain_text(field: &str, value: &str) -> CoreResult<()> {
     if value.chars().any(is_hidden) {
         return Err(CoreError::invalid_field(
             field,
@@ -157,7 +157,7 @@ pub(super) fn plain_text(field: &str, value: &str) -> CoreResult<()> {
 
 /// A name: 1 to `max_chars` characters after trimming, with no character that [`plain_text`]
 /// refuses. Returns the trimmed name.
-pub(super) fn name(field: &str, value: &str, max_chars: usize) -> CoreResult<String> {
+pub(crate) fn name(field: &str, value: &str, max_chars: usize) -> CoreResult<String> {
     let name = value.trim();
     let chars = name.chars().count();
     if chars == 0 || chars > max_chars {
@@ -177,12 +177,12 @@ pub(super) fn name(field: &str, value: &str, max_chars: usize) -> CoreResult<Str
 
 /// An absolute path, checked as text: see the module documentation. Whether it exists is not
 /// checked, and the file system is not touched.
-pub(super) fn absolute_path(field: &str, value: &str) -> CoreResult<()> {
+pub(crate) fn absolute_path(field: &str, value: &str) -> CoreResult<()> {
     absolute_path_on(field, value, MAX_TEXT_CHARS, Platform::NATIVE)
 }
 
 /// [`absolute_path`] with the platform and the length limit given.
-fn absolute_path_on(
+pub(crate) fn absolute_path_on(
     field: &str,
     value: &str,
     max_chars: usize,
@@ -266,7 +266,7 @@ pub(super) fn optional_path(field: &str, value: Option<&str>) -> CoreResult<Opti
 
 /// Launch arguments. `None`, an empty string and a blank string all mean "no arguments". Any other
 /// value is returned exactly as typed: the launcher splits it (desktop.md § Launcher).
-pub(super) fn arguments(value: Option<&str>) -> CoreResult<Option<String>> {
+pub(crate) fn arguments(value: Option<&str>) -> CoreResult<Option<String>> {
     let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
         return Ok(None);
     };
@@ -295,7 +295,7 @@ fn launch_target_on(kind: LaunchKind, value: &str, platform: Platform) -> CoreRe
 }
 
 /// An absolute path to something that can be started: on Windows it must end in `.exe`.
-fn executable_path(field: &str, value: &str, platform: Platform) -> CoreResult<()> {
+pub(crate) fn executable_path(field: &str, value: &str, platform: Platform) -> CoreResult<()> {
     absolute_path_on(field, value, MAX_TEXT_CHARS, platform)?;
     if platform == Platform::Windows && !has_exe_extension(value) {
         return Err(CoreError::invalid_field(
@@ -318,7 +318,7 @@ pub(super) fn game_path(path: &str) -> CoreResult<()> {
 ///
 /// A scheme of one letter is refused: it is a Windows drive (`C:\Games\game.exe`), which belongs in an
 /// `executable` config.
-pub(super) fn uri(field: &str, value: &str) -> CoreResult<String> {
+pub(crate) fn uri(field: &str, value: &str) -> CoreResult<String> {
     let uri = value.trim();
     if uri.chars().count() > MAX_TEXT_CHARS {
         return Err(too_long(field, MAX_TEXT_CHARS));
@@ -360,7 +360,7 @@ pub(super) fn uri(field: &str, value: &str) -> CoreResult<String> {
     Ok(uri.to_owned())
 }
 
-fn is_valid_scheme(scheme: &str) -> bool {
+pub(crate) fn is_valid_scheme(scheme: &str) -> bool {
     let mut chars = scheme.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && scheme.len() >= 2
@@ -622,7 +622,7 @@ fn target_key_on(path: &str, platform: Platform) -> String {
 
 /// Whether the last component of the path ends in `.exe`, in any case, after a non-empty stem.
 /// Splits on both `/` and `\`, so that the Windows rule also runs in tests on Linux.
-fn has_exe_extension(path: &str) -> bool {
+pub(crate) fn has_exe_extension(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
     name.rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("exe"))
@@ -650,7 +650,7 @@ const WINDOWS_BAD_PATH_ERRORS: &[i32] = &[53, 67, 123, 161, 206, 267, 1921];
 /// `field`) when the path caused it: it does not exist, is not readable, is too long, loops, or
 /// is not a valid name. Those are logged at `debug` only. Any other error is a real failure and
 /// stays `internal.io`.
-fn file_error(field: &str, error: std::io::Error, platform: Platform) -> CoreError {
+pub(crate) fn file_error(field: &str, error: std::io::Error, platform: Platform) -> CoreError {
     let message = match error.kind() {
         ErrorKind::NotFound | ErrorKind::NotADirectory => "The file does not exist",
         ErrorKind::PermissionDenied => "The file cannot be read: permission denied",

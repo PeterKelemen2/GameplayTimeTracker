@@ -14,6 +14,7 @@ pub mod model;
 pub mod secrets;
 pub mod sessions;
 pub mod settings;
+pub mod shortcuts;
 pub mod tracker;
 
 mod core;

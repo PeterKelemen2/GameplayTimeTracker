@@ -37,7 +37,7 @@
 
 mod launch_configs;
 mod matchers;
-mod validate;
+pub(crate) mod validate;
 
 #[cfg(test)]
 mod tests;

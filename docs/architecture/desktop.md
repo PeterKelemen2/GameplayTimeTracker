@@ -297,10 +297,23 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 - **Checked again at launch.** The target must still be a regular file, `.exe` on Windows or executable on Linux, and
   not a UNC path. A stored launch config may have been written by a hostile page.
 
-- **Windows shortcuts.** Adding a `.lnk` or `.url` file resolves it to an executable plus arguments, or to a URI.
-  v2 did the same for `.lnk` files.
-- **Linux.** Adding a `.desktop` file reads `Exec` and `Icon` from it, and removes the field codes (`%f`, `%u`, …)
-  from `Exec`. Adding an executable uses it directly.
+- **Shortcuts** ([ADR 0019]). Adding a shortcut file resolves it to an executable (path, arguments, working
+  directory) or to a URI. The add-game flow offers `.lnk` and `.url` files on Windows, and `.desktop` and `.url` files
+  on Linux. Adding an executable uses it directly.
+  - `.lnk`: the target from the `EnvironmentVariableDataBlock` (with `%VAR%` expanded for a fixed list of folder
+    variables) or from `LinkInfo`, as v2 did; the stored arguments and working directory. A link to a folder, to a
+    file that is not an `.exe`, to a network share, or to a shell item without a path is refused.
+  - `.url`: `URL=`. A `file:` URL to a local `.exe` is an executable; any other URI stays a URI.
+  - `.desktop`: `Exec`, read with the spec's quoting and escapes (never a shell), with the field codes (`%f`, `%u`,
+    …) removed; a bare program name is looked up in `PATH`. `Path` is the working directory. Shell syntax outside
+    quotes (`'`, `$`, `;`, `|`, …) is refused. A launcher hand-off (`xdg-open <uri>`, `steam steam://…`,
+    `env … lutris lutris:…`, `flatpak run <launcher> <uri>`) becomes a URI. `Type=Link` gives its `URL`.
+  - Every value gets the text checks of a typed launch config ([§ Webview hardening](#webview-hardening)). The files
+    are read with a cap: 1 MiB for `.lnk`, 64 KiB for `.url` and `.desktop`.
+  - A shortcut to the game's own exe gets the default matchers of a picked exe ([§ Matchers](#matchers)). A wrapper
+    (`env`, `flatpak`, `wine`, `gamemoderun`, a game launcher, a shell) or a URI gets none, and the game page says why.
+  - The shortcut's icon (an icon file and index, or a `.desktop` icon theme name) is a hint for
+    [§ Assets](#assets-icons-and-hero-images).
 - **Argument parsing.** Arguments are stored as the user typed them, and split with Windows rules on Windows and
   POSIX shell-word rules on Linux. Nothing runs through a shell.
 - **Missing executable.** If the target no longer exists when the user clicks Play, an error modal says so and offers
@@ -602,3 +615,4 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0015]: ../decisions/0015-default-matchers-name-and-folder.md
 [ADR 0016]: ../decisions/0016-most-specific-matcher-wins.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
+[ADR 0019]: ../decisions/0019-shortcut-import.md
