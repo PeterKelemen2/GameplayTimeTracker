@@ -5,6 +5,7 @@ import { vi, type Mock } from 'vitest'
 
 type Handler = (event: { payload: unknown }) => void
 type EventName =
+  | 'assets-changed'
   | 'core-resync'
   | 'games-changed'
   | 'session-ended'
@@ -25,6 +26,7 @@ function makeEvent(name: EventName) {
 }
 
 export const events = {
+  assetsChanged: makeEvent('assets-changed'),
   coreResync: makeEvent('core-resync'),
   gamesChanged: makeEvent('games-changed'),
   sessionEnded: makeEvent('session-ended'),
@@ -73,6 +75,11 @@ const COMMAND_NAMES = [
   'launcherLocateViaPicker',
   'themesImportViaPicker',
   'themesExportViaPicker',
+  'assetsRefresh',
+  'assetsSetCustomViaPicker',
+  'assetsClear',
+  'assetsSgdbSearch',
+  'assetsSetSgdbId',
 ] as const
 
 export const commands = Object.fromEntries(

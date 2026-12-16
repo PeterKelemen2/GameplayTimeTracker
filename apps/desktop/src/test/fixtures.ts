@@ -6,6 +6,9 @@ export const game = (overrides: Partial<GameSummary> = {}): GameSummary => ({
   total_seconds: 0,
   last_played_at: null,
   created_at: 1_700_000_000_000,
+  sgdb_id: null,
+  icon_file: null,
+  hero_file: null,
   ...overrides,
 })
 

@@ -166,6 +166,35 @@ pub enum CoreError {
     /// never the file's content or its path.
     #[error("The saved key was not read because {reason}. Remove the key and save it again")]
     SecretFileRejected { reason: &'static str },
+
+    /// A SteamGridDB call failed. The code is the client's own stable code (`sgdb.unauthorized`,
+    /// `sgdb.rate_limited`, …), and its text never holds the key or a URL.
+    #[error("{0}")]
+    Sgdb(sgdb::SgdbError),
+
+    /// A SteamGridDB lookup needs the user's API key, and none is stored.
+    #[error("Add a SteamGridDB API key in the settings to fetch images")]
+    SgdbKeyMissing,
+
+    /// An image could not be used: it is damaged, too large, or not one of the formats the app
+    /// reads. `reason` is a fixed text, never data from the file.
+    #[error("The image cannot be used: {reason}")]
+    ImageRejected { reason: &'static str },
+
+    /// The source had no image to take: an executable without an icon, a game without an icon to
+    /// make a hero from, or no image on SteamGridDB. `reason` is a fixed text.
+    #[error("{reason}")]
+    NoImage { reason: &'static str },
+
+    /// The asset pipeline cannot do this yet, or not on this system. `reason` is a fixed text.
+    #[error("{reason}")]
+    AssetsUnsupported { reason: &'static str },
+}
+
+impl From<sgdb::SgdbError> for CoreError {
+    fn from(error: sgdb::SgdbError) -> Self {
+        Self::Sgdb(error)
+    }
 }
 
 impl CoreError {
@@ -220,6 +249,11 @@ impl CoreError {
             Self::SecretsUnavailable => "secrets.unavailable".to_owned(),
             Self::SecretStore { .. } => "secrets.store_failed".to_owned(),
             Self::SecretFileRejected { .. } => "secrets.file_rejected".to_owned(),
+            Self::Sgdb(error) => error.code().to_owned(),
+            Self::SgdbKeyMissing => "sgdb.no_key".to_owned(),
+            Self::ImageRejected { .. } => "assets.invalid_image".to_owned(),
+            Self::NoImage { .. } => "assets.no_image".to_owned(),
+            Self::AssetsUnsupported { .. } => "assets.unsupported".to_owned(),
         }
     }
 
@@ -280,6 +314,9 @@ impl CoreError {
                 Some(serde_json::json!({ "key": key }))
             }
             Self::Launch { details, .. } => Some(details.clone()),
+            Self::Sgdb(sgdb::SgdbError::RateLimited {
+                retry_after: Some(after),
+            }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
             _ => None,
         }
     }
@@ -455,6 +492,21 @@ mod tests {
                 CoreError::SecretFileRejected { reason: "x" },
                 "secrets.file_rejected",
             ),
+            (CoreError::Sgdb(sgdb::SgdbError::NotFound), "sgdb.not_found"),
+            (
+                CoreError::Sgdb(sgdb::SgdbError::Unauthorized),
+                "sgdb.unauthorized",
+            ),
+            (CoreError::SgdbKeyMissing, "sgdb.no_key"),
+            (
+                CoreError::ImageRejected { reason: "x" },
+                "assets.invalid_image",
+            ),
+            (CoreError::NoImage { reason: "x" }, "assets.no_image"),
+            (
+                CoreError::AssetsUnsupported { reason: "x" },
+                "assets.unsupported",
+            ),
         ];
         for (error, code) in &cases {
             assert_eq!(error.code(), *code, "{error:?}");
@@ -518,6 +570,21 @@ mod tests {
                 "details": { "launch_config_id": "c" },
             })
         );
+    }
+
+    #[test]
+    fn sgdb_errors_keep_the_client_code_and_the_retry_delay() {
+        let payload = ErrorPayload::from(CoreError::Sgdb(sgdb::SgdbError::RateLimited {
+            retry_after: Some(std::time::Duration::from_secs(30)),
+        }));
+        assert_eq!(payload.code, "sgdb.rate_limited");
+        assert_eq!(
+            payload.details,
+            Some(serde_json::json!({ "retry_after_secs": 30 }))
+        );
+        let payload = ErrorPayload::from(CoreError::Sgdb(sgdb::SgdbError::Server { status: 503 }));
+        assert_eq!(payload.code, "sgdb.server_error");
+        assert!(!payload.message.contains("http"), "{}", payload.message);
     }
 
     #[test]

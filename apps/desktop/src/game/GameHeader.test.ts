@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
 import { alerts, button, field, hasButton, text } from '../test/dom'
-import { commands, fail, ok, resetCore } from '../test/core'
+import { commands, emit, fail, ok, resetCore } from '../test/core'
 import { detail, runningSession } from '../test/fixtures'
 
 vi.mock('../bindings', () => import('../test/core'))
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => `asset://localhost/${path}`,
+}))
 
 let app: Awaited<ReturnType<typeof mountApp>>
 beforeEach(async () => {
@@ -234,5 +237,26 @@ describe('playing', () => {
     app = await mountApp('/games/g1')
     expect(hasButton('Play')).toBe(false)
     expect(button('Running').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('icon', () => {
+  it('shows the initial without an icon, and the icon after the core wrote one', async () => {
+    expect(app.wrapper.get('.header__icon').text()).toBe('H')
+    commands.gamesGet.mockResolvedValue(
+      ok(detail({ name: 'Hades', icon_file: '/images/g1/icon.0123abcd.png' })),
+    )
+    emit('assets-changed', { game_id: 'g1' })
+    await flushPromises()
+    expect(app.wrapper.get('.header__icon img').attributes('src')).toBe(
+      'asset://localhost//images/g1/icon.0123abcd.png',
+    )
+  })
+
+  it('ignores image changes of other games', async () => {
+    commands.gamesGet.mockClear()
+    emit('assets-changed', { game_id: 'g2' })
+    await flushPromises()
+    expect(commands.gamesGet).not.toHaveBeenCalled()
   })
 })

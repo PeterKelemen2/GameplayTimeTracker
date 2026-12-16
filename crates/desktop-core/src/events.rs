@@ -57,6 +57,12 @@ pub struct ThemeChanged {
     pub color_scheme: ColorScheme,
 }
 
+/// `assets-changed`: an icon or hero image of the game was written or removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AssetsChanged {
+    pub game_id: GameId,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -67,6 +73,7 @@ pub enum CoreEvent {
     GamesChanged(GamesChanged),
     SettingsChanged(SettingsChanged),
     ThemeChanged(ThemeChanged),
+    AssetsChanged(AssetsChanged),
 }
 
 impl CoreEvent {
@@ -79,6 +86,7 @@ impl CoreEvent {
             Self::GamesChanged(_) => "games-changed",
             Self::SettingsChanged(_) => "settings-changed",
             Self::ThemeChanged(_) => "theme-changed",
+            Self::AssetsChanged(_) => "assets-changed",
         }
     }
 }
@@ -110,6 +118,12 @@ impl From<SettingsChanged> for CoreEvent {
 impl From<ThemeChanged> for CoreEvent {
     fn from(payload: ThemeChanged) -> Self {
         Self::ThemeChanged(payload)
+    }
+}
+
+impl From<AssetsChanged> for CoreEvent {
+    fn from(payload: AssetsChanged) -> Self {
+        Self::AssetsChanged(payload)
     }
 }
 
@@ -219,6 +233,14 @@ mod tests {
             })
         );
         assert_eq!(event.name(), "theme-changed");
+        let event = CoreEvent::from(AssetsChanged { game_id });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(json["event"], "assets-changed");
+        assert_eq!(json["event"], event.name());
+        assert_eq!(
+            json["payload"]["game_id"],
+            "00000000-0000-0000-0000-000000000000"
+        );
     }
 
     #[tokio::test]

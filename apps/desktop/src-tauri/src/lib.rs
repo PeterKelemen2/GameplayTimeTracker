@@ -12,12 +12,14 @@
 //! - [`picker`]: native file pickers opened from Rust ([ADR 0014]).
 //! - [`confirm`]: the launcher's confirmation, a native dialog opened from Rust ([ADR 0018]).
 //! - [`autostart`]: starting at login, driven by a setting, from Rust only.
+//! - [`asset_scope`]: the asset protocol may read the images folder and nothing else.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 
 #[cfg(test)]
 mod acl;
+mod asset_scope;
 mod autostart;
 mod bindings;
 mod commands;
@@ -116,6 +118,9 @@ fn start(app: &mut App<Wry>) -> Result<(), Box<dyn std::error::Error>> {
 fn run_with_core(app: &AppHandle<Wry>, core: Core) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("database opened");
     app.manage(core.clone());
+    if let Some(images) = core.assets().store() {
+        asset_scope::allow_images(app, images.root());
+    }
 
     let (close_to_tray, start_minimized) = tauri::async_runtime::block_on(async {
         (

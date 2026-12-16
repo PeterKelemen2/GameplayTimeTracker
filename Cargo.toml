@@ -48,6 +48,14 @@ tempfile = "3"
 # Credential Manager, or the Secret Service over zbus with pure-Rust crypto (no OpenSSL, no libdbus).
 keyring = "4.2.0"
 zeroize = "1.9.2"
+# Image decoding for the asset pipeline (desktop.md § Assets). Only the formats the app accepts:
+# PNG, JPEG, WebP and ICO (ICO needs `bmp` for its BMP entries; the core never decodes a standalone
+# BMP). No `rayon`, no AVIF, TIFF, GIF or EXR decoders: every decoder is attack surface.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+# PE resources, for the icon of an `.exe`. No `mmap`: the core reads only the headers and the
+# resource section into memory, with caps.
+pelite = { version = "0.10.0", default-features = false, features = ["std"] }
+sgdb = { path = "crates/sgdb" }
 
 # SteamGridDB client: rustls with reqwest's default aws-lc-rs provider (post-quantum key exchange;
 # rustls deprecates its `ring` provider for lacking it). No OpenSSL, no gzip, no cookies, no system

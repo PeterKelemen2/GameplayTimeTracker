@@ -7,6 +7,7 @@ import XIcon from '@gtt/ui/icons/x.svg?component'
 import { useRouter } from '@gtt/ui/router'
 import { computed, nextTick, ref, useId } from 'vue'
 import { commands } from '../bindings'
+import GameIcon from '../components/GameIcon.vue'
 import RunningBadge from '../components/RunningBadge.vue'
 import { formatDuration, formatRelative } from '../format'
 import { toIpcError, unwrap, type IpcError } from '../ipc'
@@ -137,6 +138,7 @@ async function confirmDelete(): Promise<void> {
 <template>
   <header class="header">
     <div class="header__title">
+      <GameIcon class="header__icon" :name="game.name" :file="game.icon_file" />
       <template v-if="!editing">
         <h1>{{ game.name }}</h1>
         <button
@@ -245,6 +247,11 @@ async function confirmDelete(): Promise<void> {
   align-items: center;
   gap: 0.5rem;
   max-width: 100%;
+}
+
+.header__icon {
+  width: 3.5rem;
+  height: 3.5rem;
 }
 
 h1 {

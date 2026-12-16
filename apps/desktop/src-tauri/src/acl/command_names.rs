@@ -43,4 +43,9 @@ pub const COMMANDS: &[&str] = &[
     "launcher_locate_via_picker",
     "themes_import_via_picker",
     "themes_export_via_picker",
+    "assets_refresh",
+    "assets_set_custom_via_picker",
+    "assets_clear",
+    "assets_sgdb_search",
+    "assets_set_sgdb_id",
 ];

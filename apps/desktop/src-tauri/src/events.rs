@@ -58,6 +58,13 @@ pub(crate) struct SettingsChangedEvent(core_events::SettingsChanged);
 #[tauri_specta(event_name = "theme-changed")]
 pub(crate) struct ThemeChangedEvent(core_events::ThemeChanged);
 
+/// `assets-changed`: an icon or hero image of a game was written or removed.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "assets-changed")]
+pub(crate) struct AssetsChangedEvent(core_events::AssetsChanged);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -72,6 +79,7 @@ pub(crate) fn collect() -> Events {
         SettingsChangedEvent,
         ThemeChangedEvent,
         CoreResync,
+        AssetsChangedEvent,
     ]
 }
 
@@ -114,6 +122,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::GamesChanged(payload) => GamesChangedEvent(payload).emit(app),
         CoreEvent::SettingsChanged(payload) => SettingsChangedEvent(payload).emit(app),
         CoreEvent::ThemeChanged(payload) => ThemeChangedEvent(payload).emit(app),
+        CoreEvent::AssetsChanged(payload) => AssetsChangedEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -145,5 +154,6 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         }
         // The native window follows the active theme: its theme and its background color.
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
+        CoreEvent::AssetsChanged(_) => {}
     }
 }

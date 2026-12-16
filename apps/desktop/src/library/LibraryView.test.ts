@@ -8,6 +8,9 @@ import { commands, emit, fail, ok, resetCore } from '../test/core'
 import { game, runningSession } from '../test/fixtures'
 
 vi.mock('../bindings', () => import('../test/core'))
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => `asset://localhost/${path}`,
+}))
 
 type App = Awaited<ReturnType<typeof mountApp>>
 let app: App | undefined
@@ -68,6 +71,16 @@ describe('library with games', () => {
     const tile = wrapper.get('.card__tile')
     expect(tile.text()).toBe('H')
     expect(tile.attributes('aria-hidden')).toBe('true')
+  })
+
+  it("reads the list again when a game's images change", async () => {
+    const { wrapper } = await mount()
+    commands.gamesList.mockResolvedValue(ok([game({ icon_file: '/images/g1/icon.0123abcd.png' })]))
+    emit('assets-changed', { game_id: 'g1' })
+    await flushPromises()
+    expect(wrapper.get('.card__tile img').attributes('src')).toBe(
+      'asset://localhost//images/g1/icon.0123abcd.png',
+    )
   })
 
   it('shows a new game when the core says that games changed', async () => {

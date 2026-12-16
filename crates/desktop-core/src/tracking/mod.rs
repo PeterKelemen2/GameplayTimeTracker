@@ -294,7 +294,8 @@ async fn supervise(
                 Ok(
                     CoreEvent::SessionStarted(_)
                     | CoreEvent::SessionEnded(_)
-                    | CoreEvent::ThemeChanged(_),
+                    | CoreEvent::ThemeChanged(_)
+                    | CoreEvent::AssetsChanged(_),
                 ) => {}
                 Err(RecvError::Lagged(missed)) => {
                     tracing::info!(missed, "tracking missed core events; reloading its settings and matchers");

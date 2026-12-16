@@ -51,6 +51,8 @@ export function createGames() {
           void reload()
         }),
         events.coreResync.listen(() => void reload()),
+        // A new icon has a new file name: the list must read it again.
+        events.assetsChanged.listen(() => void reload()),
       ])
       await reload()
     })()

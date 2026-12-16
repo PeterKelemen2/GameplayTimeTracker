@@ -35,9 +35,11 @@ const MOVE_ASIDE: &str = "Move it aside and start fresh";
 pub(crate) type Continue = fn(&AppHandle<Wry>, Core) -> Result<(), Box<dyn std::error::Error>>;
 
 /// Opens the core (crash recovery runs inside `Core::open`), and logs a failure. The secrets
-/// fallback file goes next to the database.
+/// fallback file and the images folder go next to the database.
 pub(crate) fn open_core(db_path: &Path) -> Result<Core, CoreError> {
-    let config = CoreConfig::new(db_path).with_secrets_file(paths::secrets_file(db_path));
+    let config = CoreConfig::new(db_path)
+        .with_secrets_file(paths::secrets_file(db_path))
+        .with_images_root(paths::images(db_path));
     let result = tauri::async_runtime::block_on(Core::open(config));
     if let Err(error) = &result {
         log_failure(error);

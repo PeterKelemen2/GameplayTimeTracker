@@ -11,8 +11,8 @@
 //!
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
-//! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`] and
-//! [`themes_export_via_picker`].
+//! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
+//! [`themes_export_via_picker`] and [`assets_set_custom_via_picker`].
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 
 use desktop_core::Core;
+use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
@@ -82,6 +83,11 @@ pub(crate) fn collect() -> Commands<Wry> {
         launcher_locate_via_picker,
         themes_import_via_picker,
         themes_export_via_picker,
+        assets_refresh,
+        assets_set_custom_via_picker,
+        assets_clear,
+        assets_sgdb_search,
+        assets_set_sgdb_id,
     ]
 }
 
@@ -419,6 +425,78 @@ pub(crate) async fn secrets_sgdb_key_set(
 #[tauri::command]
 pub(crate) async fn secrets_sgdb_key_clear(core: State<'_, Core>) -> IpcResult<()> {
     ipc(core.secrets().clear_sgdb_api_key().await)
+}
+
+/// Fetches or makes a game's images: `sgdb_full` (icon and hero from SteamGridDB), `icon_from_exe`
+/// or `hero_from_icon`. Runs until the images are written; other commands are not blocked.
+#[tauri::command]
+pub(crate) async fn assets_refresh(
+    core: State<'_, Core>,
+    game_id: GameId,
+    mode: RefreshMode,
+) -> IpcResult<RefreshOutcome> {
+    ipc(core.assets().refresh(game_id, mode).await)
+}
+
+/// Opens the native picker for an image file (PNG, JPEG, WebP or ICO) over the window, and makes
+/// it the game's icon or hero. Returns `null` when the user cancels, or when a picker is already
+/// open. The page sets no option of the picker and sends no path (ADR 0014).
+#[tauri::command]
+pub(crate) async fn assets_set_custom_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    game_id: GameId,
+    kind: ImageKind,
+) -> IpcResult<Option<GameDetail>> {
+    // No picker for a game that does not exist.
+    ipc(core.games().get(game_id).await)?;
+    let Some(path) = crate::picker::pick_image_file(&window, kind).await else {
+        return Ok(None);
+    };
+    let Some(path) = path.to_str() else {
+        return Err(ErrorPayload::from(CoreError::invalid_field(
+            "path",
+            "The path of the file is not valid Unicode",
+        )));
+    };
+    ipc(core
+        .assets()
+        .set_custom_from_file(game_id, kind, path)
+        .await)?;
+    ipc(core.games().get(game_id).await.map(Some))
+}
+
+/// Removes a game's icon or hero. The UI shows the default image instead.
+#[tauri::command]
+pub(crate) async fn assets_clear(
+    core: State<'_, Core>,
+    game_id: GameId,
+    kind: ImageKind,
+) -> IpcResult<GameDetail> {
+    ipc(core.assets().clear(game_id, kind).await)?;
+    ipc(core.games().get(game_id).await)
+}
+
+/// Searches SteamGridDB by name, for the user to pick the game's identity. Needs the API key;
+/// returns IDs, names, years and the verified flag, never the key or a URL.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_search(
+    core: State<'_, Core>,
+    query: String,
+) -> IpcResult<Vec<SgdbCandidate>> {
+    ipc(core.assets().sgdb_search(&query).await)
+}
+
+/// Sets the game's SteamGridDB ID from the user's explicit pick, or removes it with `null`. It is
+/// the game's identity for shared stats later (ADR 0005); the UI warns before it calls this.
+#[tauri::command]
+pub(crate) async fn assets_set_sgdb_id(
+    core: State<'_, Core>,
+    game_id: GameId,
+    sgdb_id: Option<u64>,
+) -> IpcResult<GameDetail> {
+    ipc(core.assets().set_sgdb_id(game_id, sgdb_id).await)?;
+    ipc(core.games().get(game_id).await)
 }
 
 #[cfg(test)]

@@ -37,6 +37,11 @@
     "allow-launcher-locate-via-picker",
     "allow-themes-import-via-picker",
     "allow-themes-export-via-picker",
+    "allow-assets-refresh",
+    "allow-assets-set-custom-via-picker",
+    "allow-assets-clear",
+    "allow-assets-sgdb-search",
+    "allow-assets-set-sgdb-id",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

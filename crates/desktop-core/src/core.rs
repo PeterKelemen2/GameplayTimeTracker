@@ -7,6 +7,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
+use crate::assets::{Assets, ImageStore};
 use crate::db;
 use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
@@ -32,6 +33,9 @@ pub struct CoreConfig {
     /// the database (desktop.md § Settings). `None`: no fallback, so secrets need the OS
     /// credential store. Ignored on Windows, which never keeps a secret in a file.
     pub secrets_file: Option<PathBuf>,
+    /// The folder of the game images (desktop.md § Assets). `None`: `images` next to the
+    /// database. The shell sets it from its paths module; tests use a temporary folder.
+    pub images_root: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -40,7 +44,23 @@ impl CoreConfig {
         Self {
             db_path: db_path.into(),
             secrets_file: None,
+            images_root: None,
         }
+    }
+
+    /// Sets [`images_root`](Self::images_root).
+    #[must_use]
+    pub fn with_images_root(mut self, path: impl Into<PathBuf>) -> Self {
+        self.images_root = Some(path.into());
+        self
+    }
+
+    /// The images root: [`images_root`](Self::images_root), or `images` next to the database.
+    #[must_use]
+    pub fn effective_images_root(&self) -> PathBuf {
+        self.images_root
+            .clone()
+            .unwrap_or_else(|| self.db_path.with_file_name("images"))
     }
 
     /// Sets [`secrets_file`](Self::secrets_file).
@@ -69,6 +89,7 @@ struct Inner {
     secrets: Secrets,
     launcher: Launcher,
     themes: Themes,
+    assets: Assets,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
 }
@@ -84,18 +105,32 @@ impl Core {
     /// the sessions that a crash left running.
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
-        Self::start(pool, Secrets::new(config.secrets_file)).await
+        let images = ImageStore::new(config.effective_images_root());
+        Self::start(pool, Secrets::new(config.secrets_file), Some(images)).await
     }
 
     /// [`open`](Self::open) on a new, empty in-memory database, with secrets in an in-memory
     /// credential store. For tests: they never touch the OS credential store.
+    /// It has no images root: asset writes fail with `internal.unexpected`.
     pub async fn open_in_memory() -> CoreResult<Self> {
         let pool = db::open_in_memory().await?;
-        Self::start(pool, Secrets::in_memory()).await
+        Self::start(pool, Secrets::in_memory(), None).await
     }
 
-    async fn start(pool: SqlitePool, secrets: Secrets) -> CoreResult<Self> {
-        match Self::init(pool.clone(), secrets).await {
+    /// [`open_in_memory`](Self::open_in_memory) with images in `images_root`, for tests of the
+    /// asset pipeline.
+    pub async fn open_in_memory_with_images(images_root: impl Into<PathBuf>) -> CoreResult<Self> {
+        let pool = db::open_in_memory().await?;
+        let images = ImageStore::new(images_root);
+        Self::start(pool, Secrets::in_memory(), Some(images)).await
+    }
+
+    async fn start(
+        pool: SqlitePool,
+        secrets: Secrets,
+        images: Option<ImageStore>,
+    ) -> CoreResult<Self> {
+        match Self::init(pool.clone(), secrets, images).await {
             Ok(core) => Ok(core),
             Err(error) => {
                 pool.close().await;
@@ -104,7 +139,11 @@ impl Core {
         }
     }
 
-    async fn init(pool: SqlitePool, secrets: Secrets) -> CoreResult<Self> {
+    async fn init(
+        pool: SqlitePool,
+        secrets: Secrets,
+        images: Option<ImageStore>,
+    ) -> CoreResult<Self> {
         db::migrate(&pool).await?;
         crate::games::fill_target_keys(&pool).await?;
         let local_user_id = db::ensure_local_user(&pool, db::now()).await?;
@@ -115,7 +154,14 @@ impl Core {
         // Before anything else can start a session.
         sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
-        let games = Games::new(pool.clone(), local_user_id, events.clone());
+        let assets = Assets::new(
+            pool.clone(),
+            events.clone(),
+            settings.clone(),
+            secrets.clone(),
+            images,
+        );
+        let games = Games::new(pool.clone(), local_user_id, events.clone(), assets.clone());
         let launcher = Launcher::new(pool.clone());
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         tracing::info!(%local_user_id, "desktop core started");
@@ -130,6 +176,7 @@ impl Core {
                 secrets,
                 launcher,
                 themes,
+                assets,
                 lifecycle: Mutex::default(),
             }),
         })
@@ -179,6 +226,12 @@ impl Core {
     #[must_use]
     pub fn themes(&self) -> &Themes {
         &self.inner.themes
+    }
+
+    /// Icons and hero images: SteamGridDB, executables, custom files (desktop.md § Assets).
+    #[must_use]
+    pub fn assets(&self) -> &Assets {
+        &self.inner.assets
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

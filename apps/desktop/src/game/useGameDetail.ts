@@ -50,6 +50,9 @@ export function useGameDetail(id: () => string) {
         if (payload.game_id === id()) void reload()
       }),
       events.coreResync.listen(() => void reload()),
+      events.assetsChanged.listen(({ payload }) => {
+        if (payload.game_id === id()) void reload()
+      }),
     ])
     if (disposed) unlisten()
     else stopListening = unlisten

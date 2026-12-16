@@ -126,3 +126,36 @@ pub(crate) async fn pick_program_to_locate(
         }
     }
 }
+
+/// Lets the user pick an image file for a game's icon or hero, in a picker that is modal to
+/// `window` and shows PNG, JPEG, WebP and ICO files only. The same rules as [`pick_game_file`]:
+/// the page sets no option, one picker at a time, `None` on cancel.
+pub(crate) async fn pick_image_file(
+    window: &WebviewWindow<Wry>,
+    kind: desktop_core::assets::ImageKind,
+) -> Option<PathBuf> {
+    let _guard = begin()?;
+
+    let title = match kind {
+        desktop_core::assets::ImageKind::Icon => "Choose an icon",
+        desktop_core::assets::ImageKind::Hero => "Choose a hero image",
+    };
+    let builder = window
+        .dialog()
+        .file()
+        .set_title(title)
+        .set_parent(window)
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "ico"]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}

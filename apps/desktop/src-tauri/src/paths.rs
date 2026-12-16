@@ -4,6 +4,7 @@
 //! |----------|--------------------------------------------|----------------------------------------------|
 //! | Database | `%APPDATA%\GameplayTimeTracker\gtt.db`     | `~/.local/share/GameplayTimeTracker/gtt.db`  |
 //! | Secrets  | the Credential Manager                     | the Secret Service, or `…/secrets.json`      |
+//! | Images   | `%APPDATA%\GameplayTimeTracker\images\`    | `~/.local/share/GameplayTimeTracker/images/` |
 //! | Logs     | `%LOCALAPPDATA%\GameplayTimeTracker\logs\` | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`  |
 //!
 //! `$XDG_STATE_HOME` defaults to `~/.local/state`. The folder is named after the product, not
@@ -22,6 +23,9 @@ const DB_FILE: &str = "gtt.db";
 /// The secrets fallback file name.
 const SECRETS_FILE: &str = "secrets.json";
 
+/// The images folder name.
+const IMAGES_DIR: &str = "images";
+
 /// The database file: under the roaming data folder on Windows (`%APPDATA%`), under
 /// `$XDG_DATA_HOME` (default `~/.local/share`) on Linux.
 pub(crate) fn database<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
@@ -32,6 +36,13 @@ pub(crate) fn database<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf>
 /// when no Secret Service answers; Windows never does.
 pub(crate) fn secrets_file(db_path: &Path) -> PathBuf {
     db_path.with_file_name(SECRETS_FILE)
+}
+
+/// The folder of the game images, next to the database (desktop.md § Assets). The asset protocol
+/// may read this folder and nothing else; the database and the secrets file are beside it, never
+/// in it.
+pub(crate) fn images(db_path: &Path) -> PathBuf {
+    db_path.with_file_name(IMAGES_DIR)
 }
 
 /// The log folder. Logging starts before Tauri does, so this uses the `dirs` crate, which Tauri's
@@ -48,4 +59,25 @@ pub(crate) fn logs() -> Option<PathBuf> {
         dirs::state_dir().or_else(dirs::data_local_dir)
     }?;
     Some(base.join(APP_DIR).join("logs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The asset protocol is allowed to read the images folder, recursively. Nothing else the app
+    /// keeps may be inside it.
+    #[test]
+    fn the_images_folder_holds_neither_the_database_nor_the_secrets_nor_the_logs() {
+        let db = Path::new("/data/GameplayTimeTracker/gtt.db");
+        let images = images(db);
+        assert_eq!(images, Path::new("/data/GameplayTimeTracker/images"));
+        assert!(!db.starts_with(&images));
+        assert!(!secrets_file(db).starts_with(&images));
+        assert!(!db.with_extension("db-wal").starts_with(&images));
+        if let Some(logs) = logs() {
+            assert!(!logs.starts_with(&images));
+            assert!(!images.starts_with(&logs));
+        }
+    }
 }

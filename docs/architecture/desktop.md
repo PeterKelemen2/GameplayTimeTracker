@@ -101,7 +101,9 @@ Commands are grouped by module. Examples:
 - `launcher_launch(game_id, launch_config_id?)`
 - `launcher_locate_via_picker(launch_config_id)`: **Locate…** for a missing program ([§ Launcher](#launcher)). It takes
   no path. It returns `null` if the user cancels, else `{ config, suggestions }`.
-- `assets_refresh(game_id, mode: SgdbFull | HeroFromIcon | IconFromExe)`, `assets_set_custom(game_id, kind, path)`
+- `assets_refresh(game_id, mode: sgdb_full | hero_from_icon | icon_from_exe)`,
+  `assets_set_custom_via_picker(game_id, kind: icon | hero)`, `assets_clear(game_id, kind)`,
+  `assets_sgdb_search(query)`, `assets_set_sgdb_id(game_id, sgdb_id | null)`
 - `sessions_list(range)`, `sessions_add_manual`, `sessions_delete`
 - `stats_daily(game_id?, from, to, tz)`, `stats_totals`
 - `themes_list`, `themes_get`, `themes_active`, `themes_set_active(id | null)`, `themes_create(name, document)`,
@@ -459,32 +461,87 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
 
 ## Assets (icons and hero images)
 
-Images live in `images/<game_id>/icon.png` and `images/<game_id>/hero.png`. The UI loads them through Tauri's asset
-protocol, which is scoped to the images directory only. Each file name carries a version suffix
-(`icon.<hash8>.png`), so the webview cache never shows a stale image.
+Each game has at most one icon and one hero image. They live in the images folder (§ Data locations), one folder
+per game:
+
+```
+images/<game_id>/icon.<hash8>.png
+images/<game_id>/hero.<hash8>.png
+```
+
+`<hash8>` is the first 8 hex digits of the SHA-256 of the PNG. A new image gets a new name, so the webview cache never
+shows a stale one. `game.icon_path` and `game.hero_path` hold the path relative to the images folder. The core uses a
+stored path only if it has exactly this shape, for the game's own folder; a value with `..`, a drive or any other name
+never becomes a path that the core reads, deletes or sends to the UI. `games_list` and `games_get` send the absolute
+path (`icon_file`, `hero_file`), and the UI turns it into an asset-protocol URL with `convertFileSrc`. Without an
+icon, the UI shows the first letter of the name.
+
+**Writing.** The core writes a temporary file in the game's folder, `fsync`s it, renames it to its final name, then
+points the database at it. Only then does it remove the old version (and any temporary file a crash left). A crash in
+between leaves an extra file, never a missing one. Each change of a game's images holds that game's lock, from the
+first read to the event, so two refreshes of one game never interleave. Other games and other commands do not wait:
+downloads are async, and decoding runs on the blocking pool. After each change the core emits `assets-changed`.
+
+**Asset protocol.** `tauri.conf.json` enables Tauri's asset protocol with an **empty** static scope. After the core
+opens, the shell allows the images folder, by its canonical path, recursively, and nothing else. The database, the
+secrets file and the logs are outside that folder. Tauri resolves links and `..` before it checks the scope, so a link
+in the folder that points elsewhere is refused, and it does not serve dot files (the temporary files). The CSP names
+the asset protocol in `img-src` only.
 
 Sources, in the order the setting `assets.prefer_sgdb` selects:
 
-1. **SteamGridDB.** The core searches by game name, or uses `game.sgdb_id` if one is set, then downloads an icon and
-   a hero. The core uses the user's own API key, or the connected cloud's proxy if one is available
-   ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)).
-2. **Executable icon.** On Windows, and for `.exe` files on Linux, `pelite` reads the PE resources and the core picks
-   the largest icon. For native Linux binaries, the core uses the `Icon` entry of a `.desktop` file when one
-   exists.
-3. **Generated hero.** The core scales the icon up, blurs it and darkens it with a gradient to fill a 1920×620
-   banner, then draws the sharp icon on top. This reproduces v2's "Hero Local" option in Rust with the `image` crate.
-   The blur runs at a small size (for example 240×78), and the result is then scaled up. It looks the same, and a
-   Gaussian blur at full size costs many times more.
+1. **SteamGridDB** (`assets_refresh(game_id, sgdb_full)`). The core uses `game.sgdb_id` if one is set; otherwise it
+   searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
+   fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
+   proxy comes later ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). **A name search never stores
+   `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
+   is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
+   to the wrong shared stats.
+2. **Local icon** (`icon_from_exe`). First the icon hint of the shortcut the game was added from, kept in
+   `game.icon_source` ([ADR 0019], [ADR 0020]); then the default launch config's executable.
+   - A PE file (`.exe`, `.dll`, also on Linux) is read with `pelite`: the group icon at the hint's index (the first
+     group without one), and in it the largest entry, then the highest bit depth. The core reads only the headers
+     (64 KiB) and the resource section (at most 32 MiB), never the whole file and never through a memory map. Each
+     entry is at most 4 MiB. A PNG entry is decoded as it is; a BMP entry gets the ICO header it lacks. If the best
+     entry does not decode, the next is tried, up to 4. The headers are checked before `pelite` sees them, so that it
+     never makes a misaligned reference.
+   - An image file (PNG, JPEG, WebP or ICO by its content, at most 20 MiB) is decoded.
+   - An icon theme name (from a `.desktop` file, Linux only) is looked up in the `hicolor` theme, PNG sizes from
+     512×512 down to 32×32, under `$XDG_DATA_HOME/icons` and at most 16 `$XDG_DATA_DIRS` entries, then
+     `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
+   - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]),
+     and a file is opened without blocking and must be a regular file.
+3. **Generated hero** (`hero_from_icon`). The core scales the icon up, blurs it and darkens it with a gradient to
+   fill a 1920×620 banner, then draws the sharp icon on top. This reproduces v2's "Hero Local" option in Rust with the
+   `image` crate. The blur runs at a small size (for example 240×78), and the result is then scaled up. It looks the
+   same, and a Gaussian blur at full size costs many times more. The pipeline is in place; the generator itself
+   (`assets::hero::generate`) is a later package and fails with `assets.unsupported` until then.
 4. **Default images** bundled with the app.
 
+**After a game is added** (`Games::create_from_picked`, for an executable or a shortcut), the core runs the automatic
+choice in the background, `Assets::populate_new_game(game_id, hint)`. It first stores the shortcut's icon hint, if
+there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and a key stored: SGDB, then the local icon
+and the generated hero for what SGDB did not have. Otherwise: the local icon and the generated hero, then SGDB (with a
+key) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
+fails is logged and skipped.
+
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
-also set a custom image file.
+also set a custom image: `assets_set_custom_via_picker(game_id, kind)` opens a native picker from Rust (PNG, JPEG,
+WebP, ICO) and takes no path from the page ([ADR 0014]). `assets_clear(game_id, kind)` removes an image.
 
 - All image decoding, encoding and resizing runs on the blocking thread pool (`spawn_blocking`). It never runs on the
   async runtime that also runs the tracker.
-- Images from SGDB and from user files are decoded with `image::Limits` (at most 8192×8192 pixels and 256 MiB of
-  memory). A broken or hostile file, such as a decompression bomb, then cannot exhaust memory.
+- Every image is untrusted: SGDB downloads, user files, PE icon resources, icon files of shortcuts, and the core's own
+  files read back. Its format comes from its first bytes and must be one the caller allows. The `image` crate is built
+  with the PNG, JPEG, WebP and ICO decoders only (ICO brings BMP for its entries; a standalone BMP is refused).
+- Images are decoded with `image::Limits` (at most 8192×8192 pixels and 256 MiB of memory). A broken or hostile file,
+  such as a decompression bomb, then cannot exhaust memory.
+- Every image is re-encoded as a new PNG with only its pixels: no metadata, no colour profile, no extra chunks. Icons
+  are scaled down to at most 512 pixels on the longer side, heroes to 3840; a smaller image is not scaled up.
 - SGDB downloads stop after 20 MiB.
+- Errors: `assets.invalid_image` (damaged, too large, not an allowed format), `assets.no_image` (the source has no
+  image), `assets.unsupported`, `sgdb.no_key`, and the client's own `sgdb.*` codes. Their text never holds a key, a
+  URL or a path.
 
 **SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy will use it
 too. Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
@@ -885,6 +942,7 @@ See [legacy-import.md](../legacy-import.md).
 
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
+[ADR 0005]: ../decisions/0005-sgdb-game-identity.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0013]: ../decisions/0013-sessions-written-at-minimum-length.md
@@ -894,4 +952,5 @@ See [legacy-import.md](../legacy-import.md).
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
 [ADR 0019]: ../decisions/0019-shortcut-import.md
+[ADR 0020]: ../decisions/0020-sgdb-images-and-game-identity.md
 [ADR 0021]: ../decisions/0021-theme-token-list-for-the-core.md

@@ -59,6 +59,7 @@ pub use self::launch_configs::{MatcherSuggestion, Relocated};
 pub use self::matchers::{
     MAX_CMDLINE_MATCHERS, MAX_MATCHERS_PER_GAME, Matcher, MatcherPatch, Matchers, NewMatcher,
 };
+use crate::assets::{Assets, ImageKind, ImageStore};
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{EventBus, GamesChanged};
@@ -73,7 +74,7 @@ macro_rules! summary_select {
         "SELECT g.id, g.name, t.total_seconds,
                 (SELECT max(s.ended_at) FROM game_session AS s
                  WHERE s.game_id = g.id AND s.local_user_id = ?1) AS last_played_at,
-                g.created_at
+                g.created_at, g.sgdb_id, g.icon_path AS icon_file, g.hero_path AS hero_file
          FROM game AS g
          JOIN game_totals AS t ON t.game_id = g.id
          WHERE g.is_deleted = 0"
@@ -96,6 +97,32 @@ pub struct GameSummary {
     /// When the latest ended session ended, or `None` if the game was never played.
     pub last_played_at: Option<Timestamp>,
     pub created_at: Timestamp,
+    /// The SteamGridDB game ID, once the user picked one ([ADR 0005]). `None`: unidentified.
+    ///
+    /// [ADR 0005]: ../../../docs/decisions/0005-sgdb-game-identity.md
+    pub sgdb_id: Option<i64>,
+    /// The absolute path of the icon, for the asset protocol (`convertFileSrc`), or `None` when the
+    /// game has no icon and the UI shows its fallback. The database keeps the path relative to the
+    /// images root; the core joins the two and refuses a stored value that is not exactly one of
+    /// the game's own image names (desktop.md § Assets).
+    pub icon_file: Option<String>,
+    /// As [`icon_file`](Self::icon_file), for the hero image.
+    pub hero_file: Option<String>,
+}
+
+impl GameSummary {
+    /// Replaces the relative paths read from the database with absolute ones in `images`, or
+    /// `None` for a path that is not the game's own image (or with no images root).
+    fn resolve_files(mut self, images: Option<&ImageStore>) -> Self {
+        let id = self.id;
+        let resolve = |kind: ImageKind, relative: Option<String>| {
+            let path = images?.resolve(id, kind, relative.as_deref()?)?;
+            path.into_os_string().into_string().ok()
+        };
+        self.icon_file = resolve(ImageKind::Icon, self.icon_file.take());
+        self.hero_file = resolve(ImageKind::Hero, self.hero_file.take());
+        self
+    }
 }
 
 /// Why a game that starts an executable has no `exe_folder` matcher (desktop.md § Matchers, ADR
@@ -138,6 +165,12 @@ pub struct GameDetail {
     /// As in [`GameSummary::last_played_at`].
     pub last_played_at: Option<Timestamp>,
     pub created_at: Timestamp,
+    /// As in [`GameSummary::sgdb_id`].
+    pub sgdb_id: Option<i64>,
+    /// As in [`GameSummary::icon_file`].
+    pub icon_file: Option<String>,
+    /// As in [`GameSummary::hero_file`].
+    pub hero_file: Option<String>,
     /// The default config first, then the others, oldest first.
     pub launch_configs: Vec<LaunchConfig>,
     /// Oldest first.
@@ -162,6 +195,9 @@ impl GameDetail {
             total_seconds: summary.total_seconds,
             last_played_at: summary.last_played_at,
             created_at: summary.created_at,
+            sgdb_id: summary.sgdb_id,
+            icon_file: summary.icon_file,
+            hero_file: summary.hero_file,
             launch_configs,
             matchers,
             no_folder_reason,
@@ -182,6 +218,7 @@ pub struct GamePatch {
 async fn load_detail(
     conn: &mut SqliteConnection,
     local_user_id: LocalUserId,
+    images: Option<&ImageStore>,
     id: GameId,
 ) -> CoreResult<GameDetail> {
     let summary: GameSummary = sqlx::query_as(concat!(summary_select!(), " AND g.id = ?2"))
@@ -190,6 +227,7 @@ async fn load_detail(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| CoreError::not_found(Entity::Game, id))?;
+    let summary = summary.resolve_files(images);
     let launch_configs = launch_configs::list_in(conn, id).await?;
     let matchers = matchers::list_in(conn, id).await?;
     let no_folder_reason = no_folder_reason_in(conn, id, &launch_configs, &matchers).await?;
@@ -401,7 +439,7 @@ async fn in_transaction<T>(
 /// "database is locked" if another connection wrote in between, without waiting for the busy
 /// timeout. The checks in `body` see the state that its writes change, and no other writer can come
 /// in between.
-async fn write_tx<T>(
+pub(crate) async fn write_tx<T>(
     pool: &SqlitePool,
     body: impl AsyncFnOnce(&mut SqliteConnection) -> CoreResult<T>,
 ) -> CoreResult<T> {
@@ -444,11 +482,22 @@ pub struct Games {
     events: EventBus,
     launch_configs: LaunchConfigs,
     matchers: Matchers,
+    /// Where the images are, to turn the stored relative paths into absolute ones.
+    images: Option<ImageStore>,
+    /// Picks the images of a game that was just added.
+    assets: Assets,
 }
 
 impl Games {
-    pub(crate) fn new(pool: SqlitePool, local_user_id: LocalUserId, events: EventBus) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        local_user_id: LocalUserId,
+        events: EventBus,
+        assets: Assets,
+    ) -> Self {
         Self {
+            images: assets.store().cloned(),
+            assets,
             launch_configs: LaunchConfigs::new(pool.clone(), events.clone()),
             matchers: Matchers::new(pool.clone(), events.clone()),
             pool,
@@ -475,10 +524,14 @@ impl Games {
     /// The order is by Unicode lower-case, not by the locale's collation, so "Émile" sorts after
     /// "Zelda".
     pub async fn list(&self) -> CoreResult<Vec<GameSummary>> {
-        let mut games: Vec<GameSummary> = sqlx::query_as(summary_select!())
+        let games: Vec<GameSummary> = sqlx::query_as(summary_select!())
             .bind(self.local_user_id)
             .fetch_all(&self.pool)
             .await?;
+        let mut games: Vec<GameSummary> = games
+            .into_iter()
+            .map(|game| game.resolve_files(self.images.as_ref()))
+            .collect();
         games.sort_by_cached_key(|game| (game.name.to_lowercase(), game.id));
         Ok(games)
     }
@@ -491,7 +544,7 @@ impl Games {
     pub async fn get(&self, id: GameId) -> CoreResult<GameDetail> {
         // One transaction, so that the game, its configs and its matchers are from one moment.
         read_tx(&self.pool, async |conn| {
-            load_detail(conn, self.local_user_id, id).await
+            load_detail(conn, self.local_user_id, self.images.as_ref(), id).await
         })
         .await
     }
@@ -499,21 +552,21 @@ impl Games {
     /// Adds the game that the user picked in the native picker (`games_add_via_picker`): a
     /// shortcut (`.lnk`, `.url`, `.desktop`, by extension) goes to
     /// [`create_from_shortcut`](Self::create_from_shortcut), any other file to
-    /// [`create_from_path`](Self::create_from_path).
+    /// [`create_from_path`](Self::create_from_path). Then it starts
+    /// [`Assets::populate_new_game`] in the background, with the shortcut's icon hint.
     ///
     /// # Errors
     ///
-    /// As those two functions.
+    /// As those two functions. The images are not part of the result: their failures are logged.
     pub async fn create_from_picked(&self, path: &str) -> CoreResult<GameDetail> {
-        let Some(format) = ShortcutFormat::from_path(path) else {
-            return self.create_from_path(path).await;
+        let (detail, icon) = match ShortcutFormat::from_path(path) {
+            Some(format) => self.create_from_shortcut(path, format).await?,
+            None => (self.create_from_path(path).await?, None),
         };
-        let (detail, icon) = self.create_from_shortcut(path, format).await?;
-        // assets: import the icon hint here (desktop.md § Assets, ADR 0019). `icon` is the
-        // shortcut's hint for `detail.id`; until the asset pipeline lands it is only logged.
-        if let Some(icon) = icon {
-            tracing::debug!(game_id = %detail.id, ?icon, "the shortcut names an icon");
-        }
+        // Icon and hero in the background, with the shortcut's icon hint if it has one
+        // (desktop.md § Assets, ADR 0019, ADR 0020). The page gets `assets-changed` when they are
+        // there; a failure is only logged.
+        self.assets.spawn_populate_new_game(detail.id, icon);
         Ok(detail)
     }
 
@@ -712,7 +765,7 @@ impl Games {
                     }
                 }
             }
-            load_detail(conn, self.local_user_id, id).await
+            load_detail(conn, self.local_user_id, self.images.as_ref(), id).await
         })
         .await?;
 
@@ -750,7 +803,7 @@ impl Games {
                     return Err(CoreError::not_found(Entity::Game, id));
                 }
             }
-            load_detail(conn, self.local_user_id, id).await
+            load_detail(conn, self.local_user_id, self.images.as_ref(), id).await
         })
         .await?;
         if name.is_some() {

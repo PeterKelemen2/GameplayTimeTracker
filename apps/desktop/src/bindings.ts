@@ -102,10 +102,34 @@ export const commands = {
 	 * the theme's id and never learns the path.
 	 */
 	themesExportViaPicker: (id: ThemeProfileId, options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_export_via_picker", { id }, options)),
+	/**
+	 * Fetches or makes a game's images: `sgdb_full` (icon and hero from SteamGridDB), `icon_from_exe`
+	 * or `hero_from_icon`. Runs until the images are written; other commands are not blocked.
+	 */
+	assetsRefresh: (gameId: GameId, mode: RefreshMode, options?: InvokeOptions) => typedError<RefreshOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_refresh", { gameId, mode }, options)),
+	/**
+	 * Opens the native picker for an image file (PNG, JPEG, WebP or ICO) over the window, and makes
+	 * it the game's icon or hero. Returns `null` when the user cancels, or when a picker is already
+	 * open. The page sets no option of the picker and sends no path (ADR 0014).
+	 */
+	assetsSetCustomViaPicker: (gameId: GameId, kind: ImageKind, options?: InvokeOptions) => typedError<GameDetail_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_set_custom_via_picker", { gameId, kind }, options)),
+	/** Removes a game's icon or hero. The UI shows the default image instead. */
+	assetsClear: (gameId: GameId, kind: ImageKind, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_clear", { gameId, kind }, options)),
+	/**
+	 * Searches SteamGridDB by name, for the user to pick the game's identity. Needs the API key;
+	 * returns IDs, names, years and the verified flag, never the key or a URL.
+	 */
+	assetsSgdbSearch: (query: string, options?: InvokeOptions) => typedError<SgdbCandidate_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_search", { query }, options)),
+	/**
+	 * Sets the game's SteamGridDB ID from the user's explicit pick, or removes it with `null`. It is
+	 * the game's identity for shared stats later (ADR 0005); the UI warns before it calls this.
+	 */
+	assetsSetSgdbId: (gameId: GameId, sgdbId: number | null, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_set_sgdb_id", { gameId, sgdbId }, options)),
 };
 
 /** Events */
 export const events = {
+	assetsChanged: makeEvent<AssetsChangedEvent, AssetsChangedEvent>("assets-changed"),
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
@@ -180,6 +204,14 @@ export type ActiveTheme_Serialize = {
 	document: Value,
 };
 
+/**  `assets-changed`: an icon or hero image of the game was written or removed. */
+export type AssetsChanged = {
+	game_id: GameId,
+};
+
+/**  `assets-changed`: an icon or hero image of a game was written or removed. */
+export type AssetsChangedEvent = AssetsChanged;
+
 /**
  *  Whether a theme is light or dark. It sets CSS `color-scheme`, the native window theme, and which
  *  built-in theme fills a document's gaps.
@@ -233,6 +265,12 @@ export type GameDetail_Deserialize = {
 	/**  As in [`GameSummary::last_played_at`]. */
 	last_played_at?: number | null,
 	created_at: number,
+	/**  As in [`GameSummary::sgdb_id`]. */
+	sgdb_id?: number | null,
+	/**  As in [`GameSummary::icon_file`]. */
+	icon_file?: string | null,
+	/**  As in [`GameSummary::hero_file`]. */
+	hero_file?: string | null,
 	/**  The default config first, then the others, oldest first. */
 	launch_configs: LaunchConfig_Deserialize[],
 	/**  Oldest first. */
@@ -255,6 +293,12 @@ export type GameDetail_Serialize = {
 	/**  As in [`GameSummary::last_played_at`]. */
 	last_played_at: number | null,
 	created_at: number,
+	/**  As in [`GameSummary::sgdb_id`]. */
+	sgdb_id: number | null,
+	/**  As in [`GameSummary::icon_file`]. */
+	icon_file: string | null,
+	/**  As in [`GameSummary::hero_file`]. */
+	hero_file: string | null,
 	/**  The default config first, then the others, oldest first. */
 	launch_configs: LaunchConfig_Serialize[],
 	/**  Oldest first. */
@@ -303,6 +347,21 @@ export type GameSummary_Deserialize = {
 	/**  When the latest ended session ended, or `None` if the game was never played. */
 	last_played_at?: number | null,
 	created_at: number,
+	/**
+	 *  The SteamGridDB game ID, once the user picked one ([ADR 0005]). `None`: unidentified.
+	 * 
+	 *  [ADR 0005]: ../../../docs/decisions/0005-sgdb-game-identity.md
+	 */
+	sgdb_id?: number | null,
+	/**
+	 *  The absolute path of the icon, for the asset protocol (`convertFileSrc`), or `None` when the
+	 *  game has no icon and the UI shows its fallback. The database keeps the path relative to the
+	 *  images root; the core joins the two and refuses a stored value that is not exactly one of
+	 *  the game's own image names (desktop.md § Assets).
+	 */
+	icon_file?: string | null,
+	/**  As [`icon_file`](Self::icon_file), for the hero image. */
+	hero_file?: string | null,
 };
 
 /**  A game in the library list. */
@@ -319,6 +378,21 @@ export type GameSummary_Serialize = {
 	/**  When the latest ended session ended, or `None` if the game was never played. */
 	last_played_at: number | null,
 	created_at: number,
+	/**
+	 *  The SteamGridDB game ID, once the user picked one ([ADR 0005]). `None`: unidentified.
+	 * 
+	 *  [ADR 0005]: ../../../docs/decisions/0005-sgdb-game-identity.md
+	 */
+	sgdb_id: number | null,
+	/**
+	 *  The absolute path of the icon, for the asset protocol (`convertFileSrc`), or `None` when the
+	 *  game has no icon and the UI shows its fallback. The database keeps the path relative to the
+	 *  images root; the core joins the two and refuses a stored value that is not exactly one of
+	 *  the game's own image names (desktop.md § Assets).
+	 */
+	icon_file: string | null,
+	/**  As [`icon_file`](Self::icon_file), for the hero image. */
+	hero_file: string | null,
 };
 
 /**  `games-changed`: games, launch configs or process matchers changed. */
@@ -328,6 +402,13 @@ export type GamesChanged = {
 
 /**  `games-changed`: games, launch configs or process matchers changed. */
 export type GamesChangedEvent = GamesChanged;
+
+/**  An icon or a hero image. */
+export type ImageKind = 
+/**  The square icon on the library card and the game header. */
+"icon" | 
+/**  The wide banner at the top of the game page. */
+"hero";
 
 /**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
 export type ImportedTheme = ImportedTheme_Serialize | ImportedTheme_Deserialize;
@@ -569,6 +650,24 @@ export type NoFolderReason =
  */
 "uri_launch";
 
+/**  What `assets_refresh` fetches (v2's `Full SGDB`, `Hero Local` and `Icon Local`). */
+export type RefreshMode = 
+/**
+ *  Icon and hero from SteamGridDB: by `game.sgdb_id` if set, else the top search result for
+ *  the game's name. Needs the user's API key.
+ */
+"sgdb_full" | 
+/**  A hero made from the game's current icon. */
+"hero_from_icon" | 
+/**  The icon of the game's shortcut icon hint, or of its default launch config's executable. */
+"icon_from_exe";
+
+/**  Which images a refresh wrote. */
+export type RefreshOutcome = {
+	icon_updated: boolean,
+	hero_updated: boolean,
+};
+
 /**  What `launcher_locate_via_picker` returns after the user picked a file. */
 export type Relocated = Relocated_Serialize | Relocated_Deserialize;
 
@@ -675,6 +774,42 @@ export type SettingsChanged = {
 
 /**  `settings-changed`: one or more settings changed. */
 export type SettingsChangedEvent = SettingsChanged;
+
+/**
+ *  A SteamGridDB search result, for the user to pick the game's identity from. Never holds the
+ *  key or a URL.
+ */
+export type SgdbCandidate = SgdbCandidate_Serialize | SgdbCandidate_Deserialize;
+
+/**
+ *  A SteamGridDB search result, for the user to pick the game's identity from. Never holds the
+ *  key or a URL.
+ */
+export type SgdbCandidate_Deserialize = {
+	/**  The SGDB game ID: the value of `game.sgdb_id` if the user picks it. */
+	id: number,
+	/**  SGDB's name for the game, without control characters. */
+	name: string,
+	/**  The release year (UTC), if SGDB has a release date. */
+	year?: number | null,
+	/**  True if SGDB's moderators verified the entry. */
+	verified: boolean,
+};
+
+/**
+ *  A SteamGridDB search result, for the user to pick the game's identity from. Never holds the
+ *  key or a URL.
+ */
+export type SgdbCandidate_Serialize = {
+	/**  The SGDB game ID: the value of `game.sgdb_id` if the user picks it. */
+	id: number,
+	/**  SGDB's name for the game, without control characters. */
+	name: string,
+	/**  The release year (UTC), if SGDB has a release date. */
+	year: number | null,
+	/**  True if SGDB's moderators verified the entry. */
+	verified: boolean,
+};
 
 /**  Where a secret is stored. */
 export type Storage = 
