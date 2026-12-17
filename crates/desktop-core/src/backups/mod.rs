@@ -32,14 +32,17 @@ pub(crate) mod blobs;
 mod config;
 pub mod confirm;
 pub(crate) mod folder;
+mod gc;
 pub(crate) mod known;
-// GC and root moves (later M4 tasks) use the parts that snapshots and restores do not.
+// Not every part of the lock is used outside tests.
 #[allow(dead_code)]
 pub(crate) mod lock;
 pub mod paths;
 pub(crate) mod progress;
 mod restore;
+mod retention;
 pub mod root;
+mod root_move;
 pub mod save_path;
 mod snapshot;
 pub mod walk;
@@ -63,6 +66,7 @@ pub use self::confirm::{
     BackupConfirmRequest, BackupConfirmer, MAX_SHOWN_DELETES, RestoreConfirmInfo,
     SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
 };
+pub(crate) use self::gc::{EVERY as DAILY_EVERY, FIRST_RUN as DAILY_FIRST_RUN};
 use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
 pub(crate) use self::restore::RestoreShared;
 pub use self::restore::{
@@ -70,6 +74,7 @@ pub use self::restore::{
     RestoringGames,
 };
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
+pub use self::root_move::{RootChangeOutcome, RootRejectReason};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
 pub use self::snapshot::{
     FILES_PAGE, MAX_NOTE_CHARS, Snapshot, SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
@@ -116,6 +121,10 @@ pub enum BackupFailure {
     WriteFailed,
     /// The snapshot does not exist.
     SnapshotNotFound,
+    /// The folder picked as the new backups root failed a check; the details name the reason.
+    RootRejected,
+    /// Moving the blobs to a new root failed; the old root stays in use.
+    MoveFailed,
 }
 
 impl BackupFailure {
@@ -136,6 +145,8 @@ impl BackupFailure {
             Self::RootUnavailable => "root_unavailable",
             Self::WriteFailed => "write_failed",
             Self::SnapshotNotFound => "snapshot_not_found",
+            Self::RootRejected => "root_rejected",
+            Self::MoveFailed => "move_failed",
         }
     }
 
@@ -160,6 +171,8 @@ impl BackupFailure {
             }
             Self::WriteFailed => "A file could not be written",
             Self::SnapshotNotFound => "Snapshot not found",
+            Self::RootRejected => "This folder cannot hold the save backups",
+            Self::MoveFailed => "The save backups could not be moved. They stay in the old folder",
         }
     }
 }
@@ -351,6 +364,8 @@ pub struct Backups {
     auto: Arc<StdMutex<Option<tokio::task::JoinHandle<()>>>>,
     /// What restores share with the tracker and the launcher ([`restore`]).
     restore: RestoreShared,
+    /// The daily retention and GC job, and test hooks ([`gc`]).
+    maintenance: Arc<gc::Maintenance>,
 }
 
 impl Backups {
@@ -369,6 +384,7 @@ impl Backups {
             stop: Arc::new(AtomicBool::new(false)),
             auto: Arc::default(),
             restore,
+            maintenance: Arc::default(),
         }
     }
 

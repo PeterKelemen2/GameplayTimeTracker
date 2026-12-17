@@ -58,6 +58,7 @@
     "allow-backups-config-update",
     "allow-backups-config-clear",
     "allow-backups-root-get",
+    "allow-backups-root-change-via-picker",
     "allow-backups-snapshots-list",
     "allow-backups-snapshot-files",
     "allow-backups-snapshot-create",

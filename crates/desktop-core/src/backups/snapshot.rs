@@ -68,7 +68,7 @@ impl SnapshotTrigger {
         }
     }
 
-    fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         match text {
             "auto" => Self::Auto,
             "pre_restore" => Self::PreRestore,
@@ -710,7 +710,7 @@ impl Backups {
     /// same as the game's newest one. Always sends the last `backup-progress` event.
     async fn create_locked(
         &self,
-        _guard: &OperationGuard,
+        guard: &OperationGuard,
         request: Request,
     ) -> CoreResult<Option<SnapshotCreated>> {
         let progress = Progress::new(
@@ -723,6 +723,11 @@ impl Backups {
         let created = result?;
         if created.is_some() {
             self.emit_changed(request.game_id);
+            // A pre-restore snapshot leaves retention to the restore, which may still read the
+            // blobs of the snapshot it restores.
+            if request.trigger != SnapshotTrigger::PreRestore {
+                self.retention_after_snapshot(guard, request.game_id).await;
+            }
         }
         Ok(created)
     }
@@ -764,6 +769,8 @@ impl Backups {
             tracing::info!(game_id = %request.game_id, "the saves did not change; no auto snapshot");
             return Ok(None);
         }
+        #[cfg(test)]
+        self.pause_before_insert().await;
         let snapshot = insert_snapshot(&self.pool, request, &captured).await?;
         tracing::info!(
             game_id = %request.game_id,
@@ -872,6 +879,10 @@ impl Backups {
             return Ok(SnapshotDeleteOutcome::Declined);
         }
         self.snapshot_delete_unconfirmed(id).await?;
+        // GC step 1 (ADR 0029) waits for the root lock in the background, so the delete does
+        // not wait for a snapshot that runs.
+        let backups = self.clone();
+        tokio::spawn(async move { backups.gc_db().await });
         Ok(SnapshotDeleteOutcome::Deleted)
     }
 

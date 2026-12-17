@@ -226,3 +226,34 @@ pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> Ba
         cancel: "Cancel".to_owned(),
     }
 }
+
+/// The confirmation of `backups_root_change_via_picker` ([ADR 0030] § Moving the root): from,
+/// to, and the number and size of the blobs. The approve button is **Move**. The paths come from
+/// the core and the native picker; they are shown with [`escape_hidden`].
+///
+/// [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
+#[must_use]
+pub fn root_move_confirm_request(
+    from: &str,
+    to: &str,
+    blob_count: u64,
+    blob_bytes: u64,
+) -> BackupConfirmRequest {
+    let lines = [
+        "Every backed-up file is copied to the new folder, into a blobs folder inside it. When \
+         all of them are there, the new folder is used, and the copies in the old folder are \
+         deleted. The new drive needs free space for all of them."
+            .to_owned(),
+        String::new(),
+        format!("Files: {blob_count}"),
+        format!("Size: {}", size_text(blob_bytes)),
+        format!("From: {}", escape_hidden(from)),
+        format!("To: {}", escape_hidden(to)),
+    ];
+    BackupConfirmRequest {
+        title: "Move the save backups?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Move".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}

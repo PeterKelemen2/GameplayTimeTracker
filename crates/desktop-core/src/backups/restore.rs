@@ -989,6 +989,12 @@ impl Backups {
             exact,
             "snapshot restored"
         );
+        // The pre-restore snapshot is a new snapshot: apply the game's retention now, as after
+        // any snapshot (ADR 0029). Not before the write: retention could then delete the snapshot
+        // that is being restored, and GC its blobs.
+        if pre_restore.is_some() {
+            self.retention_after_snapshot(&guard, game_id).await;
+        }
         drop(guard);
         Ok(RestoreOutcome::Restored(RestoreSummary {
             files_written: done.written,

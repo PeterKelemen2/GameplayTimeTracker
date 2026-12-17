@@ -339,7 +339,7 @@ fn create_new_private(path: &Path) -> io::Result<File> {
 
 /// `fsync`s the folder `path` after a rename in it, on Unix. Best effort: the blob is already
 /// complete on disk.
-fn sync_folder(path: &Path) {
+pub(crate) fn sync_folder(path: &Path) {
     #[cfg(unix)]
     if let Err(error) = File::open(path).and_then(|folder| folder.sync_all()) {
         tracing::debug!(%error, "cannot fsync a folder of the blob store");

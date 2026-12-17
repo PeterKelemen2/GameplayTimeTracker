@@ -1195,7 +1195,10 @@ UI shows it as one sentence:
   deletes them.
 - The newest snapshot of a game is never deleted by retention, whatever the policy says.
 - The policies run after each new snapshot (for that game) and in a daily job (about 10 minutes after start, then
-  every 24 hours). The decision is a pure function.
+  every 24 hours). The decision is a pure function. The daily job covers soft-deleted games too. A game without a
+  config (after `backups_config_clear`) has no policies, so retention deletes none of its snapshots. A `pre_restore`
+  snapshot runs no retention at once: the restore may still read the blobs of the snapshot it restores, so it
+  leaves retention to its own end or to the daily job.
 - Blobs that no snapshot references are garbage-collected afterwards, under the backups-root lock (see
   [Creating a snapshot](#creating-a-snapshot)). The daily run also deletes old `.tmp` files and blob files without a
   row.
@@ -1206,7 +1209,11 @@ The root is internal state, not a setting ([ADR 0030]). `backups_root_change_via
 picker, checks the folder (not a link, an empty or absent `blobs/`, not inside the old root or GTT's data, not near a
 save path), asks in a native dialog with the size, and copies every blob to the new root under the lock. Only then
 does it write the new root, and it deletes the old blobs last. A failure before that write deletes the copies and
-keeps the old root (`backups.move_failed`). A chosen root that is missing (an unplugged drive) makes snapshots and
+keeps the old root (`backups.move_failed`, with a reason such as `blob_corrupt` when a blob of the old store is
+damaged). A refused folder is `backups.root_rejected` with a reason: `invalid_path`, `not_folder`, `link`, `root`,
+`system_folder`, `blobs_not_empty`, `current_root`, `gtt_data` or `save_path`. The command returns `null` (cancelled),
+`{ outcome: "declined" }` or `{ outcome: "moved", root, left_behind }`; it sends `backup-progress` (operation `move`)
+and no other event. A chosen root that is missing (an unplugged drive) makes snapshots and
 restores fail with `backups.root_unavailable`; the core creates nothing in its place.
 
 ### Deleted games

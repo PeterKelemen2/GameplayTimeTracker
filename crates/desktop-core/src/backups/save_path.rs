@@ -362,3 +362,60 @@ fn is_wine_prefix_folder(path: &Parts) -> bool {
         }
     })
 }
+
+/// Whether `path` is a file-system or drive root, or a system folder by the rules of
+/// [`check_save_path`]: the checks that a new backups root must pass too ([ADR 0030] § Moving
+/// the root). `None` when it is neither; an invalid path is [`SavePathError::Invalid`].
+///
+/// [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
+pub(crate) fn root_or_system_folder(
+    path: &str,
+    known: &KnownFolders,
+) -> Result<Option<SavePathReason>, SavePathError> {
+    let platform = known.platform;
+    let parse = |text: &str| Parts::parse(text, platform);
+    let path = parse(path).ok_or(SavePathError::Invalid)?;
+    if path.is_root(platform) {
+        return Ok(Some(SavePathReason::Root));
+    }
+    let home = known.home.as_deref().and_then(parse);
+    let inside_home = home.as_ref().is_some_and(|home| path.is_within(home));
+    let system = match platform {
+        Platform::Unix => LINUX_SYSTEM_FOLDERS
+            .iter()
+            .filter_map(|t| parse(t))
+            .any(|folder| path.is_within(&folder)),
+        Platform::Windows => known
+            .windows_folder
+            .as_deref()
+            .and_then(parse)
+            .is_some_and(|folder| path.is_within(&folder)),
+    };
+    Ok((system && !inside_home).then_some(SavePathReason::SystemFolder))
+}
+
+/// How two absolute paths relate, compared as text by the rules of [`check_save_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Relation {
+    Same,
+    /// The first is inside the second.
+    Inside,
+    /// The first contains the second.
+    Contains,
+    Apart,
+}
+
+/// How `a` relates to `b`. `None` when either is no valid absolute path.
+pub(crate) fn relation(a: &str, b: &str, platform: Platform) -> Option<Relation> {
+    let a = Parts::parse(a, platform)?;
+    let b = Parts::parse(b, platform)?;
+    Some(if a == b {
+        Relation::Same
+    } else if a.is_within(&b) {
+        Relation::Inside
+    } else if b.is_within(&a) {
+        Relation::Contains
+    } else {
+        Relation::Apart
+    })
+}

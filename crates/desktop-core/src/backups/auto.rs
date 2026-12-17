@@ -38,6 +38,7 @@ impl Backups {
     /// nothing is written to the database.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.maintenance.stop();
         if let Some(task) = self
             .auto
             .lock()

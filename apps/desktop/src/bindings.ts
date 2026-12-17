@@ -216,6 +216,16 @@ export const commands = {
 	/** The backups root: its path, whether it is the default, and whether it is there now (ADR 0030). */
 	backupsRootGet: (options?: InvokeOptions) => typedError<BackupsRootInfo, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_root_get", undefined, options)),
 	/**
+	 * Moves the save backups to another folder (ADR 0030): a native folder picker, the core's
+	 * checks, then a native confirmation with the size, then the copy under the root lock. Returns
+	 * `null` when the user cancels the picker or another native dialog is open, `declined` when the
+	 * user does not confirm, and `moved` with the new root and the number of old files left behind.
+	 * `backups.root_rejected` (with a reason) for a folder that fails a check, and
+	 * `backups.move_failed` when the copy fails; the old folder then stays in use. Progress goes out
+	 * as `backup-progress` (operation `move`). The page sends no path (ADR 0014).
+	 */
+	backupsRootChangeViaPicker: (options?: InvokeOptions) => typedError<RootChangeOutcome | null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_root_change_via_picker", undefined, options)),
+	/**
 	 * A game's snapshots, newest first (ADR 0028 § IPC and events). A soft-deleted game's snapshots
 	 * are listed too.
 	 */
@@ -1496,6 +1506,15 @@ export type RestoreSummary_Serialize = {
 	 */
 	pre_restore_snapshot_id: SnapshotId | null,
 };
+
+/**  What `backups_root_change_via_picker` did. `null` (cancelled) is the shell's. */
+export type RootChangeOutcome = 
+/**  The blobs are in the new root, and it is in use. */
+{ outcome: "moved"; root: BackupsRootInfo; 
+/**  Blob files of the old root that could not be deleted. */
+left_behind: number } | 
+/**  The user declined, or the dialog could not open. Nothing changed. */
+{ outcome: "declined" };
 
 /**  A secret as the webview sends it, once, to be stored: a plain string. The core validates it. */
 export type SecretInput = string;

@@ -849,8 +849,13 @@ async fn deleting_a_snapshot_asks_first() {
     assert_eq!(outcome, SnapshotDeleteOutcome::Deleted);
     assert_eq!(count_snapshots(&core, game).await, 0);
     assert_eq!(changed(&mut rx), [game]);
-    // The blob stays for garbage collection.
-    assert_eq!(blob_rows(&core).await, 1);
+    // Garbage collection removes the blob in the background, after the delete (ADR 0029).
+    let mut tries = 0;
+    while blob_rows(&core).await != 0 {
+        tries += 1;
+        assert!(tries < 200, "the background GC did not remove the blob");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 
     let asked = answers.asked.lock().expect("lock").clone();
     assert_eq!(asked.len(), 2);

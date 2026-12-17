@@ -4,11 +4,14 @@
 
 mod blobs;
 mod config;
+mod gc;
 mod lock;
 mod paths;
 mod picked;
 mod restore;
+mod retention;
 mod root;
+mod root_move;
 mod save_path;
 mod snapshot;
 

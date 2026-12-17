@@ -13,8 +13,9 @@
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
 //! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`],
-//! [`transfer_import_via_picker`], [`legacy_import_via_picker`] (a folder) and
-//! [`backups_config_set_save_path_via_picker`] (a folder).
+//! [`transfer_import_via_picker`], [`legacy_import_via_picker`] (a folder),
+//! [`backups_config_set_save_path_via_picker`] (a folder) and
+//! [`backups_root_change_via_picker`] (a folder).
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -38,8 +39,8 @@ use std::collections::BTreeMap;
 use desktop_core::Core;
 use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
 use desktop_core::backups::{
-    BackupConfig, BackupConfigPatch, BackupsRootInfo, RestoreOutcome, RestorePreview, Snapshot,
-    SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
+    BackupConfig, BackupConfigPatch, BackupsRootInfo, RestoreOutcome, RestorePreview,
+    RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -124,6 +125,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_config_update,
         backups_config_clear,
         backups_root_get,
+        backups_root_change_via_picker,
         backups_snapshots_list,
         backups_snapshot_files,
         backups_snapshot_create,
@@ -775,6 +777,40 @@ pub(crate) async fn backups_config_clear(core: State<'_, Core>, game_id: GameId)
 #[tauri::command]
 pub(crate) async fn backups_root_get(core: State<'_, Core>) -> IpcResult<BackupsRootInfo> {
     ipc(core.backups().root_get().await)
+}
+
+/// The title of the backups root picker.
+const BACKUPS_ROOT_PICKER_TITLE: &str = "Choose a folder for the save backups";
+
+/// Moves the save backups to another folder (ADR 0030): a native folder picker, the core's
+/// checks, then a native confirmation with the size, then the copy under the root lock. Returns
+/// `null` when the user cancels the picker or another native dialog is open, `declined` when the
+/// user does not confirm, and `moved` with the new root and the number of old files left behind.
+/// `backups.root_rejected` (with a reason) for a folder that fails a check, and
+/// `backups.move_failed` when the copy fails; the old folder then stays in use. Progress goes out
+/// as `backup-progress` (operation `move`). The page sends no path (ADR 0014).
+#[tauri::command]
+pub(crate) async fn backups_root_change_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<Option<RootChangeOutcome>> {
+    let current = ipc(core.backups().root_get().await)?;
+    // The slot stays claimed from the picker through the confirmation.
+    let Some(slot) = crate::picker::begin() else {
+        return Ok(None);
+    };
+    let start = Some(std::path::PathBuf::from(current.path)).filter(|folder| folder.is_dir());
+    let Some(folder) =
+        crate::picker::pick_folder(&window, BACKUPS_ROOT_PICKER_TITLE, start, &slot).await
+    else {
+        return Ok(None);
+    };
+    let confirmer = crate::confirm::NativeSlotBackupConfirmer::new(window, &slot);
+    ipc(core
+        .backups()
+        .root_change(&folder, &confirmer)
+        .await
+        .map(Some))
 }
 
 /// A game's snapshots, newest first (ADR 0028 § IPC and events). A soft-deleted game's snapshots

@@ -476,3 +476,49 @@ impl desktop_core::backups::BackupConfirmer for NativeBackupConfirmer {
         }
     }
 }
+
+/// The root move's confirmation ([ADR 0030]), as [`NativeBackupConfirmer`] shows it, but inside a
+/// dialog slot that the command already holds: `backups_root_change_via_picker` keeps the one
+/// native-dialog slot from its folder picker through this dialog.
+///
+/// [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
+pub(crate) struct NativeSlotBackupConfirmer<'a> {
+    window: WebviewWindow<Wry>,
+    _slot: &'a crate::picker::OpenGuard,
+}
+
+impl<'a> NativeSlotBackupConfirmer<'a> {
+    pub(crate) const fn new(
+        window: WebviewWindow<Wry>,
+        slot: &'a crate::picker::OpenGuard,
+    ) -> Self {
+        Self {
+            window,
+            _slot: slot,
+        }
+    }
+}
+
+impl desktop_core::backups::BackupConfirmer for NativeSlotBackupConfirmer<'_> {
+    async fn confirm(&self, request: &desktop_core::backups::BackupConfirmRequest) -> Confirmation {
+        let approve = request.approve.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .dialog()
+            .message(shown_import_text(&request.message))
+            .title(shown_import_text(&request.title))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                request.approve.clone(),
+                request.cancel.clone(),
+            ))
+            .parent(&self.window)
+            .show_with_result(move |result| {
+                let _ = tx.send(result);
+            });
+        match rx.await {
+            Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
+            _ => Confirmation::Declined,
+        }
+    }
+}

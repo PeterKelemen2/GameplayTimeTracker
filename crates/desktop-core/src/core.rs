@@ -302,6 +302,8 @@ impl Core {
         );
         // Auto snapshots follow `session-ended` from now on (ADR 0028 § Triggers).
         backups.start_auto();
+        // Retention and GC for every game, daily (ADR 0029 § When the policies run).
+        backups.start_daily(crate::backups::DAILY_FIRST_RUN, crate::backups::DAILY_EVERY);
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {

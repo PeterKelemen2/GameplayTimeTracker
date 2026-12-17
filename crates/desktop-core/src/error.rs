@@ -738,6 +738,8 @@ mod tests {
                 BackupFailure::SnapshotNotFound,
                 "backups.snapshot_not_found",
             ),
+            (BackupFailure::RootRejected, "backups.root_rejected"),
+            (BackupFailure::MoveFailed, "backups.move_failed"),
         ] {
             cases.push((CoreError::from(failure), code));
         }
