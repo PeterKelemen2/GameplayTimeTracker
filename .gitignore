@@ -35,3 +35,7 @@ Thumbs.db
 
 # Output of scripts/wine-process-probe.sh
 scripts/probe-output/
+
+# The example compose file reads its secrets and Caddyfile from here (docker/compose.example.yml)
+/docker/secrets/
+/docker/Caddyfile

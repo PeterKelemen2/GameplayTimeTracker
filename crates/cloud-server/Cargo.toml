@@ -26,7 +26,8 @@ sqlx = { workspace = true, features = ["postgres", "time"] }
 subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio = { workspace = true, features = ["net"] }
+# `io-util`: the healthcheck reads and writes a plain TCP stream.
+tokio = { workspace = true, features = ["net", "io-util"] }
 tower-http = { workspace = true, features = ["trace"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

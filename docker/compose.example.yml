@@ -1,0 +1,129 @@
+# GTT Cloud with a TLS proxy and Postgres (docs/architecture/cloud.md § Deployment, ADR 0040).
+# An example: read it, then change the domain and the addresses to fit your host.
+#
+# The project publishes no image yet: `build:` below builds it from this repository.
+#
+# Set up, from this folder (docker/):
+#
+#   1. Create the two secrets. The folder stays private to you. The files are readable by every user
+#      of the host, because the server runs as user 65532, not as you, and reads its file through a
+#      bind mount that keeps the owner and mode of the host file. Both files hold the same password.
+#      It is hex, so it needs no escaping inside the URL.
+#
+#        mkdir secrets && chmod 700 secrets
+#        pw=$(openssl rand -hex 32)
+#        printf '%s' "$pw" > secrets/postgres_password
+#        printf 'postgres://gtt:%s@db:5432/gtt' "$pw" > secrets/gtt_database_url
+#        chmod 644 secrets/*
+#
+#      gtt_database_url is postgres://gtt:<password>@db:5432/gtt. If you write it by hand, the
+#      password must be the same as in postgres_password, and a character such as / @ or : in it must
+#      be percent-encoded. Postgres sets the password once, when it creates the database. Changing the
+#      secret files later does not change the password inside an existing database.
+#
+#   2. Name your domain: copy Caddyfile.example to Caddyfile and edit it, then set GTT_PUBLIC_URL
+#      below to the same address.
+#
+#   3. Start it:
+#
+#        docker compose -f compose.example.yml up -d --build
+#
+#   4. No user exists yet, so the server logs a one-time link to create the first admin. It works for
+#      one hour. (Or set GTT_BOOTSTRAP_ADMIN_EMAIL and GTT_BOOTSTRAP_ADMIN_PASSWORD_FILE.)
+#
+#        docker compose -f compose.example.yml logs gtt | grep setup
+#
+# Back up two things together: the database (`pg_dump`) and the gtt-data volume.
+name: gtt-cloud
+
+services:
+  proxy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Keep the certificates, or Caddy asks for new ones at every start and runs into rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        # A fixed address, so that GTT_TRUSTED_PROXIES below can name this one container.
+        ipv4_address: 172.30.0.10
+    depends_on:
+      gtt:
+        condition: service_healthy
+
+  gtt:
+    # No image is published yet: Compose builds it from this repository (the context is the
+    # repository root, one folder up) and names it gtt-cloud:local.
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gtt-cloud:local
+    restart: unless-stopped
+    environment:
+      GTT_DATABASE_URL_FILE: /run/secrets/gtt_database_url
+      # The address that users open, with no path.
+      GTT_PUBLIC_URL: https://gtt.example.com
+      # The proxy only, never a whole Docker range. It tells the server the client's address.
+      GTT_TRUSTED_PROXIES: 172.30.0.10/32
+      # The image sets GTT_BIND (0.0.0.0:8080) and GTT_DATA_DIR (/data).
+    secrets:
+      - gtt_database_url
+    volumes:
+      - gtt-data:/data
+    networks:
+      - edge
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+    # No published port: only the proxy reaches the server, over the edge network. Without a proxy
+    # (plain HTTP on a LAN), add `ports: ['8080:8080']` and remove GTT_TRUSTED_PROXIES.
+
+  db:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gtt
+      POSTGRES_DB: gtt
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - gtt-db:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      # -h 127.0.0.1: the temporary server that the first start runs listens on a socket only. Without
+      # it the check passes too early, and the server fails to connect.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U gtt -d gtt']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  gtt_database_url:
+    file: ./secrets/gtt_database_url
+
+networks:
+  edge:
+    ipam:
+      config:
+        # Change this and the two addresses above if the range clashes with a network you have.
+        - subnet: 172.30.0.0/24
+  backend:
+    # The database has no route to the outside.
+    internal: true
+
+volumes:
+  gtt-data:
+  gtt-db:
+  caddy-data:
+  caddy-config:

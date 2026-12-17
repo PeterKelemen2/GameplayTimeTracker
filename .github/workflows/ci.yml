@@ -96,7 +96,8 @@ jobs:
               - 'crates/protocol/**'
               - 'crates/sgdb/**'
 
-            # The cloud server binary with the cloud UI embedded in it.
+            # The cloud server binary with the cloud UI embedded in it, and the Docker image that holds
+            # it. The docker job builds the image from docker/Dockerfile.
             cloud:
               - *rust-config
               - *js-config
@@ -106,6 +107,8 @@ jobs:
               - 'crates/cloud-server/**'
               - 'crates/protocol/**'
               - 'crates/sgdb/**'
+              - 'docker/**'
+              - '.dockerignore'
 
   rust:
     needs: changes
@@ -377,10 +380,123 @@ jobs:
             echo "OK $path"
           done
 
+  # Builds the image of docker/Dockerfile and runs it against a real Postgres, to prove that the
+  # Dockerfile works (ADR 0040). The project publishes no image: no registry login, no push.
+  docker:
+    needs: changes
+    if: needs.changes.outputs.cloud == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # The server needs its database to start and to answer /healthz. Same image and test-only
+    # credentials as the cloud job.
+    services:
+      postgres:
+        image: postgres:17.12-bookworm
+        env:
+          POSTGRES_USER: gtt_test
+          POSTGRES_PASSWORD: gtt_test # test-only
+          POSTGRES_DB: gtt_test
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U gtt_test -d gtt_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      # No build record artifact: nothing needs to download it.
+      DOCKER_BUILD_RECORD_UPLOAD: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The default Docker builder cannot export the Actions cache. This one can.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The cache keeps the image layers. The cargo cache mounts of the Dockerfile are not part of
+      # it, so a change to the Rust code compiles the dependencies again.
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: gtt-cloud:ci
+          push: false
+          load: true
+          # The image is only loaded, so it needs no attestation.
+          provenance: false
+          cache-from: type=gha
+          # A pull request from a fork may read the cache but does not write it.
+          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=gha,mode=max' || '' }}
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          image=gtt-cloud:ci
+          name=gtt-cloud-smoke
+          base=http://127.0.0.1:8080
+
+          user=$(docker image inspect --format '{{.Config.User}}' "$image")
+          if [ "$user" != '65532:65532' ]; then
+            echo "The image runs as '$user', not as 65532:65532."
+            exit 1
+          fi
+
+          # Nothing listens in a new container, so the healthcheck must fail with exit code 1
+          # (not 125, which is Docker's own error) and say why.
+          code=0
+          docker run --rm "$image" healthcheck 2>"$RUNNER_TEMP/healthcheck.err" || code=$?
+          cat "$RUNNER_TEMP/healthcheck.err"
+          if [ "$code" -ne 1 ] || ! grep -q '^healthcheck failed: ' "$RUNNER_TEMP/healthcheck.err"; then
+            echo "The healthcheck exited with $code; it should fail with exit code 1 and a message."
+            exit 1
+          fi
+
+          # The host network: the container reaches the Postgres service on 127.0.0.1, as the cloud job does.
+          docker run -d --name "$name" --network host \
+            -e GTT_DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test \
+            "$image" >/dev/null
+
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo '--- container log ---'
+              docker logs "$name" || true
+            fi
+            docker rm --force "$name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # The HEALTHCHECK of the image decides. Wait up to 90 seconds for healthy.
+          health=starting
+          for _ in $(seq 1 90); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
+            [ "$health" = starting ] || break
+            [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] || { echo 'The container exited early.'; exit 1; }
+            sleep 1
+          done
+          if [ "$health" != healthy ]; then
+            echo "The container is $health, not healthy."
+            exit 1
+          fi
+          curl -fsS --max-time 2 "$base/healthz" >/dev/null
+
+          # The index page, and an unknown path that the client-side router handles.
+          for path in / /some/spa/path; do
+            body=$(curl -fsS --max-time 5 "$base$path")
+            if ! grep -q '<div id="app"' <<<"$body"; then
+              echo "No <div id=\"app\"> in the response for $path:"
+              echo "$body"
+              exit 1
+            fi
+            echo "OK $path"
+          done
+
   # The one required check for branch protection. A job that the path filter skipped counts as passed.
   ci-ok:
     if: always()
-    needs: [changes, rust, web, tauri, cloud]
+    needs: [changes, rust, web, tauri, cloud, docker]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

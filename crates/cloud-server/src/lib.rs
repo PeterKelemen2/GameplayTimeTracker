@@ -1,7 +1,7 @@
 //! Cloud server: auth, RBAC, storage, sync API, presence, SGDB proxy, and the web UI.
 //!
 //! [`Config`] reads the settings, [`db`] opens the pool and runs the migrations, and [`app`] builds the router.
-//! `main.rs` puts them together.
+//! `main.rs` puts them together. [`healthcheck`] is the check that the `healthcheck` subcommand runs.
 
 pub mod api;
 pub mod assets;
@@ -13,6 +13,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod healthcheck;
 pub mod invites;
 pub mod request_context;
 pub mod settings;

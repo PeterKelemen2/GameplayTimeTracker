@@ -17,7 +17,8 @@
 //! - A secret given both plainly and as `_FILE` is an error. A `_FILE` value loses one trailing `\n` or `\r\n`.
 //! - An invalid value is a [`ConfigError`] that names the variable. Errors and `Debug` output never contain a secret.
 //!
-//! [`Config::from_lookup`] reads from any source, so the tests do not touch the process environment.
+//! [`Config::from_lookup`] reads from any source, so the tests do not touch the process environment. [`bind_from_env`]
+//! reads `GTT_BIND` alone, for the healthcheck.
 //!
 //! [cloud.md § Configuration]: ../../../docs/architecture/cloud.md#configuration
 
@@ -152,14 +153,7 @@ fn invalid(name: &'static str, reason: impl Into<String>) -> ConfigError {
 impl Config {
     /// Reads the process environment and the `_FILE` files it names.
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(
-            |name| match env::var(name) {
-                Ok(value) => Ok(Some(value)),
-                Err(env::VarError::NotPresent) => Ok(None),
-                Err(env::VarError::NotUnicode(_)) => Err(ConfigError::NotUnicode(name)),
-            },
-            |path| fs::read_to_string(path),
-        )
+        Self::from_lookup(env_var, |path| fs::read_to_string(path))
     }
 
     /// Reads the variables through `var` and the `_FILE` files through `read_file`.
@@ -169,15 +163,7 @@ impl Config {
     ) -> Result<Self, ConfigError> {
         let source = Source { var, read_file };
 
-        let bind = match source.get(BIND)? {
-            None => DEFAULT_BIND,
-            Some(value) => value.parse().map_err(|_| {
-                invalid(
-                    BIND,
-                    format!("`{value}` is not an IP address and port, such as {DEFAULT_BIND}"),
-                )
-            })?,
-        };
+        let bind = source.bind()?;
 
         let database = source
             .secret(DATABASE_URL, DATABASE_URL_FILE)?
@@ -233,6 +219,24 @@ impl Config {
     }
 }
 
+/// Reads only `GTT_BIND` from the process environment. The healthcheck uses it: it must work with no database URL,
+/// and a broken `GTT_DATABASE_URL_FILE` is not its business.
+pub fn bind_from_env() -> Result<SocketAddr, ConfigError> {
+    Source {
+        var: env_var,
+        read_file: |path: &Path| fs::read_to_string(path),
+    }
+    .bind()
+}
+
+fn env_var(name: &'static str) -> Result<Option<String>, ConfigError> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::NotUnicode(name)),
+    }
+}
+
 struct Source<V, R> {
     var: V,
     read_file: R,
@@ -246,6 +250,19 @@ where
     /// The value of `name`. Empty counts as unset.
     fn get(&self, name: &'static str) -> Result<Option<String>, ConfigError> {
         Ok((self.var)(name)?.filter(|value| !value.is_empty()))
+    }
+
+    /// `GTT_BIND`, or the default.
+    fn bind(&self) -> Result<SocketAddr, ConfigError> {
+        match self.get(BIND)? {
+            None => Ok(DEFAULT_BIND),
+            Some(value) => value.parse().map_err(|_| {
+                invalid(
+                    BIND,
+                    format!("`{value}` is not an IP address and port, such as {DEFAULT_BIND}"),
+                )
+            }),
+        }
     }
 
     /// A secret, from `plain` or from the file that `file` names. Never both.
@@ -475,6 +492,27 @@ mod tests {
 
         let config = parse_db(&[(BIND, "[::]:8080")]).unwrap();
         assert_eq!(config.bind.port(), 8080);
+    }
+
+    #[test]
+    fn the_bind_is_read_without_the_other_settings() {
+        let bind_of = |value: Option<&'static str>| {
+            Source {
+                var: |name: &'static str| -> Result<Option<String>, ConfigError> {
+                    Ok(value.filter(|_| name == BIND).map(str::to_owned))
+                },
+                read_file: |_: &Path| -> io::Result<String> { unreachable!("no file is read") },
+            }
+            .bind()
+        };
+        assert_eq!(bind_of(None).unwrap(), DEFAULT_BIND);
+        assert_eq!(bind_of(Some("")).unwrap(), DEFAULT_BIND);
+        assert_eq!(
+            bind_of(Some("[::1]:9000")).unwrap(),
+            "[::1]:9000".parse().unwrap()
+        );
+        let text = bind_of(Some("localhost")).unwrap_err().to_string();
+        assert!(text.starts_with(BIND), "{text}");
     }
 
     #[test]

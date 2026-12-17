@@ -631,59 +631,116 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 
 ## Deployment
 
-The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]).
+The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). The file below is
+`docker/compose.example.yml` without its comments. The real file has them, and its header lists the set-up steps (the
+secret files, the Caddyfile, the first admin).
 
 ```yaml
-# docker/compose.example.yml
+name: gtt-cloud
+
 services:
   proxy:
-    image: caddy:2                        # terminates TLS; docker/Caddyfile.example: reverse_proxy gtt:8080
-    ports: [ "80:80", "443:443" ]
-    networks: { edge: { ipv4_address: 172.30.0.10 } }
+    image: caddy:2.11.9 # terminates TLS; docker/Caddyfile.example: reverse_proxy gtt:8080
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: 172.30.0.10
+    depends_on:
+      gtt:
+        condition: service_healthy
+
   gtt:
-    # No published image yet: build it yourself from this repository.
-    build: { context: .., dockerfile: docker/Dockerfile }
+    # No published image yet: Compose builds it from this repository.
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     image: gtt-cloud:local
+    restart: unless-stopped
     environment:
       GTT_DATABASE_URL_FILE: /run/secrets/gtt_database_url
       GTT_PUBLIC_URL: https://gtt.example.com
-      GTT_DATA_DIR: /data                 # used from M7
       GTT_TRUSTED_PROXIES: 172.30.0.10/32 # the proxy only, never a whole Docker range
-      # GTT_SGDB_API_KEY_FILE: /run/secrets/sgdb_api_key
-    secrets: [ gtt_database_url ]
-    volumes: [ "gtt-data:/data" ]
-    networks: [ edge, backend ]
-    depends_on: [ db ]
+      # The image sets GTT_BIND (0.0.0.0:8080) and GTT_DATA_DIR (/data).
+    secrets:
+      - gtt_database_url
+    volumes:
+      - gtt-data:/data
+    networks:
+      - edge
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
     # No published port: only the proxy reaches it.
+
   db:
     image: postgres:17.12-bookworm
+    restart: unless-stopped
     environment:
       POSTGRES_USER: gtt
       POSTGRES_DB: gtt
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-    secrets: [ postgres_password ]
-    volumes: [ "gtt-db:/var/lib/postgresql/data" ]
-    networks: [ backend ]
+    secrets:
+      - postgres_password
+    volumes:
+      - gtt-db:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U gtt -d gtt']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 secrets:
-  postgres_password: { file: ./secrets/postgres_password }
-  gtt_database_url: { file: ./secrets/gtt_database_url }
+  postgres_password:
+    file: ./secrets/postgres_password
+  gtt_database_url:
+    file: ./secrets/gtt_database_url
+
 networks:
-  edge: { ipam: { config: [ { subnet: 172.30.0.0/24 } ] } }
-  backend: { internal: true }             # the database has no route outside
-volumes: { gtt-data: {}, gtt-db: {} }
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  backend:
+    internal: true # the database has no route outside
+
+volumes:
+  gtt-data:
+  gtt-db:
+  caddy-data:
+  caddy-config:
 ```
 
 - **Secrets.** Every secret setting (`GTT_DATABASE_URL`, `GTT_SGDB_API_KEY`, `GTT_BOOTSTRAP_ADMIN_PASSWORD`) also
   has a `_FILE` form, and the documentation uses that form. Plain environment variables show up in `docker inspect`
-  and in process listings. The example contains no default passwords, because people copy examples as they are.
+  and in process listings. The example contains no default passwords, because people copy examples as they are. The
+  compose file mounts each secret file from `docker/secrets/` by bind mount, so the file keeps the owner and mode that
+  it has on the host. The server runs as user 65532, not as the operator, so the files must be readable by every user
+  (`chmod 644`) while the folder stays private (`chmod 700`). The password is in two files: in
+  `postgres_password`, and inside the URL in `gtt_database_url` (`postgres://gtt:<password>@db:5432/gtt`). Use a hex
+  password (`openssl rand -hex 32`): it needs no escaping in the URL.
 - **Without a proxy** (plain HTTP on a LAN), publish `8080:8080` on `gtt` and leave `GTT_TRUSTED_PROXIES` unset.
 - **Image.** A multi-stage build: the web UI with node and pnpm, then `cloud-server` in release mode, then the runtime
-  image `gcr.io/distroless/cc-debian12:nonroot`, pinned by digest. It runs as the nonroot user (uid 65532), owns
-  `/data`, and exposes `8080`. It has no shell and no `curl`. CI builds the image to prove that it works, and pushes
-  nothing.
-- **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`: the subcommand sends
-  `GET http://127.0.0.1:<port of GTT_BIND>/healthz` with a short timeout and exits with 0 or 1. Without arguments
-  (or with `serve`) the binary serves.
+  image `gcr.io/distroless/cc-debian12:nonroot`. All three base images are pinned by digest. It runs as the nonroot
+  user (uid 65532), owns `/data`, and exposes `8080`. It has no shell and no `curl`. The Dockerfile has no `VOLUME`
+  line: the server writes nothing to `/data` before M7, and `VOLUME` makes Docker create an anonymous volume at every
+  `docker run` without `-v`. A named volume that is first mounted on `/data` takes the owner of the image's
+  directory, so the server can write to it. CI builds the image, starts it against Postgres, and pushes nothing.
+- **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`: the subcommand reads `GTT_BIND` only (not the
+  database URL), connects to the loopback address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to
+  a specific bind address, sends `GET /healthz` and exits with 0 on a `200` status line, otherwise with 1 and one
+  line on stderr. The whole check has a 3 s limit. Without arguments (or with `serve`) the binary serves. An unknown
+  subcommand prints the usage and exits with 2.
 - **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
   lock, so several replicas can start at the same time safely ([ADR 0036]).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The

@@ -1,0 +1,6 @@
+# Copy this file to docker/Caddyfile and put your own domain on the first line (docker/compose.example.yml
+# mounts it). Caddy gets and renews the TLS certificate for the domain by itself. For that, a DNS record
+# must point the domain at this host, and ports 80 and 443 must be reachable from the internet.
+gtt.example.com {
+	reverse_proxy gtt:8080
+}

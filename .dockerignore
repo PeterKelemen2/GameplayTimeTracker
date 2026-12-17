@@ -1,0 +1,24 @@
+# The build context of docker/Dockerfile is the repository root. An allow list: everything is out
+# unless a line below puts it in, so a file such as .env or a local database can never reach the
+# image. When the Dockerfile needs another file, add it here.
+*
+
+# The Cargo workspace. It includes the Tauri crate: Cargo reads every member's manifest, although
+# `-p cloud-server` builds only the server and its dependencies.
+!Cargo.toml
+!Cargo.lock
+!crates
+!apps
+!packages
+
+# The pnpm workspace, for the web UI.
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+
+# Build output and installed packages inside the folders above. The image builds its own, and a
+# copy from the host (another OS, another toolchain) must never mix in.
+**/target
+**/node_modules
+**/dist

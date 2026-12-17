@@ -1,16 +1,82 @@
 //! The cloud server binary: reads the config from the environment, prepares the database and serves.
 //!
+//! ```text
+//! cloud-server [serve]      serve (the default)
+//! cloud-server healthcheck  GET /healthz on this server; exit 0 when it answers 200, otherwise 1 (ADR 0040)
+//! ```
+//!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{env, ffi::OsString, net::SocketAddr, process::ExitCode, sync::Arc};
 
 use anyhow::Context;
-use cloud_server::{AppState, Config, Embedded, Hasher, app, db, warn_about_config};
+use cloud_server::{
+    AppState, Config, Embedded, Hasher, app, config::bind_from_env, db, healthcheck,
+    warn_about_config,
+};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
+const USAGE: &str = "usage: cloud-server [serve | healthcheck]";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Serve,
+    Healthcheck,
+}
+
+/// Reads the command line without the program name. The error is the text for stderr.
+fn parse_command(mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
+    let command = match args.next() {
+        None => return Ok(Command::Serve),
+        Some(arg) if arg == "serve" => Command::Serve,
+        Some(arg) if arg == "healthcheck" => Command::Healthcheck,
+        Some(arg) => {
+            return Err(format!("cloud-server: unknown command {arg:?}\n{USAGE}"));
+        }
+    };
+    match args.next() {
+        None => Ok(command),
+        Some(arg) => Err(format!(
+            "cloud-server: unexpected argument {arg:?}\n{USAGE}"
+        )),
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> anyhow::Result<ExitCode> {
+    match parse_command(env::args_os().skip(1)) {
+        Ok(Command::Serve) => {
+            serve().await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Command::Healthcheck) => Ok(run_healthcheck().await),
+        Err(usage) => {
+            eprintln!("{usage}");
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+/// The Docker `HEALTHCHECK`. It reads `GTT_BIND` only: no database URL, no secret files. One line on stderr when
+/// the server is not healthy, nothing otherwise.
+async fn run_healthcheck() -> ExitCode {
+    let result = match bind_from_env() {
+        Ok(bind) => healthcheck::check(bind, healthcheck::TIMEOUT)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("healthcheck failed: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve() -> anyhow::Result<()> {
     // JSON lines on stdout.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
@@ -78,4 +144,39 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        parse_command(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn no_argument_or_serve_serves() {
+        assert_eq!(parse(&[]), Ok(Command::Serve));
+        assert_eq!(parse(&["serve"]), Ok(Command::Serve));
+    }
+
+    #[test]
+    fn healthcheck_is_a_command() {
+        assert_eq!(parse(&["healthcheck"]), Ok(Command::Healthcheck));
+    }
+
+    #[test]
+    fn anything_else_prints_the_usage() {
+        for args in [
+            &["help"][..],
+            &["--help"],
+            &["Serve"],
+            &["serve", "now"],
+            &["healthcheck", "--verbose"],
+            &[""],
+        ] {
+            let text = parse(args).unwrap_err();
+            assert!(text.contains(USAGE), "{args:?}: {text}");
+        }
+    }
 }
