@@ -1,20 +1,432 @@
-//! The hook points for the login, setup and registration rate limits of [ADR 0039].
+//! The login, setup and registration rate limits of [ADR 0039], in process, one set per replica.
 //!
-//! The handlers call these functions before any password hashing starts, and report the outcome of a login after it.
-//! They allow everything for now; the rate limiter fills them in. Keep the call sites where they are: the order
-//! "limit, then hash" is what makes a flood cheap to refuse.
+//! | Limit                    | Key                    | Rule                                                              |
+//! |--------------------------|------------------------|-------------------------------------------------------------------|
+//! | Login                    | client IP              | GCRA: 20 at once, then one more every 15 s (20 in 5 minutes)      |
+//! | Login failures           | (email, client IP)     | n ≥ 5 failures: `429` until 2^(n−5) s after the last one, ≤ 15 min |
+//! | Login failures           | email, across IPs      | n ≥ 10 failures in 15 minutes: each attempt waits `min(n−9, 5)` s  |
+//! | Setup, register          | client IP              | GCRA: 10 at once, then one more every 90 s (10 in 15 minutes)     |
+//!
+//! The handlers call [`before_login`] and [`before_account_creation`] before any password hashing starts, and
+//! [`after_login`] with the outcome. Keep the call sites where they are: the order "limit, then hash" is what makes a
+//! flood cheap to refuse.
+//!
+//! - The per-IP limits are keyed [`governor`] limiters. An IPv6 client is keyed by its /64, the block one host
+//!   usually gets, so a host cannot step around the limit by changing its address.
+//! - The failure counters are two small maps behind one mutex. They key emails by `sha256` of the normalized email,
+//!   so a key has a fixed size, whatever the request sent. Unknown emails count like known ones.
+//! - Memory stays bounded: [`Limits::prune`] runs every minute from [`spawn_pruner`] and drops what no longer
+//!   matters, and each failure map holds at most [`MAX_FAILURE_KEYS`] keys; a new key in a full map first drops the
+//!   oldest tenth.
+//! - Time comes from a [`Clock`], so the tests move time by hand and never sleep.
 //!
 //! [ADR 0039]: ../../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 
+use std::{
+    collections::{HashMap, VecDeque},
+    net::{IpAddr, Ipv6Addr},
+    num::NonZeroU32,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+use governor::{
+    Quota, RateLimiter, clock::Clock as _, middleware::NoOpMiddleware,
+    state::keyed::HashMapStateStore,
+};
+use sha2::{Digest, Sha256};
+
 use crate::{AppState, error::ApiError, request_context::RequestContext};
 
-/// Called before a login attempt is processed, with the normalized email. `Err` (for example
-/// [`ApiError::RateLimited`]) refuses the attempt before any hashing. It may also wait (the per-email delay).
+/// Login attempts per client IP: a burst of this many …
+pub const LOGIN_PER_IP_BURST: u32 = 20;
+/// … then one more each period: 20 in 5 minutes.
+pub const LOGIN_PER_IP_PERIOD: Duration = Duration::from_secs(15);
+/// Setup and registration requests per client IP: a burst of this many …
+pub const CREATION_PER_IP_BURST: u32 = 10;
+/// … then one more each period: 10 in 15 minutes.
+pub const CREATION_PER_IP_PERIOD: Duration = Duration::from_secs(90);
+
+/// Failures of one (email, IP) pair before the backoff starts.
+pub const PAIR_FREE_FAILURES: u32 = 5;
+/// The longest backoff of one (email, IP) pair.
+pub const PAIR_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
+/// A pair's counter is forgotten this long after its last failure. Longer than [`PAIR_MAX_BACKOFF`], so the counter
+/// outlives every backoff.
+pub const PAIR_FORGET_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// The window of the per-email failure count.
+pub const EMAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Failures of one email in the window before attempts are delayed.
+pub const EMAIL_FREE_FAILURES: usize = 9;
+/// The longest delay of one attempt.
+pub const EMAIL_MAX_DELAY: Duration = Duration::from_secs(5);
+/// The failures kept per email. The delay is the same for any count from here up, so older ones are not needed.
+const EMAIL_KEPT_FAILURES: usize = EMAIL_FREE_FAILURES + 5;
+
+/// The most keys of each failure map.
+pub const MAX_FAILURE_KEYS: usize = 65_536;
+/// How often [`spawn_pruner`] prunes.
+pub const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time source of the limits: the monotonic clock, or a clock that the tests move by hand.
+#[derive(Debug, Clone)]
+pub struct Clock(Arc<ClockKind>);
+
+#[derive(Debug)]
+enum ClockKind {
+    Real(std::time::Instant),
+    #[cfg(test)]
+    Manual(Mutex<ManualTime>),
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct ManualTime {
+    now: Duration,
+    slept: Duration,
+}
+
+impl Clock {
+    /// The monotonic clock.
+    pub fn real() -> Self {
+        Self(Arc::new(ClockKind::Real(std::time::Instant::now())))
+    }
+
+    /// A clock that stands still until [`Clock::advance`]. Sleeping moves it at once, and adds to
+    /// [`Clock::slept`].
+    #[cfg(test)]
+    pub(crate) fn manual() -> Self {
+        Self(Arc::new(ClockKind::Manual(Mutex::default())))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance(&self, by: Duration) {
+        if let ClockKind::Manual(time) = &*self.0 {
+            lock(time).now += by;
+        }
+    }
+
+    /// The total time slept on a manual clock.
+    #[cfg(test)]
+    pub(crate) fn slept(&self) -> Duration {
+        match &*self.0 {
+            ClockKind::Manual(time) => lock(time).slept,
+            ClockKind::Real(_) => Duration::ZERO,
+        }
+    }
+
+    /// The time since the clock started.
+    pub fn elapsed(&self) -> Duration {
+        match &*self.0 {
+            ClockKind::Real(start) => start.elapsed(),
+            #[cfg(test)]
+            ClockKind::Manual(time) => lock(time).now,
+        }
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        match &*self.0 {
+            ClockKind::Real(_) => tokio::time::sleep(duration).await,
+            #[cfg(test)]
+            ClockKind::Manual(time) => {
+                let mut time = lock(time);
+                time.now += duration;
+                time.slept += duration;
+            }
+        }
+    }
+}
+
+impl governor::clock::Clock for Clock {
+    type Instant = Duration;
+
+    fn now(&self) -> Duration {
+        self.elapsed()
+    }
+}
+
+/// A poisoned lock still holds consistent counters: every update is a single assignment.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+type KeyedLimiter = RateLimiter<IpAddr, HashMapStateStore<IpAddr>, Clock, NoOpMiddleware<Duration>>;
+type EmailKey = [u8; 32];
+
+/// The failures of one (email, IP) pair.
+#[derive(Debug, Clone, Copy)]
+struct PairFailures {
+    count: u32,
+    last: Duration,
+}
+
+impl PairFailures {
+    /// How long after the last failure the pair is refused.
+    fn backoff(self) -> Duration {
+        if self.count < PAIR_FREE_FAILURES {
+            return Duration::ZERO;
+        }
+        // 2^10 s is already over the cap.
+        let exponent = (self.count - PAIR_FREE_FAILURES).min(10);
+        Duration::from_secs(1 << exponent).min(PAIR_MAX_BACKOFF)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Failures {
+    pairs: HashMap<(EmailKey, IpAddr), PairFailures>,
+    /// The newest failure times of each email, oldest first, at most [`EMAIL_KEPT_FAILURES`].
+    emails: HashMap<EmailKey, VecDeque<Duration>>,
+}
+
+/// The rate limit state of one replica. Shared through the app state.
+pub struct Limits {
+    clock: Clock,
+    login_per_ip: KeyedLimiter,
+    creation_per_ip: KeyedLimiter,
+    failures: Mutex<Failures>,
+}
+
+impl std::fmt::Debug for Limits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Limits")
+            .field("clock", &self.clock)
+            .field("login_per_ip_keys", &self.login_per_ip.len())
+            .field("creation_per_ip_keys", &self.creation_per_ip.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::new(Clock::real())
+    }
+}
+
+fn per_ip_quota(burst: u32, period: Duration) -> Quota {
+    Quota::with_period(period)
+        .expect("the period is not zero")
+        .allow_burst(NonZeroU32::new(burst).expect("the burst is not zero"))
+}
+
+impl Limits {
+    pub fn new(clock: Clock) -> Self {
+        Self {
+            login_per_ip: RateLimiter::hashmap_with_clock(
+                per_ip_quota(LOGIN_PER_IP_BURST, LOGIN_PER_IP_PERIOD),
+                clock.clone(),
+            ),
+            creation_per_ip: RateLimiter::hashmap_with_clock(
+                per_ip_quota(CREATION_PER_IP_BURST, CREATION_PER_IP_PERIOD),
+                clock.clone(),
+            ),
+            clock,
+            failures: Mutex::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
+    /// per-email delay to wait before the attempt goes on.
+    pub fn check_login(&self, ip: Option<IpAddr>, email: &str) -> Result<Duration, ApiError> {
+        let ip = ip_key(ip);
+        check(&self.login_per_ip, &self.clock, ip)?;
+
+        let email = email_key(email);
+        let now = self.clock.elapsed();
+        let failures = lock(&self.failures);
+        if let Some(pair) = failures.pairs.get(&(email, ip)) {
+            let until = pair.last + pair.backoff();
+            if now < until {
+                return Err(rate_limited(until - now));
+            }
+        }
+        let recent = failures.emails.get(&email).map_or(0, |times| {
+            times
+                .iter()
+                .filter(|&&time| now.saturating_sub(time) < EMAIL_WINDOW)
+                .count()
+        });
+        Ok(email_delay(recent))
+    }
+
+    /// Records how a login attempt ended.
+    pub fn record_login(&self, ip: Option<IpAddr>, email: &str, outcome: LoginOutcome) {
+        let ip = ip_key(ip);
+        let email = email_key(email);
+        let now = self.clock.elapsed();
+        let mut failures = lock(&self.failures);
+        match outcome {
+            LoginOutcome::NotChecked => {}
+            LoginOutcome::Succeeded => {
+                failures.pairs.remove(&(email, ip));
+            }
+            LoginOutcome::Failed => {
+                let Failures { pairs, emails } = &mut *failures;
+                make_room(pairs, &(email, ip), |pair| pair.last);
+                let pair = pairs.entry((email, ip)).or_insert(PairFailures {
+                    count: 0,
+                    last: now,
+                });
+                pair.count = pair.count.saturating_add(1);
+                pair.last = now;
+
+                make_room(emails, &email, |times| {
+                    times.back().copied().unwrap_or_default()
+                });
+                let times = emails.entry(email).or_default();
+                if times.len() == EMAIL_KEPT_FAILURES {
+                    times.pop_front();
+                }
+                times.push_back(now);
+            }
+        }
+    }
+
+    /// The per-IP limit of setup and registration.
+    pub fn check_account_creation(&self, ip: Option<IpAddr>) -> Result<(), ApiError> {
+        check(&self.creation_per_ip, &self.clock, ip_key(ip))
+    }
+
+    /// Drops what no longer counts: limiter keys back at a fresh state, pair counters [`PAIR_FORGET_AFTER`] after
+    /// their last failure, and email failures older than [`EMAIL_WINDOW`].
+    pub fn prune(&self) {
+        for limiter in [&self.login_per_ip, &self.creation_per_ip] {
+            limiter.retain_recent();
+            limiter.shrink_to_fit();
+        }
+        let now = self.clock.elapsed();
+        let mut failures = lock(&self.failures);
+        failures
+            .pairs
+            .retain(|_, pair| now.saturating_sub(pair.last) < PAIR_FORGET_AFTER);
+        failures.emails.retain(|_, times| {
+            while times
+                .front()
+                .is_some_and(|&time| now.saturating_sub(time) >= EMAIL_WINDOW)
+            {
+                times.pop_front();
+            }
+            !times.is_empty()
+        });
+        failures.pairs.shrink_to_fit();
+        failures.emails.shrink_to_fit();
+    }
+
+    /// The number of keys in each map: login per IP, creation per IP, pairs, emails.
+    #[cfg(test)]
+    pub(crate) fn sizes(&self) -> [usize; 4] {
+        let failures = lock(&self.failures);
+        [
+            self.login_per_ip.len(),
+            self.creation_per_ip.len(),
+            failures.pairs.len(),
+            failures.emails.len(),
+        ]
+    }
+}
+
+/// Runs [`Limits::prune`] every [`PRUNE_INTERVAL`] until the limits are dropped. `main` starts it once; tests that
+/// need pruning call `prune` themselves.
+pub fn spawn_pruner(limits: &Arc<Limits>) -> tokio::task::JoinHandle<()> {
+    let limits: Weak<Limits> = Arc::downgrade(limits);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(PRUNE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick completes at once.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let Some(limits) = limits.upgrade() else {
+                return;
+            };
+            limits.prune();
+        }
+    })
+}
+
+/// When `key` is new and the map is full, drops the tenth of the keys with the oldest `time`.
+fn make_room<K: std::hash::Hash + Eq + Clone, V>(
+    map: &mut HashMap<K, V>,
+    key: &K,
+    time: impl Fn(&V) -> Duration,
+) {
+    if map.len() < MAX_FAILURE_KEYS || map.contains_key(key) {
+        return;
+    }
+    let mut times: Vec<Duration> = map.values().map(&time).collect();
+    let cut = MAX_FAILURE_KEYS / 10;
+    let (_, &mut threshold, _) = times.select_nth_unstable(cut);
+    let mut dropped = 0;
+    map.retain(|_, value| {
+        // Ties at the threshold: drop only as many as needed.
+        let drop = time(value) < threshold || (time(value) == threshold && dropped < cut);
+        if drop {
+            dropped += 1;
+        }
+        !drop
+    });
+}
+
+fn check(limiter: &KeyedLimiter, clock: &Clock, key: IpAddr) -> Result<(), ApiError> {
+    limiter
+        .check_key(&key)
+        .map_err(|not_until| rate_limited(not_until.wait_time_from(clock.now())))
+}
+
+fn rate_limited(wait: Duration) -> ApiError {
+    // Whole seconds, rounded up, at least one.
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    ApiError::RateLimited {
+        retry_after_secs: secs.max(1),
+    }
+}
+
+/// The delay for an email with `recent` failures in the window: `min(n − 9, 5)` s from 10 failures on.
+fn email_delay(recent: usize) -> Duration {
+    if recent <= EMAIL_FREE_FAILURES {
+        return Duration::ZERO;
+    }
+    let secs = u64::try_from(recent - EMAIL_FREE_FAILURES).unwrap_or(u64::MAX);
+    Duration::from_secs(secs).min(EMAIL_MAX_DELAY)
+}
+
+/// The key of a client IP: an IPv4 address as it is (an IPv4-mapped IPv6 address as IPv4), an IPv6 address cut to
+/// its /64. A request without a known IP (the server always has one) shares the unspecified key.
+fn ip_key(ip: Option<IpAddr>) -> IpAddr {
+    match ip.map(|ip| ip.to_canonical()) {
+        Some(IpAddr::V6(v6)) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(Ipv6Addr::from(bits))
+        }
+        Some(v4) => v4,
+        None => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    }
+}
+
+fn email_key(email: &str) -> EmailKey {
+    Sha256::digest(email.as_bytes()).into()
+}
+
+/// Called before a login attempt is processed, with the normalized email. Refuses with `429 rate_limited` and
+/// `Retry-After` (the per-IP limit, the (email, IP) backoff), or waits the per-email delay. Before any hashing.
 pub async fn before_login(
-    _state: &AppState,
-    _context: &RequestContext,
-    _email: &str,
+    state: &AppState,
+    context: &RequestContext,
+    email: &str,
 ) -> Result<(), ApiError> {
+    let limits = state.limits();
+    let delay = limits.check_login(context.client_ip, email)?;
+    if !delay.is_zero() {
+        limits.clock.sleep(delay).await;
+    }
     Ok(())
 }
 
@@ -30,18 +442,241 @@ pub enum LoginOutcome {
 }
 
 /// Called after a login attempt, with its outcome.
-pub fn after_login(
-    _state: &AppState,
-    _context: &RequestContext,
-    _email: &str,
-    _outcome: LoginOutcome,
-) {
+pub fn after_login(state: &AppState, context: &RequestContext, email: &str, outcome: LoginOutcome) {
+    state
+        .limits()
+        .record_login(context.client_ip, email, outcome);
 }
 
-/// Called before a setup request or (later) an invite redemption or registration is processed, before any hashing.
+/// Called before a setup or registration request is processed, before any validation or hashing.
 pub async fn before_account_creation(
-    _state: &AppState,
-    _context: &RequestContext,
+    state: &AppState,
+    context: &RequestContext,
 ) -> Result<(), ApiError> {
-    Ok(())
+    state.limits().check_account_creation(context.client_ip)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    const IP: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)));
+
+    fn ip(n: u8) -> Option<IpAddr> {
+        Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, n)))
+    }
+
+    fn limits() -> Limits {
+        Limits::new(Clock::manual())
+    }
+
+    fn retry_after(result: Result<Duration, ApiError>) -> u64 {
+        match result {
+            Err(ApiError::RateLimited { retry_after_secs }) => retry_after_secs,
+            other => panic!("expected rate_limited, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn login_per_ip_allows_twenty_then_one_every_fifteen_seconds() {
+        let limits = limits();
+        for n in 0..LOGIN_PER_IP_BURST {
+            // A different email each time: only the per-IP limit counts.
+            assert!(limits.check_login(IP, &format!("{n}@example.com")).is_ok());
+        }
+        assert_eq!(retry_after(limits.check_login(IP, "x@example.com")), 15);
+        // Another IP has its own budget.
+        assert!(limits.check_login(ip(1), "x@example.com").is_ok());
+
+        limits.clock().advance(Duration::from_secs(14));
+        assert_eq!(retry_after(limits.check_login(IP, "x@example.com")), 1);
+        limits.clock().advance(Duration::from_secs(1));
+        assert!(limits.check_login(IP, "x@example.com").is_ok());
+        assert!(limits.check_login(IP, "x@example.com").is_err());
+    }
+
+    #[test]
+    fn an_ipv6_client_is_keyed_by_its_64() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:bbbb::2".parse().unwrap();
+        let c: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(ip_key(Some(a)), ip_key(Some(b)));
+        assert_ne!(ip_key(Some(a)), ip_key(Some(c)));
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        assert_eq!(ip_key(Some(mapped)), IP.unwrap());
+    }
+
+    #[test]
+    fn account_creation_allows_ten_per_ip_then_one_every_ninety_seconds() {
+        let limits = limits();
+        for _ in 0..CREATION_PER_IP_BURST {
+            limits.check_account_creation(IP).unwrap();
+        }
+        match limits.check_account_creation(IP) {
+            Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 90),
+            other => panic!("{other:?}"),
+        }
+        limits.check_account_creation(ip(1)).unwrap();
+        limits.clock().advance(CREATION_PER_IP_PERIOD);
+        limits.check_account_creation(IP).unwrap();
+    }
+
+    #[test]
+    fn the_pair_backoff_doubles_from_the_fifth_failure_and_is_capped() {
+        let limits = limits();
+        let email = "alice@example.com";
+        for _ in 0..PAIR_FREE_FAILURES {
+            assert_eq!(limits.check_login(IP, email).unwrap(), Duration::ZERO);
+            limits.record_login(IP, email, LoginOutcome::Failed);
+        }
+        // n = 5: refused for 2^0 = 1 s.
+        assert_eq!(retry_after(limits.check_login(IP, email)), 1);
+        // Another IP, and another email from this IP, are not refused.
+        assert!(limits.check_login(ip(1), email).is_ok());
+        assert!(limits.check_login(IP, "bob@example.com").is_ok());
+
+        limits.clock().advance(Duration::from_secs(1));
+        assert!(limits.check_login(IP, email).is_ok());
+        limits.record_login(IP, email, LoginOutcome::Failed);
+        // n = 6: 2 s.
+        assert_eq!(retry_after(limits.check_login(IP, email)), 2);
+
+        let pair = PairFailures {
+            count: 15,
+            last: Duration::ZERO,
+        };
+        assert_eq!(pair.backoff(), PAIR_MAX_BACKOFF);
+        let pair = PairFailures {
+            count: u32::MAX,
+            last: Duration::ZERO,
+        };
+        assert_eq!(pair.backoff(), PAIR_MAX_BACKOFF);
+        let pair = PairFailures {
+            count: 14,
+            last: Duration::ZERO,
+        };
+        assert_eq!(pair.backoff(), Duration::from_secs(512));
+    }
+
+    #[test]
+    fn a_success_clears_the_pair_counter_but_not_the_email_count() {
+        let limits = limits();
+        let email = "alice@example.com";
+        for _ in 0..PAIR_FREE_FAILURES {
+            limits.record_login(IP, email, LoginOutcome::Failed);
+        }
+        limits.clock().advance(Duration::from_secs(1));
+        limits.record_login(IP, email, LoginOutcome::Succeeded);
+        limits.record_login(IP, email, LoginOutcome::Failed);
+        // The pair starts again at 1, so no backoff.
+        assert!(limits.check_login(IP, email).is_ok());
+        assert_eq!(limits.sizes()[3], 1);
+        // `NotChecked` counts as nothing.
+        limits.record_login(IP, "x@example.com", LoginOutcome::NotChecked);
+        assert_eq!(limits.sizes()[2..], [1, 1]);
+    }
+
+    #[test]
+    fn the_email_delay_grows_from_ten_failures_and_never_refuses() {
+        let limits = limits();
+        let email = "admin@example.com";
+        // Each failure from another IP, so no pair backs off.
+        for n in 0u8..20 {
+            let delay = limits.check_login(ip(n), email).unwrap();
+            let expected = u64::from(n.saturating_sub(9)).min(5);
+            assert_eq!(delay, Duration::from_secs(expected), "after {n} failures");
+            limits.record_login(ip(n), email, LoginOutcome::Failed);
+        }
+        // The window: 15 minutes after the newest failures, no delay.
+        limits.clock().advance(EMAIL_WINDOW);
+        assert_eq!(limits.check_login(ip(99), email).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_email_window_slides() {
+        let limits = limits();
+        let email = "admin@example.com";
+        for n in 0u8..10 {
+            limits.record_login(ip(n), email, LoginOutcome::Failed);
+            limits.clock().advance(Duration::from_secs(60));
+        }
+        // 10 failures, the oldest 10 minutes ago: 1 s.
+        assert_eq!(
+            limits.check_login(ip(50), email).unwrap(),
+            Duration::from_secs(1)
+        );
+        // Six minutes on, the oldest has left the window.
+        limits.clock().advance(Duration::from_secs(6 * 60));
+        assert_eq!(limits.check_login(ip(51), email).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn unknown_and_known_emails_are_the_same_string_keys() {
+        // The limits never ask the database; any string is a key. Checked here as: two emails, same treatment.
+        let limits = limits();
+        for email in ["known@example.com", "nobody@example.com"] {
+            for n in 0u8..10 {
+                limits.record_login(ip(n), email, LoginOutcome::Failed);
+            }
+            assert_eq!(
+                limits.check_login(ip(77), email).unwrap(),
+                Duration::from_secs(1)
+            );
+        }
+    }
+
+    #[test]
+    fn prune_drops_what_no_longer_counts() {
+        let limits = limits();
+        limits.check_login(IP, "a@example.com").unwrap();
+        limits.check_account_creation(IP).unwrap();
+        limits.record_login(IP, "a@example.com", LoginOutcome::Failed);
+        assert_eq!(limits.sizes(), [1, 1, 1, 1]);
+
+        limits.prune();
+        assert_eq!(limits.sizes(), [1, 1, 1, 1]);
+
+        limits.clock().advance(EMAIL_WINDOW);
+        limits.prune();
+        // The limiters are back at a fresh state, the email window is over; the pair is remembered longer.
+        assert_eq!(limits.sizes(), [0, 0, 1, 0]);
+
+        limits.clock().advance(PAIR_FORGET_AFTER - EMAIL_WINDOW);
+        limits.prune();
+        assert_eq!(limits.sizes(), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_flood_of_new_emails_cannot_grow_the_maps_past_the_cap() {
+        let limits = limits();
+        let first = "first@example.com";
+        limits.record_login(IP, first, LoginOutcome::Failed);
+        for n in 0..(MAX_FAILURE_KEYS + 1000) {
+            limits.clock().advance(Duration::from_millis(1));
+            limits.record_login(IP, &format!("{n}@example.com"), LoginOutcome::Failed);
+        }
+        let [_, _, pairs, emails] = limits.sizes();
+        assert!(pairs <= MAX_FAILURE_KEYS, "{pairs}");
+        assert!(emails <= MAX_FAILURE_KEYS, "{emails}");
+        // The oldest went first.
+        let failures = lock(&limits.failures);
+        assert!(!failures.emails.contains_key(&email_key(first)));
+        let newest = email_key(&format!("{}@example.com", MAX_FAILURE_KEYS + 999));
+        assert!(failures.emails.contains_key(&newest));
+    }
+
+    #[tokio::test]
+    async fn the_pruner_stops_when_the_limits_are_dropped() {
+        tokio::time::pause();
+        let limits = Arc::new(limits());
+        let task = spawn_pruner(&limits);
+        drop(limits);
+        // Paused time moves on by itself while every task waits.
+        tokio::time::timeout(PRUNE_INTERVAL * 3, task)
+            .await
+            .expect("the pruner ends")
+            .unwrap();
+    }
 }

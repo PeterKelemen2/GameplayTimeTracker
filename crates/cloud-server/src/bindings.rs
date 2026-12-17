@@ -11,9 +11,14 @@ use std::path::Path;
 use specta::Types;
 use specta_typescript::Typescript;
 
+use protocol::{RegistrationMode, ServerInfo};
+
 use crate::{
     api::types::{
-        ChangePasswordRequest, LoginRequest, SessionInfo, SetupRequest, UpdateMeRequest, User,
+        AdminUser, ChangePasswordRequest, CreateInviteRequest, CreateUserRequest, CreatedInvite,
+        InviteInfo, InviteStatus, LoginRequest, PasswordResetRequest, RegisterRequest,
+        RegistrationSettings, RoleInfo, SessionInfo, SetRolesRequest, SetupRequest,
+        UpdateMeRequest, UpdateUserRequest, User, UserRef,
     },
     error::{ErrorBody, ErrorCode, FieldError},
 };
@@ -35,6 +40,21 @@ fn types() -> Types {
         .register::<LoginRequest>()
         .register::<UpdateMeRequest>()
         .register::<ChangePasswordRequest>()
+        .register::<RegisterRequest>()
+        .register::<ServerInfo>()
+        .register::<RegistrationMode>()
+        .register::<RegistrationSettings>()
+        .register::<AdminUser>()
+        .register::<CreateUserRequest>()
+        .register::<UpdateUserRequest>()
+        .register::<SetRolesRequest>()
+        .register::<PasswordResetRequest>()
+        .register::<RoleInfo>()
+        .register::<InviteInfo>()
+        .register::<InviteStatus>()
+        .register::<UserRef>()
+        .register::<CreateInviteRequest>()
+        .register::<CreatedInvite>()
         .register::<ErrorBody>()
         .register::<ErrorCode>()
         .register::<FieldError>()
@@ -78,4 +98,7 @@ fn bindings_use_snake_case_and_string_codes() {
     assert!(text.contains("\"auth.password_change_required\""), "{text}");
     assert!(text.contains("\"validation.password_too_short\""), "{text}");
     assert!(!text.contains("bigint"), "{text}");
+    assert!(text.contains("export type ServerInfo"), "{text}");
+    assert!(text.contains("\"invite\" | "), "{text}");
+    assert!(text.contains("display_name?: string | null"), "{text}");
 }

@@ -35,6 +35,8 @@ desktop-core = { path = "crates/desktop-core" }
 dirs = "7"
 
 # Cloud server
+# The types that the server and the desktop share (`/api/v1/server-info`, later the sync API).
+protocol = { path = "crates/protocol" }
 axum = "0.8.9"
 tower = "0.5.3"
 tower-http = "0.7.1"
@@ -51,6 +53,10 @@ subtle = "2.6.1"
 getrandom = "0.4.4"
 base64 = "0.22.1"
 hex = "0.4.3"
+# The login, setup and registration rate limits (ADR 0039): keyed GCRA limiters. No default features: the keyed
+# state is a mutex'd HashMap (no `dashmap`), the clock is the server's own (no `quanta`), and nothing waits with
+# jitter (no `jitter`).
+governor = { version = "0.10.4", default-features = false, features = ["std"] }
 # NFKC for usernames (ADR 0037), the same form as the database's `normalize(username, NFKC)`.
 unicode-normalization = "0.1.26"
 # `timestamptz` values, written as RFC 3339 in the API.

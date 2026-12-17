@@ -7,7 +7,11 @@ use sqlx::{PgConnection, PgPool, postgres::PgRow};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{api::types::User, error::ApiError};
+use crate::{
+    api::types::{AdminUser, RoleInfo, User},
+    db::ADMIN_ROLE_ID,
+    error::ApiError,
+};
 
 /// A new account. Every field is already validated and normalized.
 #[derive(Debug, Clone)]
@@ -23,6 +27,14 @@ pub struct NewUser<'a> {
 /// Inserts the user and its role. Returns the new ID. A taken email or username is `users.email_taken` or
 /// `users.username_taken`. Run it inside a transaction, so a failed role insert leaves no user behind.
 pub async fn insert(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid, ApiError> {
+    let id = insert_row(conn, user).await?;
+    grant_role(conn, id, user.role_id).await?;
+    Ok(id)
+}
+
+/// Inserts the `users` row only; `user.role_id` is not used. The caller grants the roles with [`grant_role`] in the
+/// same transaction.
+async fn insert_row(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid, ApiError> {
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO users (id, email, username, password_hash, display_name, must_change_password, created_at)
@@ -37,13 +49,21 @@ pub async fn insert(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<Uuid,
     .execute(&mut *conn)
     .await
     .map_err(map_unique_violation)?;
+    Ok(id)
+}
 
+/// Gives the user a role.
+pub async fn grant_role(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    role_id: Uuid,
+) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)")
-        .bind(id)
-        .bind(user.role_id)
+        .bind(user_id)
+        .bind(role_id)
         .execute(&mut *conn)
         .await?;
-    Ok(id)
+    Ok(())
 }
 
 /// Maps the unique violations of `users` to their API errors.
@@ -182,15 +202,175 @@ pub async fn none_exist(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
         .await
 }
 
+/// A transaction-level advisory lock that every change which can take the `admin` role or the active flag from an
+/// admin takes first. With it, two admins who disable or demote each other at once run one after the other, and the
+/// second sees the first's result: the server never ends without an active admin ([ADR 0037]).
+///
+/// [ADR 0037]: ../../../docs/decisions/0037-accounts-passwords-bootstrap-registration-invites.md
+pub const ADMIN_GUARD_LOCK_KEY: i64 = i64::from_be_bytes(*b"GTT-last");
+
+/// Takes [`ADMIN_GUARD_LOCK_KEY`] until the transaction ends.
+pub async fn lock_admin_guard(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMIN_GUARD_LOCK_KEY)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The number of active users with the `admin` role, other than `except`. Call it under [`lock_admin_guard`].
+pub async fn other_active_admins(
+    conn: &mut PgConnection,
+    except: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM users u JOIN user_roles ur ON ur.user_id = u.id
+         WHERE ur.role_id = $1 AND u.is_active AND u.id <> $2",
+    )
+    .bind(ADMIN_ROLE_ID)
+    .bind(except)
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// The columns of [`AdminUser`], for a query on `users u`.
+macro_rules! admin_user_columns {
+    () => {
+        "u.id, u.email, u.username, u.display_name, u.is_active, u.must_change_password, u.created_at,
+         ARRAY(SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+               WHERE ur.user_id = u.id ORDER BY r.name)::text[] AS roles"
+    };
+}
+
+fn admin_user_from_row(row: &PgRow) -> Result<AdminUser, sqlx::Error> {
+    use sqlx::Row;
+    Ok(AdminUser {
+        id: row.try_get("id")?,
+        email: row.try_get("email")?,
+        username: row.try_get("username")?,
+        display_name: row.try_get("display_name")?,
+        roles: row.try_get("roles")?,
+        is_active: row.try_get("is_active")?,
+        must_change_password: row.try_get("must_change_password")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+/// Every user, oldest first.
+pub async fn list_for_admin(conn: &mut PgConnection) -> Result<Vec<AdminUser>, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT ",
+        admin_user_columns!(),
+        " FROM users u ORDER BY u.created_at, u.id"
+    );
+    let rows = sqlx::query(SQL).fetch_all(&mut *conn).await?;
+    rows.iter().map(admin_user_from_row).collect()
+}
+
+/// One user as the admin pages show it. `lock` takes the row lock until the transaction ends: `FOR NO KEY UPDATE`,
+/// which does not block the foreign key checks of other transactions (an audit entry whose actor is this user), so two
+/// admins who change each other cannot deadlock.
+pub async fn load_for_admin(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> Result<Option<AdminUser>, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT ",
+        admin_user_columns!(),
+        " FROM users u WHERE u.id = $1"
+    );
+    const SQL_LOCKED: &str = concat!(
+        "SELECT ",
+        admin_user_columns!(),
+        " FROM users u WHERE u.id = $1 FOR NO KEY UPDATE OF u"
+    );
+    let row = sqlx::query(if lock { SQL_LOCKED } else { SQL })
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.as_ref().map(admin_user_from_row).transpose()
+}
+
+pub async fn set_active(
+    conn: &mut PgConnection,
+    id: Uuid,
+    is_active: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE users SET is_active = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(is_active)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The ID of each role name, or `None` for a name that does not exist.
+pub async fn role_ids(
+    conn: &mut PgConnection,
+    names: &[String],
+) -> Result<Vec<Option<Uuid>>, sqlx::Error> {
+    let found: Vec<(String, Uuid)> =
+        sqlx::query_as("SELECT name, id FROM roles WHERE name = ANY($1)")
+            .bind(names)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(names
+        .iter()
+        .map(|name| found.iter().find(|(n, _)| n == name).map(|(_, id)| *id))
+        .collect())
+}
+
+/// Replaces the user's roles.
+pub async fn set_roles(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    role_ids: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT INTO user_roles (user_id, role_id) SELECT $1, unnest($2::uuid[])")
+        .bind(user_id)
+        .bind(role_ids)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE users SET updated_at = now() WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Every role with its permissions, by name.
+pub async fn roles(conn: &mut PgConnection) -> Result<Vec<RoleInfo>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT r.name, r.description,
+                ARRAY(SELECT p.name FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
+                      WHERE rp.role_id = r.id ORDER BY p.name)::text[] AS permissions
+         FROM roles r ORDER BY r.name",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(RoleInfo {
+                name: row.try_get("name")?,
+                description: row.try_get("description")?,
+                permissions: row.try_get("permissions")?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::{
-        db::{ADMIN_ROLE_ID, USER_ROLE_ID},
-        testing::db_test,
-    };
+    use crate::{db::USER_ROLE_ID, testing::db_test};
 
     fn new_user<'a>(email: &'a str, username: &'a str, role_id: Uuid) -> NewUser<'a> {
         NewUser {

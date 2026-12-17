@@ -38,6 +38,8 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(address = %listener.local_addr()?, "listening");
 
     let state = AppState::new(pool.clone(), config, hasher, Embedded);
+    // Prunes the rate limit state every minute (ADR 0039); ends with the server.
+    let housekeeping = state.spawn_housekeeping();
     // The peer address feeds the client IP (`cloud_server::request_context`).
     axum::serve(
         listener,
@@ -47,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("server error")?;
 
+    housekeeping.abort();
     pool.close().await;
     tracing::info!("stopped");
     Ok(())

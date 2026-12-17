@@ -147,17 +147,31 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   invite links) and `open`. The default is `closed`. `POST /api/v1/auth/register` answers `403 registration.closed`
   in `closed` mode, needs an invite token in `invite` mode, and in `open` mode still consumes a token that is given.
   A new user gets the role `user`, or the invite's role.
+  - In `invite` mode a missing or empty `invite_token` is a validation error (`invite_token: validation.required`).
+  - A token that does not work gets `403 invite.invalid` before the password is hashed. The transaction consumes the
+    invite first, then inserts the user, then records the user on the invite (`used_by_user_id` needs the user row
+    first). So without a usable invite, the answer never shows whether an email is taken, and a registration that
+    fails (a taken email) leaves the invite unused.
+  - On success the user is logged in, and the audit log gets `user.register` (`via`: `invite` with the invite's ID,
+    or `open`).
 - **Invites.** An admin creates an invite with a role (`user` or `admin`) and a lifetime of 1 hour to 30 days
   (default 7 days). The 256-bit token is shown once, as the path `/invite?token=<token>`; only its SHA-256 is stored.
-  An unknown, used or expired token gets the same `403 invite.invalid`. Admins list invites (without tokens) and
-  revoke unused ones.
+  An unknown, used or expired token gets the same `403 invite.invalid`. Admins list invites (without tokens, with the
+  status `active`, `used` or `expired`) and revoke unused ones, expired or not; a used or unknown invite is `404`.
 - **Login rate limits** ([ADR 0039]) apply per IP (20 in 5 minutes) and per `(email, IP)` pair, with exponential
   backoff after 5 failures (2^(n−5) s, at most 15 minutes).
   - A plain per-account lock would let anyone lock the admin out by failing logins on purpose. Instead, after 10
     failures in 15 minutes the per-email counter delays each attempt by `min(n − 9, 5)` seconds, and never blocks
     login outright. It is keyed by the lower-cased email string, so unknown emails behave the same.
-  - Setup and invite redemption allow 10 requests per IP in 15 minutes.
+  - Setup and invite redemption allow 10 requests per IP in 15 minutes. Setup and registration share this budget.
   - The rate limit is checked before any password hashing starts.
+  - The per-IP limits are GCRA limiters (`governor`): login allows 20 at once, then one more every 15 seconds;
+    setup and registration allow 10 at once, then one more every 90 seconds. An IPv6 client is keyed by its /64, so
+    a host cannot step around a limit by changing its address inside its block.
+  - An `(email, IP)` counter is forgotten 30 minutes after its last failure, longer than the longest backoff.
+  - The failure counters key an email by its SHA-256, so each key has a fixed size. Each counter map holds at most
+    65,536 keys; a new key in a full map first drops the oldest tenth. A flood of random emails cannot grow the
+    memory without bound.
 - **Hashing cost.** One Argon2id hash uses 19 MiB of memory, so a login flood could exhaust the server's RAM.
   Hashing runs on the blocking thread pool behind a semaphore with `GTT_HASH_CONCURRENCY` permits (default: the
   available parallelism). When every permit is taken, the server answers `429 auth.busy` with `Retry-After: 1` at
@@ -177,6 +191,13 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
 - **Admins** create users with a password they choose; such a user gets `must_change_password`. The last active
   admin cannot be disabled or lose the `admin` role (`409 users.last_admin`), and an admin cannot disable themselves
   (`409 users.cannot_disable_self`).
+  - Every change that can disable an admin or take the `admin` role first takes a transaction-level advisory lock,
+    then counts the other active admins. Two admins who disable or demote each other at once run one after the
+    other, and the second gets `409 users.last_admin`. A disabled admin does not count.
+  - The user row is locked with `FOR NO KEY UPDATE`, not `FOR UPDATE`: the audit entry's foreign key check on the
+    actor does not then wait for it, so two admins who change each other cannot deadlock.
+  - `PUT /api/v1/admin/users/{id}/roles` replaces the whole set of roles; an unknown name is
+    `422` (`roles: validation.role_unknown`). An empty set is allowed.
 - **Password reset.** The server sends no email and has no SMTP settings. An admin resets a password by hand from the
   admin pages:
   1. The admin sets a temporary password. The server sets `users.must_change_password` and revokes all of the user's
@@ -304,8 +325,10 @@ Parameters of the `/oauth/authorize` request (step 3):
     for admins only.
 - **Audit log.** Every admin write adds one `audit_log` row: the actor, the action, the target, details without
   secrets, and the IP. M5 writes `user.create`, `user.update` (the changed fields), `user.disable`, `user.enable`,
-  `role.set`, `user.password_reset`, `invite.create`, `invite.revoke`, `settings.registration_mode` and
-  `user.bootstrap`. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
+  `role.set`, `user.password_reset`, `invite.create`, `invite.revoke`, `settings.registration_mode`,
+  `user.bootstrap` and `user.register` (a self-registration; its actor is the new user). A request that changes
+  nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
+  display name writes one row, `user.disable` or `user.enable`, with every changed field. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
   ([ADR 0036]).
 
 ### Per-device permissions

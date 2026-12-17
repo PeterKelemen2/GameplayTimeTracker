@@ -86,6 +86,8 @@ pub struct Hasher {
     /// How many verifications ran against the dummy hash. The tests read it to see that an unknown email takes the
     /// same path as a known one; it is not exposed elsewhere.
     dummy_verifications: AtomicU64,
+    /// How many hashes and verifications started, for the tests that check that a refused request hashed nothing.
+    work: AtomicU64,
 }
 
 impl std::fmt::Debug for Hasher {
@@ -116,6 +118,7 @@ impl Hasher {
             permits: Arc::new(Semaphore::new(permits.get())),
             dummy_hash,
             dummy_verifications: AtomicU64::new(0),
+            work: AtomicU64::new(0),
         })
     }
 
@@ -141,6 +144,7 @@ impl Hasher {
         permit: OwnedSemaphorePermit,
         password: &str,
     ) -> Result<String, HashError> {
+        self.work.fetch_add(1, Ordering::Relaxed);
         let params = self.params.clone();
         let password = password.to_owned();
         let hash = tokio::task::spawn_blocking(move || {
@@ -156,6 +160,7 @@ impl Hasher {
     /// server wrote it.
     pub async fn verify(&self, password: &str, hash: &str) -> Result<Verified, HashError> {
         let permit = self.try_permit()?;
+        self.work.fetch_add(1, Ordering::Relaxed);
         let params = self.params.clone();
         let password = password.to_owned();
         let hash = hash.to_owned();
@@ -179,6 +184,12 @@ impl Hasher {
     #[cfg(test)]
     pub(crate) fn dummy_verifications(&self) -> u64 {
         self.dummy_verifications.load(Ordering::Relaxed)
+    }
+
+    /// How many hashes and verifications started.
+    #[cfg(test)]
+    pub(crate) fn work_done(&self) -> u64 {
+        self.work.load(Ordering::Relaxed)
     }
 
     /// Takes every free permit and holds them until the returned value is dropped. For the `auth.busy` tests.

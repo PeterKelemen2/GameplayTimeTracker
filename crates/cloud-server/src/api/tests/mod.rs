@@ -1,4 +1,11 @@
-//! HTTP tests of the auth API, through the router. DB tests: see [`crate::testing`].
+//! HTTP tests of the API, through the router. DB tests: see [`crate::testing`].
+//!
+//! This file has the helpers and the tests of setup, login, sessions and the CSRF check; the submodules have the rest.
+
+mod admin;
+mod login_limits;
+mod register;
+mod server_info;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -18,7 +25,11 @@ use uuid::Uuid;
 
 use crate::{
     AppState, Hasher, app,
-    auth::{RequirePermission, UsersManage, session},
+    auth::{
+        RequirePermission, UsersManage,
+        limits::{Clock, Limits},
+        session,
+    },
     bootstrap::{self, StartupOutcome},
     config::{BootstrapAdmin, PublicOrigin, Redacted},
     db::{ADMIN_ROLE_ID, USER_ROLE_ID},
@@ -54,6 +65,57 @@ struct Server {
 impl Server {
     fn new(pool: PgPool) -> Self {
         Self::with(pool, config(), hasher(4))
+    }
+
+    /// A server whose rate limits run on a manual clock: `server.clock()` moves it.
+    fn with_manual_clock(pool: PgPool) -> Self {
+        let state = state_with_config(pool, config(), hasher(4), NoAssets)
+            .with_limits(Limits::new(Clock::manual()));
+        Self {
+            router: router_for(state.clone()),
+            state,
+        }
+    }
+
+    fn clock(&self) -> &Clock {
+        self.state.limits().clock()
+    }
+
+    /// The router with another TCP peer, for [`Call::via`].
+    fn router_from(&self, ip: [u8; 4]) -> Router {
+        app(self.state.clone()).layer(MockConnectInfo(SocketAddr::from((ip, 40000))))
+    }
+
+    fn put(&self, uri: &str, body: Value) -> Call {
+        self.call(Method::PUT, uri).json(body)
+    }
+
+    fn patch(&self, uri: &str, body: Value) -> Call {
+        self.call(Method::PATCH, uri).json(body)
+    }
+
+    fn delete(&self, uri: &str) -> Call {
+        self.call(Method::DELETE, uri)
+    }
+
+    /// An admin `root@example.com`, logged in. Returns the ID and the session cookie value.
+    async fn admin(&self) -> (Uuid, String) {
+        let id = self
+            .user("root@example.com", "root", ADMIN_ROLE_ID, false)
+            .await;
+        (id, self.login("root@example.com", PASSWORD).await)
+    }
+
+    /// Every `audit_log` row, oldest first, as `(action, actor, target_type, target_id, details, ip)`.
+    async fn audit(&self) -> Vec<AuditRow> {
+        sqlx::query_as(
+            "SELECT action, actor_user_id, target_type, target_id, coalesce(details, 'null'::jsonb)::text AS details,
+                    host(ip) AS ip
+             FROM audit_log ORDER BY created_at, id",
+        )
+        .fetch_all(self.pool())
+        .await
+        .unwrap()
     }
 
     fn with(pool: PgPool, config: crate::Config, hasher: Arc<Hasher>) -> Self {
@@ -138,6 +200,24 @@ impl Server {
     }
 }
 
+/// One `audit_log` row: see [`Server::audit`].
+#[derive(Debug, sqlx::FromRow)]
+struct AuditRow {
+    action: String,
+    actor_user_id: Option<Uuid>,
+    target_type: Option<String>,
+    target_id: Option<Uuid>,
+    /// The JSON text.
+    details: String,
+    ip: Option<String>,
+}
+
+impl AuditRow {
+    fn details(&self) -> Value {
+        serde_json::from_str(&self.details).unwrap()
+    }
+}
+
 struct Call {
     router: Router,
     method: Method,
@@ -162,6 +242,12 @@ impl Call {
 
     fn origin(mut self, origin: Option<&str>) -> Self {
         self.origin = origin.map(str::to_owned);
+        self
+    }
+
+    /// Sends through another router, for example [`Server::router_from`].
+    fn via(mut self, router: Router) -> Self {
+        self.router = router;
         self
     }
 

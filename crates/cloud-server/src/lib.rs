@@ -13,7 +13,9 @@ pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod invites;
 pub mod request_context;
+pub mod settings;
 #[cfg(test)]
 mod testing;
 pub mod users;
@@ -27,7 +29,7 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 pub use assets::{Asset, AssetSource, Embedded};
-pub use auth::Hasher;
+pub use auth::{Hasher, limits::Limits};
 pub use config::{Config, ConfigError};
 pub use error::ApiError;
 
@@ -37,18 +39,38 @@ pub struct AppState {
     db: PgPool,
     config: Arc<Config>,
     hasher: Arc<Hasher>,
+    limits: Arc<Limits>,
     assets: web::SharedAssets,
 }
 
 impl AppState {
-    /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests.
+    /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests. The rate limits
+    /// start empty, on the monotonic clock; `main` also starts their pruner ([`AppState::spawn_housekeeping`]).
     pub fn new(db: PgPool, config: Config, hasher: Arc<Hasher>, assets: impl AssetSource) -> Self {
         Self {
             db,
             config: Arc::new(config),
             hasher,
+            limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
         }
+    }
+
+    /// Starts the background work of this state: pruning the rate limits every minute. The task ends when the last
+    /// clone of the state is dropped.
+    pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
+        auth::limits::spawn_pruner(&self.limits)
+    }
+
+    /// Replaces the rate limits, for tests that move their clock.
+    #[cfg(test)]
+    pub(crate) fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = Arc::new(limits);
+        self
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     pub fn hasher(&self) -> &Hasher {

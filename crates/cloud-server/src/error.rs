@@ -118,6 +118,12 @@ pub enum FieldError {
     /// The request body is not JSON of the expected shape.
     #[serde(rename = "validation.invalid_body")]
     InvalidBody,
+    /// A role name that does not exist.
+    #[serde(rename = "validation.role_unknown")]
+    RoleUnknown,
+    /// A number outside its allowed range, for example an invite lifetime.
+    #[serde(rename = "validation.out_of_range")]
+    OutOfRange,
 }
 
 /// `{ field: code }` of a `validation.failed` error. Ordered, so the JSON is stable.
