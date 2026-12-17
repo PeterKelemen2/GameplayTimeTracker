@@ -5,12 +5,13 @@ import GeneralSection from './GeneralSection.vue'
 import LayoutSection from './LayoutSection.vue'
 import SgdbKeySection from './SgdbKeySection.vue'
 import AssetsSection from './AssetsSection.vue'
+import DataSection from './DataSection.vue'
 import StatsSection from './StatsSection.vue'
 </script>
 
 <!--
   The settings page. Each feature adds its own section component here, in this order: General, Appearance
-  (themes), Layout, Images (SteamGridDB), Stats. A section reads and writes settings through `useSettings()`.
+  (themes), Layout, SteamGridDB, Game images, Stats, Data. A section reads and writes settings through `useSettings()`.
 -->
 <template>
   <main class="page">
@@ -25,5 +26,6 @@ import StatsSection from './StatsSection.vue'
     <SgdbKeySection />
     <AssetsSection />
     <StatsSection />
+    <DataSection />
   </main>
 </template>

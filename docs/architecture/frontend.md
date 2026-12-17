@@ -140,7 +140,7 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
-| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import asks in a native dialog before it writes ([ADR 0024], [ADR 0027]). The section shows the import summary afterwards |
+| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import asks in a native dialog before it writes ([ADR 0024], [ADR 0027]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
 the core refuses leaves them as they were.
@@ -229,6 +229,88 @@ The chart is an SVG that the component renders itself, with no chart library ([A
 - **Show as table** (a `<details>`) holds a `<table>` with one row per day and a total row: the text alternative,
   and the way to read the data with the keyboard.
 
+## Import and export (desktop)
+
+Two places use the import commands: Settings → Data and the banner on the library. The code is in
+`apps/desktop/src/transfer/` (the summaries, the words, the errors), `settings/DataSection.vue` and
+`library/LegacyBanner.vue`. The core does the work and asks for every confirmation in a native dialog
+([ADR 0014], [ADR 0024], [ADR 0027]). The page sends only the mode of a JSON import. It never sends a path, and
+it never confirms for the user.
+
+### Data section
+
+- **Backup toggle.** `data.backup_db_on_exit`, with a line that says what it does: a copy at most once a day, the last
+  7 kept, in the backups folder of GTT's data folder. The page never shows a path.
+- **Export…** (`transfer_export_via_picker`). `true` shows a short status, `false` (the user closed the save dialog)
+  shows nothing. An error shows as an alert.
+- **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or
+  *Replace all my data*. The replace text says what it deletes and that it does not run while a game runs. The core
+  shows the confirmation, so the page adds none. `declined` and `null` (the user closed the picker) show nothing.
+- **Import from Gameplay Time Tracker 2…** (`legacy_import_via_picker`, a folder picker, [legacy-import.md]). `null`
+  and `declined` show nothing.
+- **One command at a time.** While one of the three buttons runs, all three are disabled, and a second click does
+  nothing: the page sets its busy flag before the first `await`. When the command ends, the focus goes back to the
+  button that started it, because a button that turns disabled loses the focus.
+- **After an import** the page loads the games and the settings again. The core's events do the same, but a replace
+  must not leave deleted games on the screen if an event is missed.
+- **Button names.** The buttons keep their visible words (**Export…**, **Import…**) and have a longer `aria-label`
+  that starts with them (*Export… all data*, *Import… from a GTT export file*), so they differ from the theme
+  buttons of the Appearance section.
+
+### Summaries
+
+The same two components show a result in both places. They hold no logic beyond words: the core sends codes, and
+`transfer/words.ts` turns each code into a plain sentence.
+
+- **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch
+  configs, process matchers, sessions and themes. For a replace, what was deleted. The skipped entries grouped by kind
+  and reason, with a count of those that are not listed (the core lists at most 100). The settings that changed or
+  were skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play,
+  save backup settings come in a later version, and imported games get their images in the background.
+- **`LegacySummary`** (v2 import). The games imported and their total playtime, and a list of the games that opens
+  with a `<details>` element. The playtime before each game's last session became imported time, and a game with no
+  usable last session says so with the reason. The skipped entries, each with its reason. The settings and themes:
+  what was imported, what was skipped, the pinned theme, and what happened to the SteamGridDB key (imported, kept
+  because a key exists, refused, or failed). What was left behind: save paths for a later version, the SFTP password
+  that stays in v2's `settings.json`, the images, and the Startup shortcut. On Linux it says that no launch config
+  was made.
+- **Text only.** Names of games and themes come from files. Every one is an interpolation, never `v-html`
+  ([§ Security rules](#security-rules)). A summary has a title at the level that the page needs, and it is a labelled
+  region. Its first sentence is a `role="status"`. Errors are `role="alert"`.
+- **Errors.** `transfer/errors.ts` words every code of the core in plain sentences: `transfer.invalid_file` (with the
+  place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version`
+  (both versions from the details), `transfer.session_running`, `transfer.backup_failed`, and `legacy.not_found`,
+  `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
+- **The release page.** `legacy.unsupported_version` carries `release_url`. The webview may not navigate to a web
+  address, and the app has no opener plugin yet ([desktop.md § Webview hardening](desktop.md#webview-hardening)), so
+  the page shows the address as text that the user can copy, and never as a link. It shows the address only when it
+  is a plain ASCII `https://` address.
+
+### Library banner
+
+The library calls `legacy_detect` once when it opens. The result decides what shows:
+
+```mermaid
+flowchart TD
+  open["Library opens"] --> detect["legacy_detect"]
+  detect -- "null (Linux, or no data.json), show_offer is false, or an error" --> none["No banner"]
+  detect -- "show_offer" --> banner["Banner: N games, total playtime, Import… and Not now"]
+  banner -- "Import…" --> run["legacy_import_detected"]
+  run -- "imported" --> summary["Summary replaces the banner, with Close"]
+  run -- "declined" --> banner
+  run -- "error" --> alert["Alert under the banner, banner stays"]
+  banner -- "Not now" --> dismiss["legacy_offer_dismiss"]
+  dismiss -- "ok" --> none
+  dismiss -- "error" --> alert
+```
+
+- The banner says how many games and how much playtime the core found. When `data.json` is not in the v2.0.0 format
+  (`supported` is false), it says that GTT cannot read the files yet, and **Import…** shows what to do.
+- While a command runs, both buttons are disabled, and a second click does nothing.
+- **Not now** hides the banner and moves the focus to the page heading. A failed **Not now** keeps the banner and
+  shows an error. After an import the focus goes to the summary's title, and **Close** moves it to the page heading.
+- A check that fails shows no banner and no error: the offer is optional, and Settings → Data still imports by hand.
+
 ## Security rules
 
 - **No `v-html`.** Templates never use `v-html`, and never bind `innerHTML` or `outerHTML`. Both UIs show text that
@@ -269,7 +351,9 @@ The chart is an SVG that the component renders itself, with no chart library ([A
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
   `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
-  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and its chart.
+  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and its chart, and
+  `apps/desktop/src/transfer/contrast.test.ts` for the import UI (the summaries, the Data section and the library
+  banner).
   `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
   shared classes of `app.css` that the part uses, and fails when one of them draws a color that no pair covers.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
@@ -277,7 +361,9 @@ The chart is an SVG that the component renders itself, with no chart library ([A
 - Icon-only buttons have an `aria-label`.
 
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
+[legacy-import.md]: ../legacy-import.md
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md
+[ADR 0014]: ../decisions/0014-file-paths-from-native-pickers.md
 [ADR 0017]: ../decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
 [ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md

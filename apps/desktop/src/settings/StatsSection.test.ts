@@ -47,10 +47,10 @@ describe('the stats section', () => {
     expect(text()).toContain('A week runs from Saturday to Friday.')
   })
 
-  it('sits after the images section, as frontend.md lists it', async () => {
+  it('sits after the images section and before the data section, as frontend.md lists it', async () => {
     await open()
     const headings = [...document.querySelectorAll('h2')].map((h) => h.textContent)
-    expect(headings.at(-1)).toBe('Stats')
+    expect(headings.slice(-2)).toEqual(['Stats', 'Data'])
     expect(headings.indexOf('Stats')).toBeGreaterThan(headings.indexOf('Layout'))
   })
 

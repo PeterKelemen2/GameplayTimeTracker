@@ -85,6 +85,12 @@ const COMMAND_NAMES = [
   'sessionsList',
   'sessionsAddManual',
   'sessionsDelete',
+  'transferExportViaPicker',
+  'transferImportViaPicker',
+  'legacyDetect',
+  'legacyImportDetected',
+  'legacyImportViaPicker',
+  'legacyOfferDismiss',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -126,6 +132,8 @@ export function resetCore(): void {
   commands.gamesList.mockResolvedValue(ok([]))
   commands.sessionsActive.mockResolvedValue(ok([]))
   commands.sessionsList.mockResolvedValue(ok([]))
+  // No v2 data to offer: the library asks on every load, and on Linux the core always answers `null`.
+  commands.legacyDetect.mockResolvedValue(ok(null))
   commands.settingsGetAll.mockResolvedValue(ok({}))
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))

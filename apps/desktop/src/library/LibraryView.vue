@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import PlusIcon from '@gtt/ui/icons/plus.svg?component'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
 import { CARDS } from './cards'
+import LegacyBanner from './LegacyBanner.vue'
 import { useLayout } from './layout'
 import { useAddGame } from './useAddGame'
 
@@ -13,12 +14,13 @@ const layout = useLayout()
 const card = computed(() => CARDS[layout.value])
 const now = useCoarseNow()
 const add = useAddGame()
+const heading = ref<HTMLElement | null>(null)
 </script>
 
 <template>
   <main class="page">
     <header class="page-header">
-      <h1>Library</h1>
+      <h1 ref="heading" tabindex="-1">Library</h1>
       <div class="page-header__actions">
         <RouterLink to="stats">Stats</RouterLink>
         <RouterLink to="settings">Settings</RouterLink>
@@ -28,6 +30,9 @@ const add = useAddGame()
         </button>
       </div>
     </header>
+
+    <!-- The offer to import Gameplay Time Tracker 2 data. The focus goes to the heading when it closes. -->
+    <LegacyBanner @closed="heading?.focus()" />
 
     <p v-if="add.state.error" class="alert" role="alert">{{ add.state.error }}</p>
     <p v-else-if="add.state.added" class="notice" role="status">
