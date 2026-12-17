@@ -7,6 +7,8 @@ import { installNavigationShortcuts } from './navigation'
 import { routes } from './routes'
 import { startStores } from './stores'
 // oxlint-disable-next-line import/no-unassigned-import -- global styles
+import '@gtt/ui/styles/components.css'
+// oxlint-disable-next-line import/no-unassigned-import -- global styles
 import './styles/app.css'
 import { startTheme } from './theme'
 

@@ -12,6 +12,7 @@ import {
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { sharedCss } from '../../test/css'
 
 const HERE = import.meta.dirname
 const read = (relative: string): string => readFileSync(join(HERE, relative), 'utf8')
@@ -100,7 +101,7 @@ describe('the colors the cards draw', () => {
 })
 
 describe('the shared button styles', () => {
-  const css = read('../../styles/app.css')
+  const css = sharedCss()
 
   it('do not change a button fill on hover', () => {
     // `filter: brightness()` lightens the fill under the label. The Light theme's white-on-green Play button then

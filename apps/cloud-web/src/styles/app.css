@@ -1,0 +1,19 @@
+/*
+ * The page layout of the web UI. The classes that both UIs share (buttons, form fields, messages, panels, rows) are
+ * in `@gtt/ui/styles/components.css`. Colors, radii, shadows and durations come from the theme tokens only
+ * (frontend.md § Theming). Component styles stay in their .vue file.
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+/* The forms of the account pages. */
+.page--narrow {
+  max-width: 30rem;
+}

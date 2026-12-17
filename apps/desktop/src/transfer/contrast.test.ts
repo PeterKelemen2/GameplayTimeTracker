@@ -6,7 +6,7 @@
 //     table, and both built-in themes meet it.
 //   - The components' own styles may use only tokens of those pairs, and no literal colors.
 //   - The components may use only the shared classes that are listed here, and the colors of those classes
-//     (app.css) must also be tokens of the listed pairs. A new shared class, or a new color in one of them, fails
+//     (the shared CSS) must also be tokens of the listed pairs. A new shared class, or a new color in one of them, fails
 //     until someone lists its pairs.
 import {
   checkContrast,
@@ -19,6 +19,7 @@ import {
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { sharedCss } from '../test/css'
 
 const HERE = import.meta.dirname
 const read = (relative: string): string => readFileSync(join(HERE, relative), 'utf8')
@@ -72,7 +73,7 @@ const DRAWN: readonly Pair[] = [
  */
 const DECORATIVE: readonly TokenPath[] = ['colors.border', 'colors.buttonNegative']
 
-/** The shared classes (app.css) that the components may use. */
+/** The shared classes (the shared CSS) that the components may use. */
 const SHARED_CLASSES = new Set([
   'alert',
   'btn',
@@ -134,7 +135,7 @@ describe('the colors the import UI draws', () => {
   })
 
   it('draws, in the shared classes, only colors of the listed pairs', () => {
-    const css = read('../styles/app.css')
+    const css = sharedCss()
     const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
       selectors: m[1]!.split(',').map((s) => s.trim()),
       body: m[2]!,
@@ -142,7 +143,7 @@ describe('the colors the import UI draws', () => {
     for (const name of SHARED_CLASSES) {
       const pattern = new RegExp(`\\.${name}(?![\\w-])`)
       const found = blocks.filter((b) => b.selectors.some((s) => pattern.test(s)))
-      expect(found.length, `app.css has no rule for .${name}`).toBeGreaterThan(0)
+      expect(found.length, `the shared CSS has no rule for .${name}`).toBeGreaterThan(0)
       for (const block of found) {
         for (const cssVar of colorVars(block.body)) {
           const token = TOKEN_OF_VAR.get(cssVar)
@@ -157,7 +158,7 @@ describe('the colors the import UI draws', () => {
   })
 
   it('does not fill a button with another color on hover (that pair is not in the table)', () => {
-    expect(read('../styles/app.css')).not.toMatch(/\.btn:hover[^{}]*\{[^{}]*background/)
+    expect(sharedCss()).not.toMatch(/\.btn:hover[^{}]*\{[^{}]*background/)
   })
 
   it.each(DRAWN)('%s on %s (%s) is in the contrast table', (foreground, background) => {

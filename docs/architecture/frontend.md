@@ -376,6 +376,12 @@ router with `browserHistory()`, the theme tokens and CSS (one fixed theme), the 
 component that `apps/desktop` already has (a button, a dialog, a form field) moves into `@gtt/ui` when the move is
 clean; otherwise the web UI has a minimal one of its own.
 
+The desktop has no Vue button or form-field component: its buttons, form fields, messages, panels and rows are CSS
+classes. Those classes live in `packages/ui/src/styles/components.css` (`@gtt/ui/styles/components.css`), and both apps
+import them. The desktop keeps only its page layout in `apps/desktop/src/styles/app.css`. The web UI adds its own small
+components for what the desktop does not have (`FormField`, `TextField`, `StatusMessage`). `useModalKeys` and the other
+desktop components stay in the desktop: the web UI has no modal dialog yet, and `LinkButton` calls the desktop's IPC.
+
 ### Pages (M5)
 
 | Page                | What it holds                                                                                       |
@@ -451,7 +457,8 @@ unencrypted ([ADR 0003]).
   `apps/desktop/src/transfer/contrast.test.ts` for the import UI (the summaries, the Data section and the library
   banner).
   `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
-  shared classes of `app.css` that the part uses, and fails when one of them draws a color that no pair covers.
+  shared classes (`@gtt/ui/styles/components.css` and the desktop's `app.css`) that the part uses, and fails when one of them draws a color
+  that no pair covers. `apps/cloud-web/src/contrast.test.ts` does the same for every style of the web UI.
   `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's section, the restore
   dialog and the Settings section).
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
