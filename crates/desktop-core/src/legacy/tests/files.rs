@@ -138,6 +138,26 @@ async fn a_picked_folder_must_be_an_absolute_path() {
     }
 }
 
+/// A picked folder that is itself a link is refused, never followed: on Windows a junction can
+/// point at a network share.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picked_folder_that_is_a_link_is_refused() {
+    let core = core().await;
+    let dir = case("ordinary");
+    let parent = tempfile::tempdir().expect("tempdir");
+    let link = parent.path().join("Gameplay Time Tracker");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("symlink");
+    let error = core
+        .legacy()
+        .plan_picked(&link)
+        .await
+        .expect_err("a linked folder");
+    assert_eq!(error.code(), "validation.invalid");
+    let payload = crate::error::ErrorPayload::from(&error);
+    assert_eq!(payload.details.expect("details")["field"], "folder");
+}
+
 #[tokio::test]
 async fn a_picked_folder_is_read() {
     let core = core().await;

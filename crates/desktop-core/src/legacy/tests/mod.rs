@@ -9,6 +9,9 @@ mod detect;
 mod files;
 mod import;
 mod pure;
+// Linux only: the tests read `/proc/self/status`.
+#[cfg(target_os = "linux")]
+mod security_m3;
 mod settings;
 
 use std::path::{Path, PathBuf};

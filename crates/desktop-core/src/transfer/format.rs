@@ -7,15 +7,20 @@
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 
-use serde::de::{self, MapAccess, Visitor};
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
+use super::check::{
+    MAX_GAMES, MAX_LAUNCH_CONFIGS, MAX_PROCESSES, MAX_SESSIONS, MAX_SETTING_KEYS, MAX_THEMES,
+};
 use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
 
 /// The `format` of every export file.
@@ -166,6 +171,7 @@ pub(crate) const TOP_FIELDS: &[&str] = &[
 ];
 
 /// A version 1 file as the reader sees it first: the top level checked, each entry still text.
+/// Each array stops at its cap ([`Entries`]); `backup_configs` must be empty in version 1.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawFileV1<'a> {
@@ -174,21 +180,105 @@ pub(crate) struct RawFileV1<'a> {
     pub(crate) exported_at: Timestamp,
     pub(crate) app_version: String,
     #[serde(borrow)]
-    pub(crate) games: Vec<&'a RawValue>,
+    pub(crate) games: Entries<'a, MAX_GAMES>,
     #[serde(borrow)]
-    pub(crate) launch_configs: Vec<&'a RawValue>,
+    pub(crate) launch_configs: Entries<'a, MAX_LAUNCH_CONFIGS>,
     #[serde(borrow)]
-    pub(crate) processes: Vec<&'a RawValue>,
+    pub(crate) processes: Entries<'a, MAX_PROCESSES>,
     #[serde(borrow)]
-    pub(crate) sessions: Vec<&'a RawValue>,
+    pub(crate) sessions: Entries<'a, MAX_SESSIONS>,
+    /// Read only to refuse an entry: its cap is 0.
+    #[serde(borrow, rename = "backup_configs")]
+    pub(crate) _backup_configs: Entries<'a, 0>,
     #[serde(borrow)]
-    pub(crate) backup_configs: Vec<&'a RawValue>,
+    pub(crate) themes: Entries<'a, MAX_THEMES>,
     #[serde(borrow)]
-    pub(crate) themes: Vec<&'a RawValue>,
-    pub(crate) settings: Settings,
+    pub(crate) settings: Settings<'a>,
 }
 
-/// Whether `raw` parses as the type of the top-level field `field`.
+/// The entries of a top-level array, each still text (a slice of the file). Entry `MAX + 1` is an
+/// error at once, so a long array costs at most `MAX` slices, whatever the file size.
+#[derive(Debug, Default)]
+pub(crate) struct Entries<'a, const MAX: usize>(pub(crate) Vec<&'a RawValue>);
+
+impl<'de: 'a, 'a, const MAX: usize> Deserialize<'de> for Entries<'a, MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor<'a, const MAX: usize>(PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a, const MAX: usize> Visitor<'de> for EntriesVisitor<'a, MAX> {
+            type Value = Entries<'a, MAX>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "an array of at most {MAX} entries")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element::<&'de RawValue>()? {
+                    if entries.len() == MAX {
+                        return Err(de::Error::custom("too many entries"));
+                    }
+                    entries.push(entry);
+                }
+                Ok(Entries(entries))
+            }
+        }
+
+        deserializer.deserialize_seq(EntriesVisitor(PhantomData))
+    }
+}
+
+/// Whether the JSON array or object `raw` has more than `max` entries. Counts without keeping
+/// anything, and stops at entry `max + 1`. `false` for anything else, or for text that is not
+/// JSON before entry `max + 1`.
+pub(crate) fn has_more_than(raw: &[u8], max: usize) -> bool {
+    struct Counter<'c> {
+        count: &'c Cell<usize>,
+        max: usize,
+    }
+
+    impl Counter<'_> {
+        fn one_more<E: de::Error>(&self) -> Result<(), E> {
+            self.count.set(self.count.get() + 1);
+            if self.count.get() > self.max {
+                Err(E::custom("over the cap"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl<'de> Visitor<'de> for Counter<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an array or an object")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {
+                self.one_more()?;
+            }
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                self.one_more()?;
+            }
+            Ok(())
+        }
+    }
+
+    let count = Cell::new(0);
+    let mut deserializer = serde_json::Deserializer::from_slice(raw);
+    // The error is the point: it stops the count. Only the count is looked at.
+    let _ = de::Deserializer::deserialize_any(&mut deserializer, Counter { count: &count, max });
+    count.get() > max
+}
+
+/// Whether `raw` parses as the type of the top-level field `field`. The counts are checked
+/// before this ([`has_more_than`]), so a long array costs no more than its cap here.
 pub(crate) fn top_field_parses(field: &str, raw: &str) -> bool {
     match field {
         "format" | "app_version" => serde_json::from_str::<String>(raw).is_ok(),
@@ -197,7 +287,7 @@ pub(crate) fn top_field_parses(field: &str, raw: &str) -> bool {
         "games" | "launch_configs" | "processes" | "sessions" | "backup_configs" | "themes" => {
             serde_json::from_str::<Vec<&RawValue>>(raw).is_ok()
         }
-        "settings" => serde_json::from_str::<Settings>(raw).is_ok(),
+        "settings" => serde_json::from_str::<Settings<'_>>(raw).is_ok(),
         _ => false,
     }
 }
@@ -212,32 +302,31 @@ pub(crate) struct Header {
     pub(crate) version: Option<Value>,
 }
 
-/// The `settings` object: setting key to JSON value, in file order. A key that appears twice
-/// is refused (a plain map would keep the last one without a word).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Settings(pub(crate) Vec<(String, Value)>);
+/// The `settings` object: setting key to the JSON text of its value, in file order. A key that
+/// appears twice is refused (a plain map would keep the last one without a word), and so is key
+/// [`MAX_SETTING_KEYS`] + 1. A value stays text: the check builds a value only for a registry key,
+/// after its size and kind are checked.
+#[derive(Debug, Default)]
+pub(crate) struct Settings<'a>(pub(crate) Vec<(String, &'a RawValue)>);
 
-impl Serialize for Settings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-    }
-}
-
-impl<'de> Deserialize<'de> for Settings {
+impl<'de: 'a, 'a> Deserialize<'de> for Settings<'a> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SettingsVisitor;
+        struct SettingsVisitor<'a>(PhantomData<&'a ()>);
 
-        impl<'de> Visitor<'de> for SettingsVisitor {
-            type Value = Settings;
+        impl<'de: 'a, 'a> Visitor<'de> for SettingsVisitor<'a> {
+            type Value = Settings<'a>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("an object of settings")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Settings, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Settings<'a>, A::Error> {
                 let mut seen = std::collections::HashSet::new();
                 let mut entries = Vec::new();
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                while let Some((key, value)) = map.next_entry::<String, &'de RawValue>()? {
+                    if entries.len() == MAX_SETTING_KEYS {
+                        return Err(de::Error::custom("too many setting keys"));
+                    }
                     if !seen.insert(key.clone()) {
                         return Err(de::Error::custom("a setting key appears twice"));
                     }
@@ -247,7 +336,7 @@ impl<'de> Deserialize<'de> for Settings {
             }
         }
 
-        deserializer.deserialize_map(SettingsVisitor)
+        deserializer.deserialize_map(SettingsVisitor(PhantomData))
     }
 }
 
@@ -319,15 +408,41 @@ mod tests {
 
     #[test]
     fn settings_refuse_a_key_twice_and_keep_the_order() {
-        let settings: Settings = serde_json::from_str(r#"{"b":1,"a":true}"#).expect("settings");
+        let settings: Settings<'_> = serde_json::from_str(r#"{"b":1,"a":true}"#).expect("settings");
+        let entries: Vec<_> = settings
+            .0
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.get()))
+            .collect();
+        assert_eq!(entries, vec![("b", "1"), ("a", "true")]);
+        assert!(serde_json::from_str::<Settings<'_>>(r#"{"a":1,"a":2}"#).is_err());
+        assert!(serde_json::from_str::<Settings<'_>>("[]").is_err());
+    }
+
+    #[test]
+    fn an_array_stops_at_its_cap() {
         assert_eq!(
-            settings.0,
-            vec![
-                ("b".to_owned(), Value::from(1)),
-                ("a".to_owned(), Value::from(true))
-            ]
+            serde_json::from_str::<Entries<'_, 2>>("[1, {}]")
+                .expect("at the cap")
+                .0
+                .len(),
+            2
         );
-        assert!(serde_json::from_str::<Settings>(r#"{"a":1,"a":2}"#).is_err());
-        assert!(serde_json::from_str::<Settings>("[]").is_err());
+        assert!(serde_json::from_str::<Entries<'_, 2>>("[1, {}, 3]").is_err());
+        assert!(serde_json::from_str::<Entries<'_, 0>>("[]").is_ok());
+        assert!(serde_json::from_str::<Entries<'_, 0>>("[0]").is_err());
+        assert!(serde_json::from_str::<Entries<'_, 2>>("{}").is_err());
+    }
+
+    #[test]
+    fn entries_are_counted_up_to_one_past_the_cap() {
+        assert!(!has_more_than(b"[1,2]", 2));
+        assert!(has_more_than(b"[1,2,3]", 2));
+        assert!(has_more_than(br#"{"a":1,"b":[],"c":{}}"#, 2));
+        assert!(!has_more_than(br#"{"a":1}"#, 2));
+        // Damaged after the cap: still over it.
+        assert!(has_more_than(b"[1,2,3,", 2));
+        assert!(!has_more_than(b"\"text\"", 0));
+        assert!(!has_more_than(b"", 0));
     }
 }

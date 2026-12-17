@@ -55,10 +55,16 @@ security rules of M1 and M2 and before the M3 plan. Some of it cannot be built i
 - **A folder picker, on both platforms.** `legacy_import_via_picker` opens a native folder picker from Rust
   ([ADR 0014]). The user picks the folder that holds `data.json` and `settings.json`. On Windows the picker starts in
   the default location. A folder, not two file picks: the two files belong together, and one pick cannot mix them up.
+- A picked folder that is itself a link (a symbolic link, or on Windows a junction or another reparse point) is
+  refused with `validation.invalid` (field `folder`): it could point at a network share.
 - The core opens only `data.json` and `settings.json` in that folder, refuses anything that is not a regular file
   (no symlink is followed on Unix), and reads at most **16 MiB** + 1 byte of each. A v2 `data.json` with a thousand
   games is about 1 MiB. A larger file is refused with `legacy.too_large`. A missing `settings.json` skips the settings,
   as an invalid one does.
+- Memory stays near the file size. The entries of `data.json` are counted before any is built, and the count stops at
+  the limit + 1. `settings.json` is read into the keys the importer uses only; every other key is skipped while it is
+  read, never kept. A value is built only from a short scalar, and `"Theme List"` stops at 10 000 entries (more is not
+  the v2.0.0 format).
 - Strict parsing and the v2.0.0 format check stay as legacy-import.md describes them. Values outside the cloud's
   bounds do not fail the file: an entry with `TotalPlay` over 100 000 h is skipped and listed; an entry whose last
   session is longer than 7 days, starts before 2000-01-01 or ends after the time of the import (no
@@ -76,7 +82,9 @@ a pre-import database backup ([ADR 0026]), and writes everything in one transact
 
 - `legacy_detect()` looks at the default location (Windows only; on Linux it always reports nothing). It returns
   whether both files are there, the number of games and the total playtime (from a bounded parse of `data.json`), and
-  `imported_at`. It writes nothing.
+  `imported_at`. It writes nothing. The library calls it on every load, so it reads `legacy.imported_at` and
+  `legacy.offer_dismissed_at` first: when either is set, the offer never shows, and it returns `show_offer: false`
+  with no counts, without reading the files.
 - When the files are found, `legacy.imported_at` is unset and the offer was not dismissed, the **library shows a
   banner**: "Gameplay Time Tracker 2 data found: N games, H hours. Import…" with **Import…** and **Not now**.
   **Import…** calls `legacy_import_detected()`. **Not now** calls `legacy_offer_dismiss()`, which stores
@@ -97,6 +105,9 @@ the new one. The importer offers to delete it, **on Windows only**:
   Tracker 2 at login?" with **Delete** and **Keep**. Only **Delete** deletes it.
 - The core builds the path itself and never follows a reparse point. The page cannot trigger the dialog on its own;
   it comes only at the end of an import.
+- The import commands hold the shell's one native-dialog slot from start to end (the picker, the confirmation and
+  this dialog). While a picker, a launch confirmation or the JSON import confirmation is open, an import command is
+  `declined` without a dialog, and the reverse.
 - The old app itself stays installed; the summary says the user can uninstall it.
 
 ### Duplicates and overlaps

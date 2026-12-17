@@ -179,6 +179,75 @@ async fn settings_that_are_missing_damaged_or_not_an_object_are_skipped() {
 }
 
 #[tokio::test]
+async fn only_the_keys_the_importer_reads_are_kept_and_each_value_stays_small() {
+    let core = core().await;
+    let data = fixture("ordinary/data.json");
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    // Deep nesting in a key the importer never reads: skipped without recursion.
+    let text = format!(r#"{{"Theme List":[],"Unused":{deep},"Backup On Exit":true}}"#);
+    let dir = folder(Some(&data), Some(text.as_bytes()));
+    let planned = plan(&core, &dir, Platform::Unix).await.expect("plan");
+    assert_eq!(planned.counts().settings_status, SettingsStatus::Imported);
+    assert_eq!(planned.counts().settings, 1);
+    // In a key it reads: that value is of the wrong type, and the rest still imports.
+    let long = "x".repeat(10_000);
+    let text = format!(
+        r#"{{"Theme List":[{{"Theme Name":"Deep","Colors":{deep}}},{{"Theme Name":"{long}","Colors":{{}}}}],
+            "Backup On Exit":{deep},"Display Type":2,"SteamGridDB API key":"{long}",
+            "Remote Machine":{{"Password":"{long}","Junk":{deep}}}}}"#
+    );
+    let dir = folder(Some(&data), Some(text.as_bytes()));
+    let summary = import(&core, &dir, Platform::Unix).await;
+    assert_eq!(summary.settings_status, SettingsStatus::Imported);
+    assert_eq!(summary.settings_imported, vec!["ui.layout"]);
+    assert_eq!(
+        summary.settings_skipped,
+        vec![SkippedSetting {
+            key: "Backup On Exit".to_owned(),
+            reason: SettingSkipReason::InvalidValue,
+        }]
+    );
+    assert_eq!(summary.sgdb_key, SgdbKeyOutcome::Refused);
+    assert!(summary.remote_password_left_behind);
+    let reasons: Vec<(u32, ThemeSkipReason)> = summary
+        .themes_skipped
+        .iter()
+        .map(|t| (t.index, t.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            (0, ThemeSkipReason::NoColors),
+            (1, ThemeSkipReason::InvalidName)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_theme_list_past_its_cap_is_not_the_v2_format() {
+    let core = core().await;
+    let data = fixture("ordinary/data.json");
+    let text = format!(r#"{{"Theme List":[{}0]}}"#, "0,".repeat(10_000));
+    let dir = folder(Some(&data), Some(text.as_bytes()));
+    let planned = plan(&core, &dir, Platform::Unix).await.expect("plan");
+    assert_eq!(
+        planned.counts().settings_status,
+        SettingsStatus::Unsupported
+    );
+    // At the cap: every entry past the theme limit is skipped as too many.
+    let text = format!(r#"{{"Theme List":[{}0]}}"#, "0,".repeat(9_999));
+    let dir = folder(Some(&data), Some(text.as_bytes()));
+    let summary = import(&core, &dir, Platform::Unix).await;
+    assert_eq!(summary.settings_status, SettingsStatus::Imported);
+    assert_eq!(summary.themes_skipped.len(), 10_000);
+    assert!(
+        summary.themes_skipped[500..]
+            .iter()
+            .all(|t| t.reason == ThemeSkipReason::TooMany)
+    );
+}
+
+#[tokio::test]
 async fn hostile_settings_are_checked_one_by_one() {
     let core = core().await;
     let dir = folder(

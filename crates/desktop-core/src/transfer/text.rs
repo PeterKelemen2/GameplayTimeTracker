@@ -2,11 +2,15 @@
 //!
 //! The text holds counts and fixed words only: no game, config or theme name, no path, no URI.
 //! A hostile file therefore cannot put a line of its own into the dialog, reorder its text or
-//! push the real counts out of view. Setting keys are not shown either, only how many change.
+//! push the real counts out of view. The settings that change are named by their registry key
+//! (`data.backup_db_on_exit`): each key is looked up in the fixed registry and the registry's own
+//! text is shown, so a file can turn off a backup or slow tracking only in plain view. Their
+//! values and the skipped keys are not shown.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 
 use super::{ImportCounts, ImportMode, ImportSummary};
+use crate::settings;
 
 /// What the shell shows in the native dialog. Only the button labelled [`approve`](Self::approve)
 /// approves; closing the dialog in any other way declines.
@@ -71,11 +75,20 @@ pub fn confirm_request(summary: &ImportSummary) -> ImportConfirmRequest {
     lines.push(counts_line("Process matchers", &summary.matchers, true));
     lines.push(counts_line("Sessions", &summary.sessions, false));
     lines.push(counts_line("Themes", &summary.themes, true));
+    // Registry keys only: a key the registry does not know is neither counted nor shown.
+    let changed: Vec<&'static str> = summary
+        .settings_changed
+        .iter()
+        .filter_map(|key| settings::find(key).map(|def| def.key))
+        .collect();
     lines.push(format!(
         "Settings: {} change, {} skipped",
-        summary.settings_changed.len(),
+        changed.len(),
         summary.settings_skipped_total
     ));
+    if !changed.is_empty() {
+        lines.push(format!("Settings that change: {}", changed.join(", ")));
+    }
     lines.push(String::new());
     if summary.unconfirmed_launch_configs > 0 {
         lines.push(format!(

@@ -43,7 +43,8 @@ details). A `data.json` that is not valid JSON is `legacy.damaged`, one larger t
 
 If `settings.json` does not match the v2.0.0 format (for example, it has no `"Theme List"` array), is not valid JSON,
 is too large or is missing, the importer skips the settings, imports the games anyway, and says so in the summary.
-Within a valid file, each setting is checked on its own: a value of the wrong type is skipped and listed.
+Within a valid file, each setting is checked on its own: a value of the wrong type is skipped and listed. The importer
+keeps only the keys it reads; any other key is skipped while the file is read, whatever it holds.
 
 If users ask for 1.x support later, it can be a separate web page that converts the old files, so the desktop app
 never has to carry it (see the [roadmap backlog](roadmap.md#backlog)).
@@ -63,13 +64,16 @@ Settings → Data always has **Import from Gameplay Time Tracker 2…**. It open
 both platforms ([ADR 0014]); on Windows it starts in the default location. The user picks the folder that holds
 `data.json` and `settings.json`. The core opens only those two names in it, refuses anything that is not a regular
 file (a symbolic link or junction is refused, not followed), and reads at most 16 MiB of each. The picked folder's
-path gets the text checks of [ADR 0014] first, so a network (UNC) path is refused on Windows.
+path gets the text checks of [ADR 0014] first, so a network (UNC) path is refused on Windows. A picked folder that is
+itself a link (a symbolic link, or a junction on Windows) is refused too.
 
 `legacy_detect` returns `null` on Linux and when the default location has no `data.json`. Otherwise it returns
 whether `data.json` is in the v2.0.0 format, the number of games and their total playtime, whether `settings.json` is
-there, `imported_at`, `offer_dismissed_at`, and `show_offer` (no import ran and the offer was not dismissed). The
-import commands return the summary (`imported`) or `declined`; the picker command returns `null` when the user
-cancels the picker. One import runs at a time.
+there, `imported_at`, `offer_dismissed_at`, and `show_offer` (no import ran and the offer was not dismissed). After an
+import or **Not now** the offer never shows, so `legacy_detect` does not read the files then: it returns
+`show_offer: false` with no counts. The import commands return the summary (`imported`) or `declined`; the picker
+command returns `null` when the user cancels the picker. One import runs at a time, and no other native dialog (a
+picker or a confirmation) opens while it runs: a command that would open one gets its "nothing happened" result.
 
 Before it writes anything, the importer shows a native confirmation with what it found: counts only, never a name
 or a path from the files. Then it makes a pre-import

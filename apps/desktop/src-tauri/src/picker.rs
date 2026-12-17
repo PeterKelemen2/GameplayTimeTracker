@@ -13,24 +13,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::DialogExt;
 
-/// True while a picker is open. A page that calls the command again meanwhile gets `None` instead
-/// of a second picker.
-static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+/// True while a native dialog that the page can trigger is open: a picker, the launcher's
+/// confirmation, the JSON import confirmation, or the v2 import's dialogs (its confirmation and
+/// the Startup shortcut dialog). One slot for all of them, so at most one such dialog is open at a
+/// time: a command that cannot claim it returns its "nothing happened" result (`null`, `false` or
+/// `declined`) without a dialog.
+static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Clears [`PICKER_OPEN`] when the pick ends, also when the command's future is dropped.
+/// Clears [`DIALOG_OPEN`] when the dialog ends, also when the command's future is dropped. A
+/// command that shows more than one dialog (a picker, then a confirmation) holds it throughout.
 pub(crate) struct OpenGuard;
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
-        PICKER_OPEN.store(false, Ordering::Release);
+        DIALOG_OPEN.store(false, Ordering::Release);
     }
 }
 
-/// Claims the one picker slot for another module's picker (the theme file pickers use it), or
-/// returns `None` when a picker is open. The slot is free again when the guard drops.
+/// Claims the one native-dialog slot, or returns `None` when a dialog is open. The slot is free
+/// again when the guard drops.
 pub(crate) fn begin() -> Option<OpenGuard> {
-    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
-        tracing::debug!("a picker is already open");
+    if DIALOG_OPEN.swap(true, Ordering::AcqRel) {
+        tracing::debug!("a native dialog is already open");
         None
     } else {
         Some(OpenGuard)
@@ -54,11 +58,7 @@ pub(crate) fn begin() -> Option<OpenGuard> {
 /// its own. This task only awaits a channel, so neither the async runtime nor the event loop is
 /// blocked while the picker is open.
 pub(crate) async fn pick_game_file(window: &WebviewWindow<Wry>) -> Option<PathBuf> {
-    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
-        tracing::debug!("a picker is already open");
-        return None;
-    }
-    let _guard = OpenGuard;
+    let _guard = begin()?;
 
     let mut builder = window
         .dialog()
@@ -95,11 +95,7 @@ pub(crate) async fn pick_program_to_locate(
     window: &WebviewWindow<Wry>,
     start: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if PICKER_OPEN.swap(true, Ordering::AcqRel) {
-        tracing::debug!("a picker is already open");
-        return None;
-    }
-    let _guard = OpenGuard;
+    let _guard = begin()?;
 
     let mut builder = window
         .dialog()
@@ -226,15 +222,14 @@ pub(crate) async fn pick_export_to_import(
 
 /// Lets the user pick a folder, in a picker that is modal to `window`. `start` is the folder it
 /// opens in, which Rust chose (for the v2 import, the default location on Windows); `None` leaves
-/// the choice to the system. The same rules as [`pick_game_file`]: the page sets no option, one
-/// picker at a time, `None` on cancel or when the picker returned no local path.
+/// the choice to the system. The page sets no option; `None` on cancel or when the picker returned
+/// no local path. The caller holds the dialog slot (`_slot`) through the pick and what follows.
 pub(crate) async fn pick_folder(
     window: &WebviewWindow<Wry>,
     title: &str,
     start: Option<PathBuf>,
+    _slot: &OpenGuard,
 ) -> Option<PathBuf> {
-    let _guard = begin()?;
-
     let mut builder = window.dialog().file().set_title(title).set_parent(window);
     if let Some(start) = start {
         builder = builder.set_directory(start);
@@ -251,5 +246,20 @@ pub(crate) async fn pick_folder(
             tracing::warn!(%error, "the picker returned no local path");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The only test that claims the slot: tests run in parallel, and the slot is global.
+    #[test]
+    fn one_native_dialog_at_a_time() {
+        let first = begin().expect("free");
+        assert!(begin().is_none(), "a second dialog of any kind waits");
+        drop(first);
+        let again = begin().expect("free again after the guard drops");
+        drop(again);
     }
 }

@@ -33,7 +33,7 @@
 //! [ADR 0027]: ../../../docs/decisions/0027-v2-importer-in-m3.md
 
 mod data;
-mod files;
+pub(crate) mod files;
 mod platform;
 mod settings_file;
 mod store;
@@ -401,7 +401,8 @@ pub struct LegacyCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct LegacyDetection {
     /// `data.json` is in the v2.0.0 format. When `false`, the counts are 0 and an import shows
-    /// why.
+    /// why. When `show_offer` is `false`, the files were not read: this, the counts and
+    /// `has_settings` are then `false` and 0.
     pub supported: bool,
     /// The games and their playtime, as far as `data.json` tells: before the duplicate check.
     pub games: u32,
@@ -568,6 +569,10 @@ impl Legacy {
     /// What is at the default location (`legacy_detect`): `None` on Linux, or when the folder has
     /// no `data.json`. Writes nothing.
     ///
+    /// The internal keys are read first. After an import or a dismissal the offer never shows, so
+    /// the files are not read at all (the library calls this on every load): the detection then
+    /// has `show_offer: false`, `supported: false`, no counts and `has_settings: false`.
+    ///
     /// # Errors
     ///
     /// `internal.database` if the internal state cannot be read.
@@ -580,6 +585,24 @@ impl Legacy {
 
     /// [`detect`](Self::detect) in any folder, for tests.
     pub(crate) async fn detect_in(&self, folder: PathBuf) -> CoreResult<Option<LegacyDetection>> {
+        let (imported_at, offer_dismissed_at) = {
+            let mut conn = self.pool.acquire().await?;
+            (
+                store::read_time(&mut conn, IMPORTED_AT_KEY).await?,
+                store::read_time(&mut conn, OFFER_DISMISSED_AT_KEY).await?,
+            )
+        };
+        if imported_at.is_some() || offer_dismissed_at.is_some() {
+            return Ok(Some(LegacyDetection {
+                supported: false,
+                games: 0,
+                total_seconds: 0,
+                has_settings: false,
+                imported_at,
+                offer_dismissed_at,
+                show_offer: false,
+            }));
+        }
         let read = blocking(move || {
             let data = files::read_capped_in(&folder, "data.json", MAX_FILE_BYTES);
             let has_settings = matches!(
@@ -620,9 +643,6 @@ impl Legacy {
                 )
                 .fold((0_u32, 0_i64), |(n, sum), s| (n + 1, sum.saturating_add(s)))
         });
-        let mut conn = self.pool.acquire().await?;
-        let imported_at = store::read_time(&mut conn, IMPORTED_AT_KEY).await?;
-        let offer_dismissed_at = store::read_time(&mut conn, OFFER_DISMISSED_AT_KEY).await?;
         Ok(Some(LegacyDetection {
             supported,
             games,
@@ -630,7 +650,7 @@ impl Legacy {
             has_settings,
             imported_at,
             offer_dismissed_at,
-            show_offer: imported_at.is_none() && offer_dismissed_at.is_none(),
+            show_offer: true,
         }))
     }
 
@@ -669,11 +689,14 @@ impl Legacy {
 
     /// Plans the import from a folder the user picked in the native folder picker
     /// (`legacy_import_via_picker`). The folder's path is checked as text first: on Windows a
-    /// network (UNC) or device path is refused.
+    /// network (UNC) or device path is refused. Then a folder that is itself a link (a symbolic
+    /// link, or on Windows a junction or another reparse point) is refused: it could point at a
+    /// network share.
     ///
     /// # Errors
     ///
-    /// - `validation.invalid` (field `folder`) for a path that fails the text checks
+    /// - `validation.invalid` (field `folder`) for a path that fails the text checks, or a folder
+    ///   that is a link
     /// - `legacy.not_found`, `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` or
     ///   `legacy.unsupported_version` for `data.json`
     /// - `internal.io`, `internal.database`
@@ -682,6 +705,17 @@ impl Legacy {
             .to_str()
             .ok_or_else(|| CoreError::invalid_field("folder", "The path is not valid Unicode"))?;
         validate::absolute_path("folder", text)?;
+        let picked = folder.to_owned();
+        let linked = blocking(move || {
+            Ok(std::fs::symlink_metadata(&picked).is_ok_and(|metadata| files::is_link(&metadata)))
+        })
+        .await?;
+        if linked {
+            return Err(CoreError::invalid_field(
+                "folder",
+                "The folder is a link: pick the folder it points to",
+            ));
+        }
         self.plan_with(
             folder.to_owned(),
             LegacySource::PickedFolder,

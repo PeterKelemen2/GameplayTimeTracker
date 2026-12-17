@@ -73,12 +73,14 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<RawEntry>, LegacyFailure> {
     }
     // The syntax first, without building anything: a damaged file is not a wrong version.
     serde_json::from_slice::<IgnoredAny>(bytes).map_err(|_| LegacyFailure::Damaged)?;
-    let entries: Vec<RawEntry> =
-        serde_json::from_slice(bytes).map_err(|_| LegacyFailure::UnsupportedVersion)?;
-    if entries.len() > MAX_ENTRIES {
+    // The count next, without keeping anything: entry `MAX_ENTRIES + 1` stops it, so a file of
+    // tiny entries never becomes millions of them in memory.
+    if bytes.trim_ascii_start().starts_with(b"[")
+        && crate::transfer::format::has_more_than(bytes, MAX_ENTRIES)
+    {
         return Err(LegacyFailure::TooLarge);
     }
-    Ok(entries)
+    serde_json::from_slice(bytes).map_err(|_| LegacyFailure::UnsupportedVersion)
 }
 
 /// `[h, m, s]` in seconds. `u128` cannot overflow for any three `u64`s.

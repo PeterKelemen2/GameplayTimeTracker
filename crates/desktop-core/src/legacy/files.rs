@@ -6,6 +6,9 @@
 //! reparse point (a symbolic link or a junction) is refused. The type is checked again on the open
 //! handle. At most [`MAX_FILE_BYTES`] + 1 bytes are read, so a huge file costs no more than that.
 //!
+//! The JSON import opens the file the user picked with the same helpers ([`is_plain_file`],
+//! [`open_no_follow`], [`is_link_error`]).
+//!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
 
 use std::fs::{File, Metadata};
@@ -31,8 +34,14 @@ pub(super) enum ReadError {
 
 /// Whether the metadata (of a path not followed, or of an open handle) is a plain regular file:
 /// not a folder, link, device or FIFO, and on Windows no reparse point.
-pub(super) fn is_plain_file(metadata: &Metadata) -> bool {
+pub(crate) fn is_plain_file(metadata: &Metadata) -> bool {
     metadata.file_type().is_file() && !is_reparse_point(metadata)
+}
+
+/// Whether the metadata of a path not followed is a link: a symbolic link, or on Windows any
+/// reparse point (a junction too).
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
+    metadata.file_type().is_symlink() || is_reparse_point(metadata)
 }
 
 #[cfg(windows)]
@@ -50,7 +59,7 @@ const fn is_reparse_point(_: &Metadata) -> bool {
 
 /// Opens `path` for reading without following a final link and without blocking.
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -60,7 +69,7 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
 
 /// Opens `path` for reading; a reparse point is opened itself, not its target.
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     /// `FILE_FLAG_OPEN_REPARSE_POINT`.
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -71,18 +80,18 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_no_follow(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
 /// `ELOOP`: what `open` with `O_NOFOLLOW` returns for a symbolic link.
 #[cfg(unix)]
-fn is_link_error(error: &io::Error) -> bool {
+pub(crate) fn is_link_error(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::ELOOP)
 }
 
 #[cfg(not(unix))]
-const fn is_link_error(_: &io::Error) -> bool {
+pub(crate) const fn is_link_error(_: &io::Error) -> bool {
     false
 }
 

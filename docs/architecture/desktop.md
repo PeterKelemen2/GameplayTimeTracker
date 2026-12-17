@@ -183,6 +183,11 @@ themes and export files, and later cloud data.
   SGDB, and the UI never sees a token or a key.
 - **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
+- **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell: the
+  pickers, the launch confirmation, the JSON import confirmation, and the v2 import's confirmation and Startup
+  shortcut dialog. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
+  (`null`, `false` or `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds
+  the slot throughout. So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
 - **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
   must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
   trusted to do it.
@@ -1043,14 +1048,21 @@ The format, the limits and the merge and replace rules are in [ADR 0024]; the da
     running sessions, `startup.launch_on_login` and internal state. Only registry settings are exported.
   - `backup_configs` is always empty in version 1. M4 adds save backup configs as version 2.
   - Absolute paths are exported as they are.
+  - The file is written to a temporary file in the chosen folder and then renamed. On Unix the temporary file is
+    created with mode `0600`, whatever the umask, so the export (the whole library) is readable by the user only, like
+    the database and its backups. Theme exports (`themes_export_via_picker`) use the same writer and get the same
+    mode.
 - **Versions.** A reader accepts every older version and refuses a newer one (`transfer.unsupported_version`). Within a
   version, unknown fields are refused, so every new field bumps the version. Unknown setting keys are skipped and
   listed.
-- **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a regular file of at most
-  32 MiB, with limits per kind. Every value gets the checks of the IPC command that would create it: names, the
-  typed-path checks for launch targets and matchers, the URI checks, the theme validator, the settings registry, and
-  the session bounds of the cloud, with no session that ends after now. Then a **native** confirmation from Rust shows the counts, the core makes a
-  pre-import database backup, and it imports in one transaction.
+- **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a plain regular file of at most
+  32 MiB, with limits per kind. The picked path gets the typed-path text checks (on Windows no UNC or device path),
+  and a link, a junction or another reparse point is refused, never followed. The limits per kind also bound the
+  memory the reader uses ([ADR 0024] § Limits and validation). Every value gets the checks of the IPC command that
+  would create it: names, the typed-path checks for launch targets and matchers, the URI checks, the theme
+  validator, the settings registry, and the session bounds of the cloud, with no session that ends after now. Then a
+  **native** confirmation from Rust shows the counts, the core makes a pre-import database backup, and it imports in
+  one transaction.
   - *merge*: rows are matched by id, and the file wins. A launch config that the file changes loses its launch
     confirmation; one that it leaves unchanged keeps it. Sessions that are already present are skipped, and so are
     sessions that overlap an existing session of the same game ([ADR 0025]); the summary lists both.
@@ -1060,23 +1072,24 @@ The format, the limits and the merge and replace rules are in [ADR 0024]; the da
     the commit.
   - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]). Imported games have no
     images; the asset pipeline gets them as for a new game.
-  - The confirmation text holds counts and fixed words only: no name, path or URI from the file. The core writes it
-    (`transfer::confirm_request`), and the shell shows it.
+  - The confirmation text holds counts and fixed words only: no name, path or URI from the file. It names the
+    settings that change by their registry keys, which come from the fixed registry, not from the file. The core
+    writes it (`transfer::confirm_request`), and the shell shows it.
   - The core plans the import twice: once for the counts of the confirmation, and again inside the write
     transaction, on the state it then writes to. The result can differ a little from the counts that the user saw.
   - A matcher that repeats the kind and value of another matcher of its game (with the platform's case rule) is
     skipped and listed. IDs must be unique within each array; the same ID in two arrays is allowed.
   - Timestamps outside the sessions (`created_at`, `updated_at`, `exported_at`) must be from 1970 to 9999.
   - The command returns `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve, or
-    another import runs), or `null` (the picker was cancelled). The summary has the counts per kind (new, changed,
+    another import runs), or `null` (the picker was cancelled, or another native dialog is open). The summary has the counts per kind (new, changed,
     unchanged, skipped), the skipped entries with their reason (at most 100 listed), the settings that changed and
     the setting keys that were skipped, the theme repairs (at most 20 listed), and for replace what was deleted.
   - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
     `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
     `transfer.backup_failed`. Nothing is written in any of these cases.
-- **Import review (M4).** An export file can come from someone else. In M3 the confirmation shows counts only, so a
-  hostile file can still plant launch configs that ask before they start, change matchers, settings and themes, and
-  add playtime ([ADR 0024] lists it all). The M4 review lists, before the import writes anything:
+- **Import review (M4).** An export file can come from someone else. In M3 the confirmation shows counts and the
+  setting keys only, so a hostile file can still plant launch configs that ask before they start, change matchers,
+  settings and themes, and add playtime ([ADR 0024] lists it all). The M4 review lists, before the import writes anything:
   - every executable path, with its arguments
   - every URI, with its scheme
   - every save path

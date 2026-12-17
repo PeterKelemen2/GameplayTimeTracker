@@ -161,6 +161,27 @@ fn more_entries_than_the_limit_are_refused() {
 }
 
 #[test]
+fn a_file_of_tiny_entries_is_counted_before_any_entry_is_built() {
+    // 16 MiB of `{},` would be millions of entries: the count stops at the limit + 1.
+    let text = format!("[{}{{}}]", "{},".repeat(MAX_ENTRIES));
+    assert_eq!(parse(text.as_bytes()).err(), Some(LegacyFailure::TooLarge));
+    // Over the limit but damaged later: still damaged (the syntax is checked first).
+    let text = format!("[{}", "{},".repeat(MAX_ENTRIES + 1));
+    assert_eq!(parse(text.as_bytes()).err(), Some(LegacyFailure::Damaged));
+    // An object is another version, whatever its size.
+    let text = format!(
+        "{{{}\"z\":0}}",
+        (0..=MAX_ENTRIES)
+            .map(|n| format!("\"k{n}\":0,"))
+            .collect::<String>()
+    );
+    assert_eq!(
+        parse(text.as_bytes()).err(),
+        Some(LegacyFailure::UnsupportedVersion)
+    );
+}
+
+#[test]
 fn dates_with_an_offset_are_that_instant() {
     let zone = TimeZone::fixed(jiff::tz::offset(9));
     let ms = |text: &str| parse_date(text, &zone);

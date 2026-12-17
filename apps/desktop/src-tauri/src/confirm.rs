@@ -48,7 +48,13 @@ impl LaunchConfirmer for NativeConfirmer {
     /// The plugin's callback API shows the dialog on the main thread and waits for it on a thread
     /// of its own. This task only awaits a channel, so neither the async runtime nor the event
     /// loop is blocked while the dialog is open (as in `picker.rs`).
+    ///
+    /// The dialog takes the one native-dialog slot (`crate::picker::begin`): while a picker or
+    /// another confirmation is open, the launch is declined without a dialog.
     async fn confirm(&self, request: &ConfirmRequest) -> Confirmation {
+        let Some(_slot) = crate::picker::begin() else {
+            return Confirmation::Declined;
+        };
         let (title, message) = dialog_text(request);
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.window
@@ -353,7 +359,8 @@ impl NativeImportConfirmer {
 
 impl desktop_core::transfer::ImportConfirmer for NativeImportConfirmer {
     /// As [`NativeConfirmer::confirm`]: the dialog runs on the main thread and this task only
-    /// awaits a channel.
+    /// awaits a channel. It claims no slot of its own: `transfer_import_via_picker` holds the one
+    /// native-dialog slot from its picker through this dialog and the import.
     async fn confirm(
         &self,
         request: &desktop_core::transfer::ImportConfirmRequest,

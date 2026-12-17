@@ -7,7 +7,9 @@
 //!    `transfer.unsupported_version`; an older one would be converted here (only version 1
 //!    exists).
 //! 3. The version's reader checks the top level and the counts, then each entry: unknown fields
-//!    are refused, and every value gets the check of the IPC command that would create it.
+//!    are refused, and every value gets the check of the IPC command that would create it. Each
+//!    entry stays a slice of the file until it is parsed, and an array stops at its cap + 1, so
+//!    the counts bound memory as well ([`format::Entries`], [`format::Settings`]).
 //!
 //! Every failure is `transfer.invalid_file`, and its details name the array, the index and the
 //! field, never the value. Session bounds, references and caps need the database: the plan
@@ -29,7 +31,7 @@ use super::format::{
     TOP_FIELDS, ThemeV1, VERSION,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::games::validate;
+use crate::games::validate::{self, Platform};
 use crate::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
 use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
 use crate::settings::{self, STARTUP_LAUNCH_ON_LOGIN, SettingDef};
@@ -44,11 +46,15 @@ pub const MAX_THEMES: usize = 200;
 /// The most sessions in one file.
 pub const MAX_SESSIONS: usize = 1_000_000;
 /// The most launch configs in one file: every game at its own cap.
-const MAX_LAUNCH_CONFIGS: usize = MAX_GAMES * 16;
+pub(crate) const MAX_LAUNCH_CONFIGS: usize = MAX_GAMES * 16;
 /// The most matchers in one file: every game at its own cap.
-const MAX_PROCESSES: usize = MAX_GAMES * 32;
+pub(crate) const MAX_PROCESSES: usize = MAX_GAMES * 32;
 /// The most setting keys in one file. The registry has a dozen; a newer GTT has a few more.
-const MAX_SETTING_KEYS: usize = 1_000;
+pub(crate) const MAX_SETTING_KEYS: usize = 1_000;
+/// The longest JSON text of a registry setting's value. Every registry value is a boolean, a
+/// whole number or a short choice; a longer value, an array or an object is refused before a
+/// value is built from it.
+const MAX_SETTING_VALUE_BYTES: usize = 256;
 /// The largest `imported_seconds`: 100 000 hours, the cloud's limit (sync.md § Sessions).
 pub const MAX_IMPORTED_SECONDS: i64 = 360_000_000;
 /// The latest timestamp a file may hold outside the sessions: 9999-12-31T23:59:59.999Z.
@@ -152,25 +158,37 @@ pub fn read_limited(reader: impl Read, max: u64) -> CoreResult<Vec<u8>> {
 
 /// Reads an export file the user picked. Blocking.
 ///
-/// Refuses anything that is not a regular file before it is opened (a FIFO or a device would
-/// block or never end), opens it without blocking and checks it again on the handle, then reads
-/// at most [`MAX_FILE_BYTES`] + 1 bytes.
+/// The path gets the typed-path text checks first ([ADR 0014]): absolute, and on Windows no UNC
+/// or device path, so GTT never connects to a host to look at it. Then anything that is not a
+/// plain regular file is refused before it is opened: a link or (on Windows) a reparse point,
+/// which could point at a network share, and a FIFO or a device, which would block or never end.
+/// The file is opened without following a link and without blocking (the helpers of the v2
+/// importer), checked again on the handle, and at most [`MAX_FILE_BYTES`] + 1 bytes are read.
 ///
 /// # Errors
 ///
-/// `transfer.invalid_file` (field `file`) for something that is not a regular file,
-/// `transfer.too_large`, or `internal.io`.
+/// `transfer.invalid_file` (field `file`) for a path that fails the text checks or for something
+/// that is not a plain regular file, `transfer.too_large`, or `internal.io`.
+///
+/// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
+    use crate::legacy::files::{is_link_error, is_plain_file, open_no_follow};
+
     let not_a_file = || CoreError::TransferInvalid {
         message: "The chosen item is not a regular file".to_owned(),
         details: Some(serde_json::json!({ "array": null, "index": null, "field": "file" })),
     };
-    if !std::fs::metadata(path)?.is_file() {
+    checked_path(path, Platform::NATIVE)?;
+    if !is_plain_file(&std::fs::symlink_metadata(path)?) {
         return Err(not_a_file());
     }
-    let file = crate::shortcuts::open_for_reading(path)?;
+    let file = match open_no_follow(path) {
+        Ok(file) => file,
+        Err(error) if is_link_error(&error) => return Err(not_a_file()),
+        Err(error) => return Err(error.into()),
+    };
     let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    if !is_plain_file(&metadata) {
         return Err(not_a_file());
     }
     if metadata.len() > MAX_FILE_BYTES {
@@ -179,6 +197,20 @@ pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
         });
     }
     read_limited(file, MAX_FILE_BYTES)
+}
+
+/// The typed-path text checks on a picked path, as `platform` has them: `transfer.invalid_file`
+/// (field `file`) without the path. A path that is not Unicode is checked as its lossy text,
+/// which keeps its start (a UNC or device prefix).
+pub(super) fn checked_path(path: &Path, platform: Platform) -> CoreResult<()> {
+    let text = path.to_string_lossy();
+    validate::absolute_path_on("file", &text, validate::MAX_TEXT_CHARS, platform).map_err(|_| {
+        CoreError::TransferInvalid {
+            message: "The chosen file is not on a local drive, or its path is not allowed"
+                .to_owned(),
+            details: Some(serde_json::json!({ "array": null, "index": null, "field": "file" })),
+        }
+    })
 }
 
 /// A game of the file, checked.
@@ -351,6 +383,7 @@ fn locate_top(text: &str) -> CoreError {
     for field in TOP_FIELDS {
         match map.get(*field) {
             None => return invalid_at(At::top(field), "is missing"),
+            Some(value) if over_cap(field, value) => return too_many(field),
             Some(value) if !format::top_field_parses(field, value.get()) => {
                 return invalid_at(At::top(field), "has the wrong type or form");
             }
@@ -372,15 +405,37 @@ fn optional_timestamp(at: At<'_>, value: Option<Timestamp>) -> CoreResult<()> {
     value.map_or(Ok(()), |value| timestamp(at, value))
 }
 
-/// Refuses an array with more than `max` entries.
-fn at_most<T>(array: &'static str, entries: &[T], max: usize) -> CoreResult<()> {
-    if entries.len() > max {
-        return Err(invalid_at(
-            At::top(array),
-            &format!("has more than {max} entries"),
-        ));
+/// The most entries of a top-level array or of `settings`.
+const fn cap(field: &str) -> Option<usize> {
+    Some(match field.as_bytes() {
+        b"games" => MAX_GAMES,
+        b"launch_configs" => MAX_LAUNCH_CONFIGS,
+        b"processes" => MAX_PROCESSES,
+        b"sessions" => MAX_SESSIONS,
+        b"backup_configs" => 0,
+        b"themes" => MAX_THEMES,
+        b"settings" => MAX_SETTING_KEYS,
+        _ => return None,
+    })
+}
+
+/// Whether the top-level field has more entries than its cap. Counted without keeping any.
+fn over_cap(field: &str, raw: &RawValue) -> bool {
+    cap(field).is_some_and(|max| format::has_more_than(raw.get().as_bytes(), max))
+}
+
+/// The error for a top-level field over its cap.
+fn too_many(field: &'static str) -> CoreError {
+    match cap(field) {
+        Some(0) => invalid_at(
+            At::top(field),
+            "must be empty in version 1: the file needs a newer GTT",
+        ),
+        max => invalid_at(
+            At::top(field),
+            &format!("has more than {} entries", max.unwrap_or_default()),
+        ),
     }
-    Ok(())
 }
 
 /// Refuses an ID that an earlier entry of the same array has.
@@ -406,24 +461,14 @@ fn check_v1(text: &str) -> CoreResult<Checked> {
     // Informational only: never branched on.
     tracing::debug!(app_version = %safe_key(&raw.app_version), "reading an export file");
     timestamp(At::top("exported_at"), raw.exported_at)?;
-    at_most("games", &raw.games, MAX_GAMES)?;
-    at_most("launch_configs", &raw.launch_configs, MAX_LAUNCH_CONFIGS)?;
-    at_most("processes", &raw.processes, MAX_PROCESSES)?;
-    at_most("sessions", &raw.sessions, MAX_SESSIONS)?;
-    at_most("themes", &raw.themes, MAX_THEMES)?;
-    at_most("settings", &raw.settings.0, MAX_SETTING_KEYS)?;
-    if !raw.backup_configs.is_empty() {
-        return Err(invalid_at(
-            At::top("backup_configs"),
-            "must be empty in version 1: the file needs a newer GTT",
-        ));
-    }
+    // The caps and the empty `backup_configs` are checked while the top level is read: a file
+    // over a cap fails there, and `locate_top` names the field.
     Ok(Checked {
-        games: check_games(entries("games", &raw.games)?)?,
-        configs: check_configs(entries("launch_configs", &raw.launch_configs)?)?,
-        matchers: check_matchers(entries("processes", &raw.processes)?)?,
-        sessions: check_sessions(entries("sessions", &raw.sessions)?)?,
-        themes: check_themes(entries("themes", &raw.themes)?)?,
+        games: check_games(entries("games", &raw.games.0)?)?,
+        configs: check_configs(entries("launch_configs", &raw.launch_configs.0)?)?,
+        matchers: check_matchers(entries("processes", &raw.processes.0)?)?,
+        sessions: check_sessions(entries("sessions", &raw.sessions.0)?)?,
+        themes: check_themes(entries("themes", &raw.themes.0)?)?,
         ..check_settings(raw.settings)?
     })
 }
@@ -612,14 +657,26 @@ fn check_themes(themes: Vec<ThemeV1>) -> CoreResult<Vec<CheckedTheme>> {
         .collect()
 }
 
+/// A JSON scalar of at most [`MAX_SETTING_VALUE_BYTES`] as a value; `None` for anything else.
+fn small_scalar(raw: &RawValue) -> Option<Value> {
+    let text = raw.get().trim();
+    if text.len() > MAX_SETTING_VALUE_BYTES || text.starts_with(['[', '{']) {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
 /// Splits the settings into registry settings to set and keys to skip. A registry setting with a
-/// value of the wrong type or out of range refuses the file.
-fn check_settings(settings: format::Settings) -> CoreResult<Checked> {
+/// value of the wrong type or out of range refuses the file. A skipped key's value is never
+/// built: it stays a slice of the file.
+fn check_settings(settings: format::Settings<'_>) -> CoreResult<Checked> {
     let mut set = Vec::new();
     let mut skipped = Vec::new();
-    for (key, value) in settings.0 {
+    for (key, raw) in settings.0 {
         match settings::find(&key) {
             Some(def) if def.key != STARTUP_LAUNCH_ON_LOGIN.key() => {
+                // No registry kind takes `null`: a value too long or not a scalar is refused.
+                let value = small_scalar(raw).unwrap_or(Value::Null);
                 def.kind.validate(&value).map_err(|_| {
                     invalid_at(
                         At {

@@ -28,6 +28,9 @@ async fn the_offer_shows_until_an_import_runs() {
         .expect("found");
     assert_eq!(found.imported_at, Some(NOW));
     assert!(!found.show_offer);
+    // The files are not read once the offer will not show.
+    assert!(!found.supported && !found.has_settings);
+    assert_eq!((found.games, found.total_seconds), (0, 0));
 }
 
 #[tokio::test]
@@ -43,9 +46,35 @@ async fn not_now_hides_the_offer_for_good() {
         .expect("found");
     assert!(found.offer_dismissed_at.is_some());
     assert!(!found.show_offer);
+    assert!(!found.supported && !found.has_settings);
+    assert_eq!((found.games, found.total_seconds), (0, 0));
     // The import by hand still works.
     let summary = import(&core, &dir, Platform::Unix).await;
     assert_eq!(summary.games.len(), 3);
+}
+
+/// The library calls `legacy_detect` on every load: after a dismissal (or an import) the folder is
+/// not looked at. Were it read, a folder without `data.json` would give `None`.
+#[tokio::test]
+async fn a_hidden_offer_reads_no_file() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        core.legacy()
+            .detect_in(dir.path().to_owned())
+            .await
+            .expect("detect"),
+        None
+    );
+    core.legacy().dismiss_offer().await.expect("dismiss");
+    let found = core
+        .legacy()
+        .detect_in(dir.path().to_owned())
+        .await
+        .expect("detect")
+        .expect("not read, so not missing");
+    assert!(!found.show_offer && !found.supported);
+    assert_eq!(found.games, 0);
 }
 
 #[tokio::test]

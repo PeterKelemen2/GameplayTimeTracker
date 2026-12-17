@@ -9,11 +9,11 @@
 //!    finds it through the Known Folders API and deletes only a regular file of exactly that name;
 //!    the page cannot trigger this dialog on its own.
 //!
-//! One import runs at a time: a second command while one runs is declined without a dialog.
+//! The import command holds the one native-dialog slot (`crate::picker::begin`) from its start to
+//! the shortcut dialog, so one import runs at a time, and no picker or other confirmation opens
+//! over its dialogs. A command that cannot claim the slot is declined without a dialog.
 //!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
-
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use desktop_core::Core;
 use desktop_core::error::CoreResult;
@@ -35,34 +35,14 @@ const KEEP: &str = "Keep";
 /// The title of the folder picker of `legacy_import_via_picker`.
 pub(crate) const PICKER_TITLE: &str = "Choose the Gameplay Time Tracker 2 folder";
 
-/// True while an import runs (from the confirmation to the shortcut dialog).
-static IMPORT_RUNNING: AtomicBool = AtomicBool::new(false);
-
-/// Clears [`IMPORT_RUNNING`], also when the command's future is dropped.
-pub(crate) struct ImportGuard;
-
-impl Drop for ImportGuard {
-    fn drop(&mut self) {
-        IMPORT_RUNNING.store(false, Ordering::Release);
-    }
-}
-
-/// Claims the one import slot, or `None` while another import runs.
-pub(crate) fn begin() -> Option<ImportGuard> {
-    if IMPORT_RUNNING.swap(true, Ordering::AcqRel) {
-        tracing::debug!("a v2 import is already running");
-        None
-    } else {
-        Some(ImportGuard)
-    }
-}
-
 /// Asks for the confirmation, runs the import, then offers to delete the old Startup shortcut.
-/// Returns `declined` when the user did not choose **Import**: nothing is written then.
+/// Returns `declined` when the user did not choose **Import**: nothing is written then. The caller
+/// holds the dialog slot (`_slot`) throughout.
 pub(crate) async fn run(
     window: &WebviewWindow<Wry>,
     core: &Core,
     plan: LegacyPlan,
+    _slot: &crate::picker::OpenGuard,
 ) -> CoreResult<LegacyImportOutcome> {
     let (title, text) = confirmation_text(plan.counts());
     if !ask(
@@ -304,13 +284,5 @@ mod tests {
         assert_eq!(playtime(3599), "0 h 59 min");
         assert_eq!(playtime(360_000_000), "100000 h 0 min");
         assert_eq!(playtime(-5), "0 h 0 min");
-    }
-
-    #[test]
-    fn only_one_import_runs_at_a_time() {
-        let first = begin().expect("free");
-        assert!(begin().is_none());
-        drop(first);
-        assert!(begin().is_some());
     }
 }

@@ -197,7 +197,9 @@ fn fill(mut file: std::fs::File, contents: &[u8]) -> std::io::Result<()> {
 
 /// A new, empty file with a name nobody else uses, in `folder` (so that the rename stays on one
 /// file system). `create_new` fails instead of opening a file that exists, so a planted file or
-/// link of that name is never written through.
+/// link of that name is never written through. On Unix the file is created `0600` (only the
+/// user can read it), whatever the umask: an export holds the whole library, and the rename
+/// keeps the mode. Theme exports get the same mode; the user can widen it.
 fn create_temporary(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -206,11 +208,11 @@ fn create_temporary(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> 
     for attempt in 0..16_u32 {
         let name = format!(".gtt-export-{}-{nanos}-{attempt}.tmp", std::process::id());
         let candidate = folder.join(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = Some(error),
             Err(error) => return Err(error),
@@ -420,5 +422,30 @@ mod tests {
             assert_ne!(next, first);
         }
         assert_eq!(std::fs::read(&first).unwrap(), b"planted");
+    }
+
+    /// M3 security finding 1: `transfer_export_via_picker` writes the whole library (every
+    /// session, launch path and argument) with `write_atomic`, whose temporary file got the
+    /// process umask (`0644` under the usual `022`). The export was then readable by every local
+    /// user wherever it lands (`~` is `0755` on many distributions, or a shared folder), unlike
+    /// the database, its backups (`0600`, ADR 0026) and `secrets.json`. Replacing an existing
+    /// private export also widened it, because the rename puts a new inode in its place.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_is_never_readable_by_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        let new = dir.path().join("gtt-export-2026-12-17.json");
+        write_atomic(&new, b"{}").unwrap();
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "a new export has mode {mode:o}");
+
+        let private = dir.path().join("private.json");
+        std::fs::write(&private, b"old").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&private, b"{}").unwrap();
+        let mode = std::fs::metadata(&private).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "a replaced 0600 export has mode {mode:o}");
     }
 }

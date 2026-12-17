@@ -634,6 +634,67 @@ fn counts_are_capped_before_the_entries_are_read() {
 }
 
 #[test]
+fn every_cap_holds_while_the_file_is_read() {
+    for (array, max) in [
+        ("launch_configs", MAX_GAMES * 16),
+        ("processes", MAX_GAMES * 32),
+    ] {
+        let mut file = base();
+        file[array] = Value::Array(vec![json!(0); max + 1]);
+        let error = refused(&file);
+        assert_eq!(details(&error)["array"], array);
+        assert!(error.to_string().contains(&max.to_string()), "{array}");
+    }
+    // Setting keys: unknown ones too, whatever their value.
+    let mut file = base();
+    file["settings"] = Value::Object((0..=1000).map(|n| (format!("k{n}"), json!(0))).collect());
+    let error = refused(&file);
+    assert_eq!(details(&error)["array"], "settings");
+    assert!(error.to_string().contains("1000"));
+    // An array over its cap that is also damaged further on is still over its cap.
+    let text = serde_json::to_string(&base())
+        .expect("json")
+        .replace("\"backup_configs\":[]", "\"backup_configs\":[{}]");
+    let error = check::check(text.as_bytes()).expect_err("not empty");
+    assert!(error.to_string().contains("newer GTT"));
+}
+
+#[test]
+fn a_setting_value_is_built_only_from_a_short_scalar() {
+    // Every registry value is a short scalar: a long string, an array or an object is refused
+    // for a registry key.
+    for value in [
+        json!("x".repeat(300)),
+        json!(["compact"]),
+        json!({ "layout": "compact" }),
+    ] {
+        let mut file = base();
+        file["settings"] = json!({ "ui.layout": value });
+        let error = refused(&file);
+        assert_eq!(field_of(&error).as_deref(), Some("ui.layout"));
+    }
+    // Deep nesting: no recursion, refused for a registry key, skipped for an unknown one.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    for (key, refused) in [("ui.layout", true), ("zzz", false)] {
+        let text = serde_json::to_string(&base()).expect("json").replace(
+            "\"settings\":{}",
+            &format!("\"settings\":{{\"{key}\":{deep}}}"),
+        );
+        let result = check::check(text.as_bytes());
+        assert_eq!(result.is_err(), refused, "{key}");
+        if let Ok(checked) = result {
+            assert_eq!(checked.skipped_settings, vec!["zzz"]);
+        }
+    }
+    // Deep nesting in an entry is refused without recursion.
+    let text = serde_json::to_string(&base())
+        .expect("json")
+        .replace("\"sessions\":[]", &format!("\"sessions\":[{deep}]"));
+    let error = check::check(text.as_bytes()).expect_err("deep");
+    assert_eq!(error.code(), "transfer.invalid_file");
+}
+
+#[test]
 fn the_reader_stops_one_byte_past_the_limit() {
     let error = read_limited(std::io::repeat(b' '), 1024).expect_err("endless");
     assert_eq!(error.code(), "transfer.too_large");
@@ -701,6 +762,63 @@ async fn a_fifo_is_refused_without_blocking() {
     .expect("no hang")
     .expect_err("a fifo");
     assert_eq!(field_of(&error).as_deref(), Some("file"));
+}
+
+/// A picked link is refused, never followed: on Windows a link or junction can point at a
+/// network share, and following it would connect to that host.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_export_file_is_refused_without_being_followed() {
+    let core = core().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = dir.path().join("real.json");
+    std::fs::write(&real, bytes(&with_game())).expect("write");
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&real, &link).expect("symlink");
+    let error = core
+        .transfer()
+        .import_file(&link, ImportMode::Merge, &Answer::yes())
+        .await
+        .expect_err("a link");
+    assert_eq!(field_of(&error).as_deref(), Some("file"));
+    assert_eq!(count(&core, "game").await, 0);
+    // A dangling link too.
+    let dangling = dir.path().join("dangling.json");
+    std::os::unix::fs::symlink(dir.path().join("gone.json"), &dangling).expect("symlink");
+    let error = core
+        .transfer()
+        .import_file(&dangling, ImportMode::Merge, &Answer::yes())
+        .await
+        .expect_err("a dangling link");
+    assert_eq!(field_of(&error).as_deref(), Some("file"));
+}
+
+#[test]
+fn a_picked_path_gets_the_typed_path_checks() {
+    use crate::games::validate::Platform;
+    use std::path::Path;
+    for path in [
+        r"\\host\share\x.json",
+        r"//host/share/x.json",
+        r"\\?\C:\x.json",
+        r"\\.\pipe\x",
+        r"C:x.json",
+        r"C:\x.json:stream",
+        "relative.json",
+    ] {
+        let error = check::checked_path(Path::new(path), Platform::Windows).expect_err(path);
+        assert_eq!(field_of(&error).as_deref(), Some("file"), "{path}");
+        assert!(!error.to_string().contains("host"));
+    }
+    check::checked_path(Path::new(r"C:\Users\me\export.json"), Platform::Windows)
+        .expect("a drive path");
+    check::checked_path(Path::new("/home/me/export.json"), Platform::Unix).expect("absolute");
+    for path in ["relative.json", "/home/me/\u{202e}nosj.json", "/x\n.json"] {
+        assert!(
+            check::checked_path(Path::new(path), Platform::Unix).is_err(),
+            "{path}"
+        );
+    }
 }
 
 #[test]

@@ -375,8 +375,8 @@ pub(crate) async fn themes_export_via_picker(
 }
 
 /// Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.
-/// Returns `declined` when the user declined the native confirmation (or another one was open):
-/// that is no error. The page cannot answer or skip the confirmation.
+/// Returns `declined` when the user declined the native confirmation (or another native dialog
+/// was open): that is no error. The page cannot answer or skip the confirmation.
 #[tauri::command]
 pub(crate) async fn launcher_launch(
     window: WebviewWindow<Wry>,
@@ -632,41 +632,45 @@ pub(crate) async fn legacy_detect(core: State<'_, Core>) -> IpcResult<Option<Leg
 
 /// Imports v2's data from the default location (Windows; the folder comes from the Known Folders
 /// API, not from the page). Rust shows a native confirmation with the counts first; `declined`
-/// when the user does not confirm, or while another import runs. Then, on Windows, it offers to
+/// when the user does not confirm, or while another native dialog (an import, a picker, a
+/// confirmation) is open. Then, on Windows, it offers to
 /// delete v2's Startup shortcut in a second native dialog.
 #[tauri::command]
 pub(crate) async fn legacy_import_detected(
     window: WebviewWindow<Wry>,
     core: State<'_, Core>,
 ) -> IpcResult<LegacyImportOutcome> {
-    let Some(_guard) = crate::legacy_import::begin() else {
+    // The one native-dialog slot, held to the end: no picker or other confirmation meanwhile.
+    let Some(slot) = crate::picker::begin() else {
         return Ok(LegacyImportOutcome::Declined);
     };
     let plan = ipc(core.legacy().plan_detected().await)?;
-    ipc(crate::legacy_import::run(&window, &core, plan).await)
+    ipc(crate::legacy_import::run(&window, &core, plan, &slot).await)
 }
 
 /// Opens a native folder picker over the window (on Windows in v2's default location) and imports
 /// the `data.json` and `settings.json` of the folder the user picks, after the native
-/// confirmation. Returns `null` when the user cancels the picker or a picker is open, `declined`
-/// when the user does not confirm or another import runs. The page sends no path (ADR 0014).
+/// confirmation. Returns `null` when the user cancels the picker, `declined` when the user does
+/// not confirm or another native dialog (an import, a picker, a confirmation) is open. The page
+/// sends no path (ADR 0014).
 #[tauri::command]
 pub(crate) async fn legacy_import_via_picker(
     window: WebviewWindow<Wry>,
     core: State<'_, Core>,
 ) -> IpcResult<Option<LegacyImportOutcome>> {
-    let Some(_guard) = crate::legacy_import::begin() else {
+    // The one native-dialog slot, held from the picker to the last dialog.
+    let Some(slot) = crate::picker::begin() else {
         return Ok(Some(LegacyImportOutcome::Declined));
     };
     let start = desktop_core::legacy::default_folder().filter(|folder| folder.is_dir());
     let Some(folder) =
-        crate::picker::pick_folder(&window, crate::legacy_import::PICKER_TITLE, start).await
+        crate::picker::pick_folder(&window, crate::legacy_import::PICKER_TITLE, start, &slot).await
     else {
         return Ok(None);
     };
     tracing::debug!(folder = %folder.display(), "importing v2 data from a picked folder");
     let plan = ipc(core.legacy().plan_picked(&folder).await)?;
-    ipc(crate::legacy_import::run(&window, &core, plan)
+    ipc(crate::legacy_import::run(&window, &core, plan, &slot)
         .await
         .map(Some))
 }

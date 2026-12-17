@@ -55,8 +55,8 @@ export const commands = {
 	secretsSgdbKeyClear: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("secrets_sgdb_key_clear", undefined, options)),
 	/**
 	 * Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.
-	 * Returns `declined` when the user declined the native confirmation (or another one was open):
-	 * that is no error. The page cannot answer or skip the confirmation.
+	 * Returns `declined` when the user declined the native confirmation (or another native dialog
+	 * was open): that is no error. The page cannot answer or skip the confirmation.
 	 */
 	launcherLaunch: (gameId: GameId, launchConfigId: LaunchConfigId | null, options?: InvokeOptions) => typedError<LaunchOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("launcher_launch", { gameId, launchConfigId }, options)),
 	/** Every theme: the built-in ones first, then the others by name. */
@@ -178,15 +178,17 @@ export const commands = {
 	/**
 	 * Imports v2's data from the default location (Windows; the folder comes from the Known Folders
 	 * API, not from the page). Rust shows a native confirmation with the counts first; `declined`
-	 * when the user does not confirm, or while another import runs. Then, on Windows, it offers to
+	 * when the user does not confirm, or while another native dialog (an import, a picker, a
+	 * confirmation) is open. Then, on Windows, it offers to
 	 * delete v2's Startup shortcut in a second native dialog.
 	 */
 	legacyImportDetected: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_detected", undefined, options)),
 	/**
 	 * Opens a native folder picker over the window (on Windows in v2's default location) and imports
 	 * the `data.json` and `settings.json` of the folder the user picks, after the native
-	 * confirmation. Returns `null` when the user cancels the picker or a picker is open, `declined`
-	 * when the user does not confirm or another import runs. The page sends no path (ADR 0014).
+	 * confirmation. Returns `null` when the user cancels the picker, `declined` when the user does
+	 * not confirm or another native dialog (an import, a picker, a confirmation) is open. The page
+	 * sends no path (ADR 0014).
 	 */
 	legacyImportViaPicker: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_via_picker", undefined, options)),
 	/**
@@ -771,7 +773,8 @@ export type LegacyDetection = LegacyDetection_Serialize | LegacyDetection_Deseri
 export type LegacyDetection_Deserialize = {
 	/**
 	 *  `data.json` is in the v2.0.0 format. When `false`, the counts are 0 and an import shows
-	 *  why.
+	 *  why. When `show_offer` is `false`, the files were not read: this, the counts and
+	 *  `has_settings` are then `false` and 0.
 	 */
 	supported: boolean,
 	/**  The games and their playtime, as far as `data.json` tells: before the duplicate check. */
@@ -792,7 +795,8 @@ export type LegacyDetection_Deserialize = {
 export type LegacyDetection_Serialize = {
 	/**
 	 *  `data.json` is in the v2.0.0 format. When `false`, the counts are 0 and an import shows
-	 *  why.
+	 *  why. When `show_offer` is `false`, the files were not read: this, the counts and
+	 *  `has_settings` are then `false` and 0.
 	 */
 	supported: boolean,
 	/**  The games and their playtime, as far as `data.json` tells: before the duplicate check. */

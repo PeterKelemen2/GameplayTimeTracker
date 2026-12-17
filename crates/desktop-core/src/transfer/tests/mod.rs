@@ -8,6 +8,9 @@ mod hostile;
 mod merge;
 mod replace;
 mod round_trip;
+// Linux only: the tests read `/proc/self/status`.
+#[cfg(target_os = "linux")]
+mod security_m3;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -431,6 +434,23 @@ fn the_confirmation_shows_counts_and_never_a_name() {
     assert_eq!(request.title, "Import this file?");
     assert_eq!(request.approve, "Import");
     assert!(request.message.contains("Games: 3 new, 0 changed"));
+    assert!(!request.message.contains("Settings that change"));
+
+    // The registry keys that change are named; a key the registry does not know is not.
+    summary.settings_changed = vec![
+        "data.backup_db_on_exit".to_owned(),
+        "tracking.poll_interval_ms".to_owned(),
+        "Program: /usr/bin/evil".to_owned(),
+    ];
+    let request = confirm_request(&summary);
+    assert!(request.message.contains("Settings: 2 change, 0 skipped"));
+    assert!(
+        request
+            .message
+            .contains("Settings that change: data.backup_db_on_exit, tracking.poll_interval_ms\n")
+    );
+    assert!(!request.message.contains("evil"));
+    summary.settings_changed.clear();
     assert!(
         request
             .message

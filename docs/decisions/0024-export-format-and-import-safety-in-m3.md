@@ -42,7 +42,9 @@ An export file can come from someone else, and a script in the webview can call 
 ```
 
 - UTF-8 JSON, no BOM. The writer writes a temporary file next to the target, flushes it and renames it, like the
-  theme export. The file name offered in the save dialog is `gtt-export-<UTC date>.json`.
+  theme export. On Unix the temporary file is created with mode `0600`, whatever the umask, so the export is readable
+  by the user only, like the database and its backups ([ADR 0026]). The file name offered in the save dialog is
+  `gtt-export-<UTC date>.json`.
 - **IDs** are UUID strings in the canonical lower-case hyphenated form. The reader refuses any other spelling.
 - **Timestamps** are integers: UTC epoch milliseconds, the same values as in the database and over IPC. They round
   trip exactly, with no time zone, offset or precision variant to check. A person reading the file sees numbers, which
@@ -85,10 +87,20 @@ An export file can come from someone else, and a script in the webview can call 
 ### Limits and validation
 
 - The file comes from a native picker in Rust (`transfer_import_via_picker(mode)`); the page sends no path
-  ([ADR 0014]). The core refuses anything that is not a regular file, and reads at most **32 MiB** + 1 byte; a larger
-  file is refused with `transfer.too_large`.
-- Counts: at most 5 000 games, 200 themes and 1 000 000 sessions. Launch configs and matchers keep their per-game
-  limits (16 and 32), and `cmdline_contains` its total limit (64), counted over the database and the file together.
+  ([ADR 0014]). The picked path gets the typed-path text checks of [ADR 0014] (absolute; on Windows no UNC or device
+  path). The core refuses anything that is not a plain regular file, before it opens it: a symbolic link, a junction
+  or another reparse point (which could point at a network share), a folder, a FIFO or a device. It opens the file
+  without following a link, the same way as the v2 importer ([ADR 0027]), and checks the type again on the open
+  handle. It reads at most **32 MiB** + 1 byte; a larger file is refused with `transfer.too_large`.
+- Counts: at most 5 000 games, 200 themes, 1 000 000 sessions and 1 000 setting keys. Launch configs and matchers keep
+  their per-game limits (16 and 32), and `cmdline_contains` its total limit (64), counted over the database and the
+  file together.
+- The caps bound memory too. The reader keeps each entry as a slice of the file until its record is parsed, and
+  stops an array at its cap + 1 entries, so a file of millions of tiny entries is refused before they are all kept.
+  A setting value stays a slice of the file: a value is built only for a registry key, and only from a JSON scalar of
+  at most 256 bytes (every registry value is a boolean, a whole number or a short choice). A skipped key's value is
+  never built. Deep nesting is skipped without recursion, or refused by the parser's depth limit where a value is
+  built.
 - Every value gets the checks of the IPC command that would create it, with the same code:
   - game, launch config and theme names: the name checks of `games_update`, `launch_configs_create` and
     `themes_create`
@@ -116,7 +128,8 @@ Rust, modal to the main window, like the launch confirmation of [ADR 0018]. It s
 
 - games, launch configs, matchers, sessions and themes that are new, changed or skipped
 - the number of launch configs that are new or changed and will therefore ask before their first start
-- the settings that will change
+- the settings that will change, by their registry keys (for example `data.backup_db_on_exit`). The keys come from
+  the fixed registry, so they are safe to show. Their values and the skipped keys are not shown.
 - for replace: what is deleted, in counts, and that a database backup is made first
 
 Only the approve button (**Import** or **Replace**) approves; anything else returns `declined`. Then the core makes a
@@ -172,7 +185,7 @@ Someone who gets the user to import a file, or a script in the webview that call
 - **Change settings** within their ranges: slow polling, a long minimum session, no database backup on exit.
 - **Add themes**, including ones that fail the contrast pairs (the editor shows the warning).
 - **In replace mode, delete the user's data**, after the native confirmation, and with a database backup made first.
-- **Use CPU and memory** for up to a 32 MiB file.
+- **Use CPU and memory** for up to a 32 MiB file: about a few times the file size at most.
 
 It cannot set a launch confirmation, a save path, an image path, a secret or the autostart entry, and it cannot make
 the core read or write any other file.

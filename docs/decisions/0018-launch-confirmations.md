@@ -43,7 +43,10 @@ needs those answers.
   what the user saw, even if the page changed the row while the dialog was open. The change then stays unconfirmed.
 - A declined confirmation returns the outcome `declined`, which is not an error. The UI shows nothing.
 - Only one confirmation is open at a time. A launch that would need a second one returns `declined` without a
-  dialog, so a script cannot stack dialogs or race the user's click.
+  dialog, so a script cannot stack dialogs or race the user's click. The confirmation shares the shell's one
+  native-dialog slot with the pickers and the import confirmations
+  ([desktop.md § Webview hardening](../architecture/desktop.md#webview-hardening)): while any of them is open, a
+  launch that needs a confirmation is `declined` too.
 
 ### Which configs start confirmed
 
