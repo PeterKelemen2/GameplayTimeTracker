@@ -62,7 +62,7 @@ An export file can come from someone else, and a script in the webview can call 
 | `settings`       | an object from setting key to JSON value                                                                 |
 
 - Soft-deleted games are exported with `is_deleted: true`, with their sessions, so history survives a move.
-- Only ended sessions are exported. A running session is left out, and the export summary says so. On import,
+- Only ended sessions are exported. A running session is left out, and the text of the Data section says so. On import,
   `last_activity_at` is set to `ended_at`.
 - **Never exported, never imported:** `game_launch_config.confirmed_hash`, `target_key` (the core computes it again),
   `game.icon_path`, `hero_path` and `icon_source`, image files, `added_by_id` and `local_user_id`, the built-in

@@ -285,6 +285,18 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
   and history survive an accidental delete. Purging is a separate action that the user must confirm.
 - **Hash cache for backups.** The previous snapshot's `(relative_path, size, mtime) → sha256` rows act as the hash
   cache. No separate table is needed.
+- **Totals.** The view `game_totals` (migration 0001) is the one place that computes a total: the seconds of every
+  ended session plus `game.imported_seconds`. A running session does not count; the UI adds its clock. Stats by day
+  never use the view, because `imported_seconds` has no date ([ADR 0022]).
+- **Overlaps.** The schema does not stop two sessions of one game from overlapping. The core refuses a manual session
+  that overlaps any session of its game, and an import skips a session that does ([ADR 0025]).
+- **Internal state.** `application_settings` also holds two rows that are not settings: `legacy.imported_at` and
+  `legacy.offer_dismissed_at`, as epoch milliseconds. They are not in the settings registry, and an export leaves them
+  out ([desktop.md § Settings](../architecture/desktop.md#settings)).
+- **Tables that no migration creates yet.** `game_backup_config` and the backup tables come with M4, and the cloud
+  tables with M6. M3 added no migration: manual sessions, stats, the database backup, the JSON export and import and
+  the v2 importer all use the tables of migrations 0001 to 0006. An export writes `backup_configs: []` until M4
+  ([ADR 0024]).
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
@@ -295,3 +307,6 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0018]: ../decisions/0018-launch-confirmations.md
 [ADR 0019]: ../decisions/0019-shortcut-import.md
 [ADR 0020]: ../decisions/0020-sgdb-images-and-game-identity.md
+[ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md
+[ADR 0024]: ../decisions/0024-export-format-and-import-safety-in-m3.md
+[ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md

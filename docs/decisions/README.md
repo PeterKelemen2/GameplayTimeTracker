@@ -25,7 +25,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0017 | [The built-in themes are Dark and Light, a new install follows the OS, and both meet AA](0017-built-in-dark-and-light-themes.md) | Accepted |
 | 0018 | [Launch confirmations](0018-launch-confirmations.md) | Accepted |
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
-| 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted |
+| 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted, amended by 0024 |
 | 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted |
 | 0022 | [Stats split sessions into local days with `jiff`; a day runs from one local date start to the next](0022-time-zones-and-dst-for-stats.md) | Accepted |
 | 0023 | [The stats chart is an SVG that Vue renders, with a table as its text alternative](0023-stats-chart-svg-without-a-library.md) | Accepted |

@@ -197,8 +197,8 @@ The `stats` route (`apps/desktop/src/stats/`) opens from the **Stats** link in t
 It shows the all-time totals (`stats_totals`, plus the running clocks) and a daily bar chart for a range
 (`stats_daily`).
 
-- **Range.** The **Week**, **Month** and **Year** buttons choose the kind, and **Previous**, **Next** and **Today**
-  move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
+- **Range.** The **Week**, **Month** and **Year** buttons choose the kind, and **Previous week** (or month or year),
+  **Next week** and **Today** move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
   **Today** are off while the range holds today, because nothing lies after it. A change of the week start moves the
   week at once.
 - **Dates are civil dates.** The page does all its range arithmetic on `YYYY-MM-DD` dates (`dates.ts`), never on
@@ -223,7 +223,7 @@ The chart is an SVG that the component renders itself, with no chart library ([A
   `progressStart`, axis and labels in `textMuted`, today's label in `text`, all on `surface`. No grid lines,
   gradients, opacity or hover fills.
 - The y axis counts in whole minutes or whole hours, with at most five labels. The x axis labels every day up to 14
-  days, then the first day of each week, then each month.
+  days, then the first day of each week up to 92 days, then each month.
 - The `<svg>` has `role="img"` and is labelled by the figure's caption (range and total). It is not a tab stop. Each
   day has a `<title>`, on a column that has no fill but takes the pointer, so a day with a few minutes can be pointed at.
 - **Show as table** (a `<details>`) holds a `<table>` with one row per day and a total row: the text alternative,

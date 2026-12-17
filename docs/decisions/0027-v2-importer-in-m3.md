@@ -75,18 +75,21 @@ security rules of M1 and M2 and before the M3 plan. Some of it cannot be built i
 
 As for the JSON import ([ADR 0024]): the core parses and validates everything, shows a native confirmation from Rust
 with the counts (games, total playtime, skipped duplicates, dropped paths, themes, whether the key is imported), makes
-a pre-import database backup ([ADR 0026]), and writes everything in one transaction. Only then does it set
-`legacy.imported_at` and emit `games-changed`, `settings-changed` and, if the import pinned a theme, `theme-changed`.
+a pre-import database backup ([ADR 0026]), and writes everything in one transaction, with `legacy.imported_at` as its
+last write. After the commit it emits `games-changed`, `settings-changed` and, if the import pinned a theme,
+`theme-changed`.
 
 ### Offering the import without a wizard
 
-- `legacy_detect()` looks at the default location (Windows only; on Linux it always reports nothing). It returns
-  whether both files are there, the number of games and the total playtime (from a bounded parse of `data.json`), and
-  `imported_at`. It writes nothing. The library calls it on every load, so it reads `legacy.imported_at` and
-  `legacy.offer_dismissed_at` first: when either is set, the offer never shows, and it returns `show_offer: false`
-  with no counts, without reading the files.
+- `legacy_detect()` looks at the default location (Windows only; on Linux it always reports nothing). It writes
+  nothing. The library calls it on every load, so it reads `legacy.imported_at` and `legacy.offer_dismissed_at` first:
+  when either is set, the offer never shows, and it returns `show_offer: false` with no counts, without reading the
+  files. Otherwise it returns `null` when `data.json` is not there. If it is, the result says whether `data.json` is in
+  the v2.0.0 format, the number of games and the total playtime (from a bounded parse of `data.json`), whether
+  `settings.json` is there, `imported_at`, `offer_dismissed_at` and `show_offer`.
 - When the files are found, `legacy.imported_at` is unset and the offer was not dismissed, the **library shows a
-  banner**: "Gameplay Time Tracker 2 data found: N games, H hours. Import…" with **Import…** and **Not now**.
+  banner** that says how many games and how much playtime were found, with **Import…** and **Not now**. When
+  `data.json` is not in the v2.0.0 format, the banner says so, and **Import…** shows what to do.
   **Import…** calls `legacy_import_detected()`. **Not now** calls `legacy_offer_dismiss()`, which stores
   `legacy.offer_dismissed_at`.
 - `legacy.imported_at` and `legacy.offer_dismissed_at` are internal state in `application_settings`. They are not in

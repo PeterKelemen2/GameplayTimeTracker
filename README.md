@@ -14,8 +14,8 @@ The rewrite has two parts:
   - SteamGridDB artwork
   - a theme engine where every surface can be customized
   - local save backups
-  - JSON export
-  - one-click import of your v2 data
+  - JSON export and import, and a database backup on exit
+  - import of your v2 data
 - **GTT Cloud** (optional, self-hosted Docker image; Rust, Postgres, Vue 3):
   - sync of sessions and save backups between your PCs
   - a web UI with user roles

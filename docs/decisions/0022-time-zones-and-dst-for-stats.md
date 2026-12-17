@@ -30,8 +30,8 @@ give the instant at which a local date starts. The split therefore runs in the c
   - `tzdb-bundle-platform` adds the `jiff-tzdb` crate only on platforms with no system copy. Its dependency is
     limited to `cfg(any(windows, target_family = "wasm"))`, so Windows builds embed the database and Linux builds do
     not. A Windows release carries the database of its build; new rules arrive with the next release.
-  - `tz-system` finds the OS zone. The core does not need it for `stats_daily`, but it keeps the feature for log
-    lines and for tests that compare with the OS zone.
+  - `tz-system` finds the OS zone. `stats_daily` does not need it: the page sends the zone. The v2 importer does
+    ([ADR 0027]): it reads a `lastPlayDate` with no UTC offset as local time of this PC. Tests use it too.
   - `tzdb-concatenated` (Android) and `tz-fat` are left off. They add nothing on our platforms.
 - `jiff` 1.x needs Rust 1.85; the workspace uses 1.88.
 - A Linux system without `/usr/share/zoneinfo` (a very small container) has no zones. `stats_daily` then refuses every
@@ -58,7 +58,7 @@ give the instant at which a local date starts. The split therefore runs in the c
   The sum of all days equals the total length of the sessions inside the range, with no rounding loss.
 - **Running sessions count up to now.** A running session (`ended_at IS NULL`) counts as `[started_at, now)`, with
   `now` read once per query, and the response carries that `now` as `as_of`. The UI fetches again on
-  `session-started`, `session-ended` and `games-changed`, and once a minute while a session runs. The alternative,
+  `session-started`, `session-ended`, `games-changed` and `core-resync`, and once a minute while a session runs. The alternative,
   counting only ended sessions as the `game_totals` view does and letting the UI add the running time, does not work
   across midnight: the UI cannot split the running time between yesterday and today without the zone rules. A session
   that the tracker holds in memory and has not written yet ([ADR 0013]) is not counted; it is at most
@@ -125,3 +125,4 @@ Pure tests of the split, with zones from the database, cover at least:
 [ADR 0007]: 0007-polling-tracker-timestamp-sessions.md
 [ADR 0009]: 0009-legacy-import-v2-only-with-last-session.md
 [ADR 0013]: 0013-sessions-written-at-minimum-length.md
+[ADR 0027]: 0027-v2-importer-in-m3.md

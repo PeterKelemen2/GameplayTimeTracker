@@ -70,12 +70,30 @@ or a confirmation. The Windows code paths are not tested on Windows yet.
 - JSON export and import, and the database backup on exit.
 - v2.0.0 importer, including the imported last session, tested against fixtures.
 
+**Done.** Stats with DST-aware days ([ADR 0022](decisions/0022-time-zones-and-dst-for-stats.md)), and the stats page
+with an SVG chart and no chart library ([ADR 0023](decisions/0023-stats-chart-svg-without-a-library.md)). Manual
+sessions, session deletion and the session list ([ADR 0025](decisions/0025-manual-sessions-and-session-deletion.md)).
+JSON export and import, in merge and replace modes
+([ADR 0024](decisions/0024-export-format-and-import-safety-in-m3.md)). The database backup on exit and before every
+import ([ADR 0026](decisions/0026-database-backup.md)). The v2.0.0 importer, with the imported last session and a
+banner in the library instead of a wizard ([ADR 0027](decisions/0027-v2-importer-in-m3.md)). A security review of the
+whole milestone closed its gaps: exports are written with mode `0600`, the readers cap their memory while they read an
+import, a link in a picked import path is refused, only one native dialog is open at a time, and the import
+confirmation names the settings that change. The Windows code paths are tested only by CI.
+
 ## M4: Local backups, then the first public release (desktop 3.0.0)
 
 - Content-addressed snapshots: auto, manual and pre-restore. Restore and blob garbage collection.
 - Restore safety tests: symlinks and junctions inside the save folder, Windows device names, `:` in paths, and exact
   restore into a home or system folder.
-- Import review for launch targets, URIs and save paths.
+- Import review for launch targets, URIs and save paths. It must land before any import accepts save paths
+  ([ADR 0024](decisions/0024-export-format-and-import-safety-in-m3.md)).
+- Export format version 2, with the save backup configs. An M3 build refuses it.
+- Run the v2 import again to fill the save backup settings of the games that it matches by `legacy_key`. It creates no
+  game, session or offset a second time ([ADR 0027](decisions/0027-v2-importer-in-m3.md)).
+- An external-link mechanism, so that the app can open a web address in the system browser. The error for data that
+  is not in the v2.0.0 format shows the release address as plain text until then
+  ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening)).
 - Retention policies for auto and manual snapshots: newest N and/or newer than X days.
 - **Unsigned** installers (MSI or NSIS for Windows; AppImage and deb for Linux), and the Tauri updater. The Tauri
   updater still signs its update packages with its own key, which costs nothing. The release notes explain the

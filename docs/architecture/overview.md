@@ -69,22 +69,23 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 
 ## Stack
 
-| Concern             | Choice                                         | Notes                                                       |
-|---------------------|------------------------------------------------|-------------------------------------------------------------|
-| Language (backend)  | Rust (stable), tokio                           |                                                             |
-| Desktop shell       | Tauri 2                                        | Plugins: single-instance, autostart, dialog, opener, updater |
-| HTTP server         | axum + tower / tower-http                      |                                                             |
-| Database access     | sqlx                                           | SQLite on desktop, Postgres on cloud. Migrations embedded.  |
-| Process listing     | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)            |
-| Images              | `image` crate, `pelite` for PE icon extraction  |                                                             |
-| Secrets on desktop  | `keyring` crate (OS credential store)          | Falls back to a 0600 file with a warning                    |
-| Password hashing    | Argon2id                                       | Cloud only                                                  |
-| TS bindings         | `specta` + `tauri-specta`                      | Generated, never hand-written                               |
-| Frontend            | Vue 3, TypeScript, Vite                        | Custom router, own SVG icons ([frontend.md](frontend.md))   |
-| Lint / format (TS)  | oxlint, oxfmt                                  |                                                             |
-| Lint / format (Rust)| clippy (`-D warnings`), rustfmt                |                                                             |
-| Tests               | `cargo test`, vitest                           |                                                             |
-| Package manager     | pnpm                                           |                                                             |
+| Concern              | Choice                                         | Notes                                                                                         |
+|----------------------|------------------------------------------------|-----------------------------------------------------------------------------------------------|
+| Language (backend)   | Rust (stable), tokio                           |                                                                                               |
+| Desktop shell        | Tauri 2                                        | Plugins in use: single-instance, autostart, dialog. Planned: opener (external links), updater |
+| HTTP server          | axum + tower / tower-http                      |                                                                                               |
+| Database access      | sqlx                                           | SQLite on desktop, Postgres on cloud. Migrations embedded.                                    |
+| Process listing      | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)                                              |
+| Images               | `image` crate, `pelite` for PE icon extraction |                                                                                               |
+| Time zones           | `jiff`                                         | Splits sessions into local days for stats ([ADR 0022])                                        |
+| Secrets on desktop   | `keyring` crate (OS credential store)          | Falls back to a 0600 file with a warning                                                      |
+| Password hashing     | Argon2id                                       | Cloud only                                                                                    |
+| TS bindings          | `specta` + `tauri-specta`                      | Generated, never hand-written                                                                 |
+| Frontend             | Vue 3, TypeScript, Vite                        | Custom router, own SVG icons ([frontend.md](frontend.md))                                     |
+| Lint / format (TS)   | oxlint, oxfmt                                  |                                                                                               |
+| Lint / format (Rust) | clippy (`-D warnings`), rustfmt                |                                                                                               |
+| Tests                | `cargo test`, vitest                           |                                                                                               |
+| Package manager      | pnpm                                           |                                                                                               |
 
 ## Cross-cutting conventions
 
@@ -101,7 +102,8 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 - All stored timestamps are UTC.
   - SQLite: `INTEGER`, Unix epoch milliseconds.
   - Postgres: `timestamptz`.
-- The UI converts to local time only to display it, or to put a session into calendar days for stats.
+- The UI converts to local time only to display it. The core puts sessions into local calendar days for stats, in the
+  time zone that the UI sends ([ADR 0022]).
 - Durations are computed from timestamps (`ended_at - started_at`). The app never counts ticks
   ([ADR 0007]).
 
@@ -128,3 +130,4 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 [ADR 0002]: ../decisions/0002-monorepo.md
 [ADR 0007]: ../decisions/0007-polling-tracker-timestamp-sessions.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md

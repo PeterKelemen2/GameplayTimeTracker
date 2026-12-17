@@ -36,10 +36,11 @@ as what it says (`[1, 90, 0]` is 2.5 hours). The importer takes at most 10 000 e
 
 If the file does not match, the importer imports nothing and shows: "This data was not created by Gameplay Time
 Tracker 2.0.0. Download v2.0.0 from the releases page, open it once so it converts your data, then run the import
-again." The message links to the v2.0.0 release (error `legacy.unsupported_version`, with `release_url` in the
-details). A `data.json` that is not valid JSON is `legacy.damaged`, one larger than 16 MiB or with more entries is
-`legacy.too_large`, one that is not a regular file is `legacy.file_rejected`, and a folder without it is
-`legacy.not_found`.
+again." The message names the v2.0.0 release (error `legacy.unsupported_version`, with `release_url` in the
+details). The app has no way yet to open a web address, so the page shows the address as text that the user can copy,
+not as a link ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening)). A `data.json` that is not
+valid JSON is `legacy.damaged`, one larger than 16 MiB or with more entries is `legacy.too_large`, one that is not a
+regular file is `legacy.file_rejected`, and a folder without it is `legacy.not_found`.
 
 If `settings.json` does not match the v2.0.0 format (for example, it has no `"Theme List"` array), is not valid JSON,
 is too large or is missing, the importer skips the settings, imports the games anyway, and says so in the summary.
@@ -70,14 +71,13 @@ itself a link (a symbolic link, or a junction on Windows) is refused too.
 `legacy_detect` returns `null` on Linux and when the default location has no `data.json`. Otherwise it returns
 whether `data.json` is in the v2.0.0 format, the number of games and their total playtime, whether `settings.json` is
 there, `imported_at`, `offer_dismissed_at`, and `show_offer` (no import ran and the offer was not dismissed). After an
-import or **Not now** the offer never shows, so `legacy_detect` does not read the files then: it returns
-`show_offer: false` with no counts. The import commands return the summary (`imported`) or `declined`; the picker
+import or **Not now** the offer never shows, so `legacy_detect` reads no file then: it returns `show_offer: false` with
+no counts. The import commands return the summary (`imported`) or `declined`; the picker
 command returns `null` when the user cancels the picker. One import runs at a time, and no other native dialog (a
 picker or a confirmation) opens while it runs: a command that would open one gets its "nothing happened" result.
 
 Before it writes anything, the importer shows a native confirmation with what it found: counts only, never a name
-or a path from the files. Then it makes a pre-import
-database backup
+or a path from the files. Then it makes a pre-import database backup
 ([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
 imports in one transaction.
 
@@ -92,7 +92,7 @@ again. The user can still run it by hand.
 | v2 field                  | Target                                                    | Notes                                                                                                  |
 |---------------------------|-----------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
 | `gameName`                | `game.name`                                               | Trimmed                                                                                                |
-| `exePath`                 | `game_launch_config` (`kind = executable`, `is_default`)  | Windows only. Gets the typed-path checks of [ADR 0014]; a path that fails is dropped and listed, and the game imports with no launch config. Imported even if the file is missing; the UI then marks the game as not launchable. Never confirmed: the first Play asks ([ADR 0018]) |
+| `exePath`                 | `game_launch_config` (`kind = executable`, `is_default`)  | Windows only. Gets the typed-path checks of [ADR 0014]; a path that fails is dropped and listed, and the game imports with no launch config. The core never looks at the file, so a missing program imports as it is; Play then offers **Locate…** ([desktop.md § Missing executable](architecture/desktop.md#missing-executable)). Never confirmed: the first Play asks ([ADR 0018]) |
 | `exePath` (file name)     | `game_processes` (`exe_name` = file name with extension)  | v2 matched `ProcessName`, the file name without `.exe`. The new matcher compares the full file name. Taken by Windows path rules on both platforms, and kept when the path itself was dropped |
 | `arguments`               | `game_launch_config.launch_arguments`                     | Gets the checks of `launch_configs_create`. If they fail, the launch config is dropped and listed      |
 | `TotalPlay` `[h, m, s]`   | the last session plus `game.imported_seconds`             | See [Playtime](#playtime). The key is literally `TotalPlay`, because the field has no `JsonPropertyName`. |
@@ -157,6 +157,7 @@ The importer creates no session, and puts all of `TotalPlay` into `imported_seco
 - the session would end after the time of the import. The cloud allows 5 minutes into the future, but the new game
   gets a matcher, and a tracked session that starts right after the import must not overlap the imported one
   ([ADR 0025]). The importer reads this time from the same clock as the tracker and manual sessions
+- a session with the same ID exists already. This is a safety check, and it should not happen
 
 An entry whose `TotalPlay` is over 100 000 h (the cloud's limit for an offset) is skipped and reported. So is an
 entry whose name is empty or holds control, bidi or line-separator characters after trimming; a name longer than
@@ -220,31 +221,48 @@ The importer must move the alpha byte from the front to the back.
 
 The short forms `#RGB` and `#ARGB` are written out. A value that is not a WPF hex color (a named color such as `Red`,
 or any other text) takes the built-in value, and the summary counts it. A theme whose name is taken (by an earlier
-import or by one of the user's themes) is skipped and listed; a name that fails the theme name checks too.
+import or by one of the user's themes) is skipped and listed; a name that fails the theme name checks too, and so does
+a theme with no `Colors` object. The user has at most 500 custom themes, so later themes are skipped and listed
+(`too_many`). A `"Theme List"` of more than 10 000 entries is not the v2.0.0 format.
 
 New tokens with no v2 equivalent take their values from the built-in theme with the same color scheme: `Light` for a
 theme with a light background, `Dark` otherwise ([desktop.md § Themes](architecture/desktop.md#themes)).
 
 ## Testing
 
-Keep anonymized real v2.0.0 `data.json` and `settings.json` files in `crates/desktop-core/tests/fixtures/legacy/`,
-and test the importer against each of them. The fixtures should include:
+The fixtures in `crates/desktop-core/tests/fixtures/legacy/` are invented files in the form that v2.0.0 writes
+(`System.Text.Json` with its defaults: `TotalPlay` is the one key with no name, and `+` is written as `\u002B`). They
+hold no real user data. Each folder is one case, with a `data.json` and sometimes a `settings.json`. The tests are in
+`crates/desktop-core/src/legacy/tests/`. A test builds a hostile file in code when a fixture would be too large.
 
-- an empty file
-- an ordinary v2.0.0 file
-- an entry with `lastPlay` set to `[0, 0, 0]`
-- an entry where `lastPlay` is longer than `TotalPlay`
-- an entry whose `lastPlayDate` has no UTC offset
-- custom themes
-- an entry with a missing `exePath`
-- the same file imported twice, and a copy with a `lastPlayDate` that has no UTC offset imported under two time
-  zones, both of which must give the same `legacy_key`
-- a `data.json` with no `TotalPlay`, to test the "download v2.0.0" message
-- a `settings.json` that does not match the v2.0.0 format, to test that the games still import
-- hostile values: an `exePath` that is a UNC path, a device path, relative, or holds control or bidi characters;
-  `arguments` with a line break; a 16 MiB + 1 byte file; wrong JSON types; negative or huge `TotalPlay`; a
-  `lastPlayDate` far in the future; a game name with control characters
-- a `settings.json` with an SGDB key, imported with and without a key already stored
+| Fixture                | What it holds                                                                                |
+|------------------------|----------------------------------------------------------------------------------------------|
+| `ordinary`             | Three games, and a `settings.json` with themes, a current theme, an SGDB key and settings    |
+| `edges`                | Playtime edges: no last session, a last session longer than the total, no date, the default date, a date in the future or before 2000, an 8-day session, minutes over 60, 100 000 h and one hour more, an overflowing `TotalPlay`, text that is no date, an empty `exePath` |
+| `no-offset`            | A `lastPlayDate` with no UTC offset, imported under two time zones                           |
+| `hostile-paths`        | An `exePath` that is a UNC, device, relative, `..`, stream, bidi or non-`.exe` path, `arguments` with a line break, bad names, duplicates |
+| `hostile`              | One small file for each way to break the format, such as truncated, wrong types, negative values, deep nesting |
+| `empty`, `empty-array` | An empty file and `[]`: no games, as in v2                                                   |
+| `v1`                   | The v1 form: imports nothing and shows the "download v2.0.0" message                         |
+| `bad-settings`         | A `settings.json` in another format: the games still import                                  |
+| `hostile-settings`     | A `settings.json` with wrong types, a bad SGDB key, bad theme names and bad colors           |
+
+The tests also cover, among others:
+
+- the size limit (16 MiB is read, one more byte is refused), a folder, a link and a FIFO in place of a file, a picked
+  folder that is relative or a link, and an oversized `settings.json` (skipped; the games still import)
+- the same file imported twice, a deleted imported game, and a game that already starts the same program: nothing is
+  imported twice
+- a stored SGDB key is kept, and a key is imported when none is stored
+- `Start with System` from the default location and from a picked folder
+- no image is read, copied or referenced, and every launch config is unconfirmed
+- on Linux rules, no launch config is made and the matcher stays
+- the pre-import backup, and `legacy.imported_at`
+- the detection: the offer, **Not now**, and a hidden offer that reads no file
+- the memory use of a huge unused key in `settings.json` (Linux only)
+
+The rules for launch configs run with both platforms' rules on every platform. The code that finds v2's folders and
+Startup shortcut through the Known Folders API (Windows only) is small, and CI is the only place that builds it.
 
 [ADR 0009]: decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: decisions/0010-rankings-count-every-source.md

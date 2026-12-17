@@ -10,20 +10,20 @@ Windows-only WPF app. The rewrite replaces it with two products:
 
 ## Reading order
 
-| Document                                                 | What it covers                                                        |
-|----------------------------------------------------------|-----------------------------------------------------------------------|
-| [architecture/overview.md](architecture/overview.md)     | System context, repository layout, stack, cross-cutting conventions   |
-| [architecture/desktop.md](architecture/desktop.md)       | Desktop core: tracking, launcher, assets, themes, backups, export     |
-| [architecture/frontend.md](architecture/frontend.md)     | Vue conventions: router, icons, theming, layouts, settings and game pages, tooling |
-| [architecture/cloud.md](architecture/cloud.md)           | Cloud server: auth, RBAC, storage, uploads, game identity, presence   |
-| [architecture/sync.md](architecture/sync.md)             | Desktop ↔ cloud protocol: pairing, mapping, session and save sync     |
-| [data/desktop-schema.md](data/desktop-schema.md)         | SQLite schema for the desktop app                                     |
-| [data/cloud-schema.md](data/cloud-schema.md)             | Postgres schema for the cloud server                                  |
-| [legacy-import.md](legacy-import.md)                     | Importing `data.json` / `settings.json` from v2.0.0                    |
-| [proton-wine-investigation.md](proton-wine-investigation.md) | How Wine and Proton games look to the tracker on Linux (M1 gate) |
-| [decisions/](decisions/README.md)                        | Architecture decision records (ADRs)                                  |
-| [roadmap.md](roadmap.md)                                 | Milestones, in build order                                           |
-| [open-questions.md](open-questions.md)                   | Decisions not yet made                                                |
+| Document                                                     | What it covers                                                                                    |
+|--------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| [architecture/overview.md](architecture/overview.md)         | System context, repository layout, stack, cross-cutting conventions                               |
+| [architecture/desktop.md](architecture/desktop.md)           | Desktop core: tracking, sessions, stats, launcher, assets, themes, export, import, backups        |
+| [architecture/frontend.md](architecture/frontend.md)         | Vue conventions: router, icons, theming, layouts, settings, game, stats and import pages, tooling |
+| [architecture/cloud.md](architecture/cloud.md)               | Cloud server: auth, RBAC, storage, uploads, game identity, presence                               |
+| [architecture/sync.md](architecture/sync.md)                 | Desktop ↔ cloud protocol: pairing, mapping, session and save sync                                 |
+| [data/desktop-schema.md](data/desktop-schema.md)             | SQLite schema for the desktop app                                                                 |
+| [data/cloud-schema.md](data/cloud-schema.md)                 | Postgres schema for the cloud server                                                              |
+| [legacy-import.md](legacy-import.md)                         | Importing `data.json` / `settings.json` from v2.0.0                                               |
+| [proton-wine-investigation.md](proton-wine-investigation.md) | How Wine and Proton games look to the tracker on Linux (M1 gate)                                  |
+| [decisions/](decisions/README.md)                            | Architecture decision records (ADRs)                                                              |
+| [roadmap.md](roadmap.md)                                     | Milestones, in build order                                                                        |
+| [open-questions.md](open-questions.md)                       | Decisions not yet made                                                                            |
 
 ## Status
 
