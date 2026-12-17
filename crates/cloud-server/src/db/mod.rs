@@ -1,0 +1,120 @@
+//! The Postgres pool, the embedded migrations and the startup step that runs them ([ADR 0036]).
+//!
+//! Queries use `sqlx::query` and `sqlx::query_as` with bind parameters. The compile-time checked `query!` macros are
+//! not used, so the build needs no database and no offline query cache. Values are never formatted into SQL text.
+//!
+//! [ADR 0036]: ../../../../docs/decisions/0036-postgres-schema-migrations-and-test-database.md
+
+use std::time::Duration;
+
+use anyhow::Context;
+use sqlx::{
+    Connection, PgConnection, PgPool,
+    migrate::Migrator,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use tokio::time::{Instant, sleep, timeout};
+use uuid::{Uuid, uuid};
+
+use crate::config::Config;
+
+/// The migrations in `crates/cloud-server/migrations/`, embedded at compile time.
+pub static MIGRATOR: Migrator = sqlx::migrate!();
+
+/// The key of the session-level advisory lock that makes "migrate, then bootstrap" one step when several replicas
+/// start at once. The ASCII bytes of `GTT-boot`. sqlx takes its own, different migrate lock inside it.
+pub const STARTUP_LOCK_KEY: i64 = i64::from_be_bytes(*b"GTT-boot");
+
+/// How long a request waits for a pooled connection before it fails.
+pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long `/healthz` waits for `SELECT 1` ([ADR 0040]).
+///
+/// [ADR 0040]: ../../../../docs/decisions/0040-docker-image-and-example-compose.md
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long the startup step keeps trying to reach a database that refuses connections, for example one that is
+/// still starting next to the server.
+const STARTUP_CONNECT_WINDOW: Duration = Duration::from_secs(30);
+const STARTUP_CONNECT_RETRY: Duration = Duration::from_secs(1);
+
+/// The seeded roles. The migration writes these IDs.
+pub const ADMIN_ROLE_ID: Uuid = uuid!("00000000-0000-7000-8000-000000000001");
+pub const USER_ROLE_ID: Uuid = uuid!("00000000-0000-7000-8000-000000000002");
+
+/// The pool. It connects lazily: the first query opens the first connection.
+pub fn pool(config: &Config) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(config.db_max_connections)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .connect_lazy_with(config.database.expose().clone())
+}
+
+/// Runs the migrations under [`STARTUP_LOCK_KEY`], on a dedicated connection with the pool's settings. Safe to call
+/// from several replicas at once: the others wait, then find nothing to do.
+///
+/// The connection is not taken from the pool, so the lock can never go back to the pool with it. Closing the
+/// connection would release the lock too; it is released explicitly first.
+pub async fn prepare(pool: &PgPool) -> anyhow::Result<()> {
+    let mut conn = connect_for_startup(&pool.connect_options()).await?;
+
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(STARTUP_LOCK_KEY)
+        .execute(&mut conn)
+        .await
+        .context("cannot take the startup lock")?;
+
+    let result = startup_steps(&mut conn).await;
+
+    let unlocked = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
+        .bind(STARTUP_LOCK_KEY)
+        .fetch_one(&mut conn)
+        .await;
+    if let Err(error) = conn.close().await {
+        tracing::warn!(%error, "cannot close the startup connection");
+    }
+
+    result?;
+    match unlocked {
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!("the startup lock was not held"),
+        Err(error) => Err(error).context("cannot release the startup lock"),
+    }
+}
+
+/// What runs under the startup lock.
+async fn startup_steps(conn: &mut PgConnection) -> anyhow::Result<()> {
+    MIGRATOR
+        .run(&mut *conn)
+        .await
+        .context("cannot run the database migrations")?;
+    tracing::info!("database migrations are up to date");
+
+    // The bootstrap of the first admin (ADR 0037) runs here: after the migrations, under the same lock.
+    Ok(())
+}
+
+/// Connects, and retries for [`STARTUP_CONNECT_WINDOW`] while the database cannot be reached. Other errors (a wrong
+/// password, a missing database) fail at once.
+async fn connect_for_startup(options: &PgConnectOptions) -> anyhow::Result<PgConnection> {
+    let deadline = Instant::now() + STARTUP_CONNECT_WINDOW;
+    loop {
+        match PgConnection::connect_with(options).await {
+            Ok(conn) => return Ok(conn),
+            Err(error @ sqlx::Error::Io(_)) if Instant::now() < deadline => {
+                tracing::warn!(%error, "cannot reach the database, trying again");
+                sleep(STARTUP_CONNECT_RETRY).await;
+            }
+            Err(error) => return Err(error).context("cannot connect to the database"),
+        }
+    }
+}
+
+/// `true` when the database answers `SELECT 1` within [`HEALTH_TIMEOUT`].
+pub async fn is_healthy(pool: &PgPool) -> bool {
+    let ping = sqlx::query("SELECT 1").execute(pool);
+    matches!(timeout(HEALTH_TIMEOUT, ping).await, Ok(Ok(_)))
+}
+
+#[cfg(test)]
+mod tests;

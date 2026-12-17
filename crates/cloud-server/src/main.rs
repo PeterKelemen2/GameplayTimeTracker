@@ -1,16 +1,11 @@
-//! The cloud server binary: reads the config from the environment, sets up logging and serves.
+//! The cloud server binary: reads the config from the environment, prepares the database and serves.
 //!
-//! - `GTT_BIND`: the address to listen on. Default `0.0.0.0:8080`.
-//! - `RUST_LOG`: the log filter. Default `info`.
-
-use std::env::{self, VarError};
+//! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
 
 use anyhow::Context;
-use cloud_server::{Embedded, app};
+use cloud_server::{AppState, Config, Embedded, app, db};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
-
-const DEFAULT_BIND: &str = "0.0.0.0:8080";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -25,21 +20,23 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(filter)
         .init();
 
-    let bind = match env::var("GTT_BIND") {
-        Ok(value) if !value.is_empty() => value,
-        Ok(_) | Err(VarError::NotPresent) => DEFAULT_BIND.to_owned(),
-        Err(error @ VarError::NotUnicode(_)) => return Err(error).context("invalid GTT_BIND"),
-    };
-    let listener = TcpListener::bind(&bind)
+    let config = Config::from_env().context("invalid configuration")?;
+
+    let pool = db::pool(&config);
+    db::prepare(&pool).await?;
+
+    let listener = TcpListener::bind(config.bind)
         .await
-        .with_context(|| format!("cannot listen on {bind}"))?;
+        .with_context(|| format!("cannot listen on {}", config.bind))?;
     tracing::info!(address = %listener.local_addr()?, "listening");
 
-    axum::serve(listener, app(Embedded))
+    let state = AppState::new(pool.clone(), config, Embedded);
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;
 
+    pool.close().await;
     tracing::info!("stopped");
     Ok(())
 }

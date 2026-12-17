@@ -10,7 +10,12 @@ use axum::{
 };
 use tower::ServiceExt;
 
-use crate::{Asset, AssetSource, Embedded, app};
+use sqlx::PgPool;
+
+use crate::{
+    Asset, AssetSource, Embedded, app,
+    testing::{db_test, state_with_db, state_without_db},
+};
 
 const INDEX_HTML: &str = r#"<!doctype html><div id="app"></div>"#;
 const SECRET: &str = "SECRET-FROM-OUTSIDE-THE-WEB-ROOT";
@@ -105,22 +110,36 @@ async fn get(router: &Router, uri: &str) -> Reply {
 }
 
 fn built_app() -> Router {
-    app(MemoryAssets::built())
+    app(state_without_db(MemoryAssets::built()))
 }
 
+db_test! {
+    async fn healthz_answers_ok_when_the_database_answers(pool: PgPool) {
+        let router = app(state_with_db(pool, MemoryAssets::built()));
+        let reply = get(&router, "/healthz").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.header(header::CONTENT_TYPE).starts_with("text/plain"));
+        assert_eq!(reply.header(header::CACHE_CONTROL), "no-store");
+        assert_eq!(reply.body, "ok");
+    }
+}
+
+db_test! {
+    async fn healthz_works_without_a_built_web_app(pool: PgPool) {
+        let reply = get(&app(state_with_db(pool, MemoryAssets::default())), "/healthz").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.body, "ok");
+    }
+}
+
+/// The pool of [`state_without_db`] cannot connect. `/healthz` gives up after 2 s.
 #[tokio::test]
-async fn healthz_answers_ok_as_plain_text() {
+async fn healthz_answers_503_when_the_database_does_not_answer() {
     let reply = get(&built_app(), "/healthz").await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(reply.header(header::CONTENT_TYPE).starts_with("text/plain"));
-    assert_eq!(reply.body, "ok");
-}
-
-#[tokio::test]
-async fn healthz_works_without_a_built_web_app() {
-    let reply = get(&app(MemoryAssets::default()), "/healthz").await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, "ok");
+    assert_eq!(reply.header(header::CACHE_CONTROL), "no-store");
+    assert_eq!(reply.body, "database unavailable");
 }
 
 #[tokio::test]
@@ -288,7 +307,7 @@ const TRAVERSAL_URIS: &[&str] = &[
 #[tokio::test]
 async fn path_traversal_never_reaches_another_file() {
     let assets = MemoryAssets::built();
-    let router = app(assets.clone());
+    let router = app(state_without_db(assets.clone()));
 
     for uri in TRAVERSAL_URIS {
         let reply = get(&router, uri).await;
@@ -330,7 +349,7 @@ async fn traversal_under_assets_is_a_404_not_html() {
 /// rust-embed cannot be talked into serving the repository's own files. It passes with or without a built web app.
 #[tokio::test]
 async fn path_traversal_never_reaches_a_file_outside_the_embedded_folder() {
-    let router = app(Embedded);
+    let router = app(state_without_db(Embedded));
     for uri in TRAVERSAL_URIS {
         let reply = get(&router, uri).await;
         for marker in ["[workspace]", "[package]", "cloud-server", "root:x:"] {
@@ -345,7 +364,7 @@ async fn path_traversal_never_reaches_a_file_outside_the_embedded_folder() {
 #[tokio::test]
 async fn without_index_html_the_ui_answers_503_with_a_plain_message() {
     let assets = MemoryAssets::new(&[("assets/app.js", "text/javascript", "console.log(1)")]);
-    let router = app(assets);
+    let router = app(state_without_db(assets));
 
     for uri in ["/", "/games/123", "/index.html"] {
         let reply = get(&router, uri).await;

@@ -448,16 +448,20 @@ The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move
 
 DB tests use `#[sqlx::test]`: each test gets a fresh database, and the tests run in parallel. They need a running
 Postgres named by `DATABASE_URL`. `docker/compose.test.yml` runs the pinned Postgres 17 image, the same one as the
-Linux CI job, on `127.0.0.1:55432`, with its data on a tmpfs. It is for tests only.
+Linux CI job, on `127.0.0.1:55432`, with its data on a tmpfs and a fixed, test-only password. It is for tests only.
 
 ```sh
 docker compose -f docker/compose.test.yml up -d
-DATABASE_URL=<the URL that docker/compose.test.yml names> cargo test -p cloud-server
+DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test cargo test -p cloud-server
 docker compose -f docker/compose.test.yml down
 ```
 
-Without `DATABASE_URL`, the DB tests print a message and skip, so `cargo test` passes without Docker. The Windows CI
-job skips them, because the server runs only on Linux.
+Without `DATABASE_URL`, `cargo test` passes without Docker: the build script of `cloud-server` then compiles each
+DB test with `#[ignore]`, and the test output lists it as `ignored, DB test: set DATABASE_URL …`. Setting or clearing
+`DATABASE_URL` rebuilds the crate. A DB test is written inside the `db_test!` macro
+(`crates/cloud-server/src/testing.rs`), which adds `#[sqlx::test]` and the ignore rule. The Linux CI job sets
+`DATABASE_URL` and runs the DB tests against the same image as a service container. The Windows CI job skips them,
+because the server runs only on Linux.
 
 ## Changes from the original plan
 

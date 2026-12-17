@@ -18,7 +18,7 @@ sgdb.workspace = true
 sha2.workspace = true
 # `serde_json1` gives `serde_json::Value` a TypeScript type, for `ErrorPayload::details`.
 specta = { workspace = true, features = ["serde_json1"] }
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["sqlite-bundled"] }
 sysinfo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

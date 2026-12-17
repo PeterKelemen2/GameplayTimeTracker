@@ -117,6 +117,24 @@ jobs:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    # The Postgres of the cloud-server DB tests (ADR 0036): the image and the test-only credentials
+    # of docker/compose.test.yml. Linux only: Windows runners have no service containers, and an
+    # empty image starts none. Without DATABASE_URL the DB tests are ignored (crates/cloud-server/build.rs).
+    services:
+      postgres:
+        image: ${{ matrix.os == 'ubuntu-24.04' && 'postgres:17.12-bookworm' || '' }}
+        env:
+          POSTGRES_USER: gtt_test
+          POSTGRES_PASSWORD: gtt_test # test-only
+          POSTGRES_DB: gtt_test
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U gtt_test -d gtt_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    # Job-wide, so clippy and the tests build cloud-server with the same cfg. Empty counts as unset.
+    env:
+      DATABASE_URL: ${{ matrix.os == 'ubuntu-24.04' && 'postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,6 +289,20 @@ jobs:
     if: needs.changes.outputs.cloud == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The server needs its database to start and to answer /healthz. Same image and test-only
+    # credentials as the rust job.
+    services:
+      postgres:
+        image: postgres:17.12-bookworm
+        env:
+          POSTGRES_USER: gtt_test
+          POSTGRES_PASSWORD: gtt_test # test-only
+          POSTGRES_DB: gtt_test
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U gtt_test -d gtt_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -308,7 +340,9 @@ jobs:
           base=http://127.0.0.1:8080
           log="$RUNNER_TEMP/cloud-server.log"
 
-          GTT_BIND=127.0.0.1:8080 ./target/release/cloud-server >"$log" 2>&1 &
+          GTT_BIND=127.0.0.1:8080 \
+            GTT_DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test \
+            ./target/release/cloud-server >"$log" 2>&1 &
           pid=$!
 
           cleanup() {

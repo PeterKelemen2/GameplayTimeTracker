@@ -9,8 +9,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use sqlx::PgPool;
+
 use crate::{
     assets::{Asset, AssetSource},
+    db,
     error::ApiError,
 };
 
@@ -23,9 +26,21 @@ const CACHE_REVALIDATE: &str = "no-cache";
 
 pub type SharedAssets = Arc<dyn AssetSource>;
 
-/// `GET /healthz`: liveness and readiness.
-pub async fn healthz() -> &'static str {
-    "ok"
+/// `GET /healthz`: liveness and readiness. `200 ok` when the database answers `SELECT 1` within 2 s, otherwise
+/// `503` ([ADR 0040]): a server that cannot reach its database cannot answer any API call.
+///
+/// [ADR 0040]: ../../../docs/decisions/0040-docker-image-and-example-compose.md
+pub async fn healthz(State(db): State<PgPool>) -> Response {
+    if db::is_healthy(&db).await {
+        (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], "ok").into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CACHE_CONTROL, "no-store")],
+            "database unavailable",
+        )
+            .into_response()
+    }
 }
 
 /// The handler for every request that no route matched. It decides between the API and the web UI, so a later route

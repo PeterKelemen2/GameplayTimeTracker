@@ -37,11 +37,16 @@ axum = "0.8.9"
 tower = "0.5.3"
 tower-http = "0.7.1"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
+# GTT_PUBLIC_URL, parsed and checked as an http(s) origin. Already in the tree through reqwest.
+url = "2.5.9"
+# The IPs and CIDRs of GTT_TRUSTED_PROXIES (ADR 0039). Already in the tree through reqwest.
+ipnet = "2.12.3"
 
 # Desktop core
+# The shared features only. Each crate adds its database: `sqlite-bundled` in desktop-core,
+# `postgres` in cloud-server, so neither builds the other's driver.
 sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
-  "sqlite-bundled",
   "uuid",
   "migrate",
   "macros",

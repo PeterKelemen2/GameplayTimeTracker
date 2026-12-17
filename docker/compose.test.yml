@@ -1,0 +1,30 @@
+# FOR TESTS ONLY. Never use this file, its password or its settings for a real server.
+#
+# The Postgres that the cloud-server DB tests need (ADR 0036, ADR 0040). The same pinned image as
+# the Linux CI job. It listens only on 127.0.0.1:55432, keeps its data on a tmpfs (every start is
+# empty) and uses a fixed, test-only password.
+#
+#   docker compose -f docker/compose.test.yml up -d
+#   DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test cargo test -p cloud-server
+#   docker compose -f docker/compose.test.yml down
+#
+# `#[sqlx::test]` creates a fresh database for each test, so the user needs CREATEDB; the
+# superuser that the image makes has it.
+name: gtt-test
+
+services:
+  db:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_USER: gtt_test
+      POSTGRES_PASSWORD: gtt_test # test-only
+      POSTGRES_DB: gtt_test
+    ports:
+      - '127.0.0.1:55432:5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U gtt_test -d gtt_test']
+      interval: 2s
+      timeout: 5s
+      retries: 15
