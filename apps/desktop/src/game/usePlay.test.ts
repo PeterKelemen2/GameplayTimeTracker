@@ -103,6 +103,7 @@ describe('playMessage', () => {
     expect(playMessage(error('launcher.no_launch_config'))).toMatch(/no launch config yet/)
     expect(playMessage(error('game.not_found'))).toMatch(/no longer exists/)
     expect(playMessage(error('launch_config.not_found'))).toMatch(/no longer exists/)
+    expect(playMessage(error('launcher.restore_running'))).toMatch(/saves are being restored/)
   })
 
   it('says what works instead for a Windows .exe that did not start on Linux', () => {

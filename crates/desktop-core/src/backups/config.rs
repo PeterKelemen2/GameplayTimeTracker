@@ -223,8 +223,6 @@ impl BackupConfig {
     /// The scope of the globs, as `platform` compares them. The stored globs passed the checks
     /// when they were saved; a stored glob that no longer compiles (written by another version)
     /// fails with `validation.invalid`.
-    // The snapshot walk (a later M4 task) uses it; only tests use it yet.
-    #[allow(dead_code)]
     pub(crate) fn scope(&self, platform: Platform) -> CoreResult<GlobScope> {
         Ok(GlobScope {
             include: compile("include_globs", self.include_globs.as_deref(), platform)?,

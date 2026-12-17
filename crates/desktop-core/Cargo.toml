@@ -34,6 +34,8 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
   "Win32_System_WindowsProgramming",
+  # Save restores: deleting a file through the handle that was checked (ADR 0028).
+  "Win32_Storage_FileSystem",
   # The launcher: process creation flags, and opening a URI with ShellExecuteW.
   "Win32_Foundation",
   "Win32_System_Com",

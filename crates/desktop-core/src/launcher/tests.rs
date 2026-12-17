@@ -106,7 +106,8 @@ async fn fixture() -> Fixture {
     let core = Core::open_temporary().await.expect("open core");
     let system = Arc::new(FakeSystem::default());
     let launcher =
-        Launcher::with_system(core.pool().clone(), Arc::clone(&system) as Arc<dyn System>);
+        Launcher::with_system(core.pool().clone(), Arc::clone(&system) as Arc<dyn System>)
+            .with_restoring(core.backups().restoring().clone());
     Fixture {
         core,
         system,
@@ -225,6 +226,40 @@ async fn a_game_from_the_picker_starts_without_asking() {
         f.system.spawned(),
         vec![(PathBuf::from(target), vec![], f.dir.path().to_path_buf())]
     );
+}
+
+#[tokio::test]
+async fn play_is_refused_while_a_restore_of_the_game_runs() {
+    let f = fixture().await;
+    let game = f.picked_game("game.exe").await;
+    let other = f.picked_game("other.exe").await;
+    let confirmer = Scripted::answering(&[]);
+
+    let mark = f.core.backups().restoring().mark(game.id);
+    let error = f
+        .launch(&game, None, &confirmer)
+        .await
+        .expect_err("refused while restoring");
+    assert_eq!(error.code(), "launcher.restore_running");
+    assert_eq!(detail(&error, "game_id"), Some(game.id.to_string()));
+    assert!(f.system.spawned().is_empty());
+    assert_eq!(confirmer.asked(), 0);
+    // Another game starts.
+    assert_eq!(
+        f.launch(&other, None, &confirmer)
+            .await
+            .expect("other game"),
+        LaunchOutcome::Launched
+    );
+
+    drop(mark);
+    assert_eq!(
+        f.launch(&game, None, &confirmer)
+            .await
+            .expect("after the restore"),
+        LaunchOutcome::Launched
+    );
+    assert_eq!(f.system.spawned().len(), 2);
 }
 
 /// Writes a shortcut file and adds the game it starts through the picker path (ADR 0019).

@@ -23,6 +23,10 @@
 //! launch that would need a second one while the first is open returns
 //! [`LaunchOutcome::Declined`]. A declined confirmation is no error.
 //!
+//! **Restores.** While a restore of the game's saves runs, the launcher refuses to start it
+//! (`launcher.restore_running`, [ADR 0028] § Restore). It checks before it asks and again right
+//! before it starts anything.
+//!
 //! **Errors** are `launcher.*` codes ([`LaunchFailure`]) with `launch_config_id` and `game_id` in
 //! the details. `launcher.target_missing` is the one for which the UI offers **Locate…**. Messages
 //! never hold the target, which can be a path; paths go to `debug` logs only. On Linux, a
@@ -31,6 +35,7 @@
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
+//! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
 pub mod args;
 mod hash;
@@ -52,6 +57,7 @@ use sqlx::SqlitePool;
 pub use self::hash::confirmation_hash;
 use self::schemes::SchemePolicy;
 use self::system::{OsSystem, System};
+use crate::backups::RestoringGames;
 use crate::error::{CoreError, CoreResult, LaunchFailure};
 use crate::games::{self, CheckedFields, StoredLaunchConfig};
 use crate::ids::{GameId, LaunchConfigId};
@@ -135,6 +141,8 @@ pub struct Launcher {
     pool: SqlitePool,
     system: Arc<dyn System>,
     confirming: Arc<AtomicBool>,
+    /// The games whose restore runs, shared with the backups service.
+    restoring: RestoringGames,
 }
 
 /// A checked executable launch, ready to start.
@@ -146,8 +154,17 @@ struct ProgramLaunch {
 }
 
 impl Launcher {
-    pub(crate) fn new(pool: SqlitePool) -> Self {
-        Self::with_system(pool, Arc::new(OsSystem))
+    pub(crate) fn new(pool: SqlitePool, restoring: RestoringGames) -> Self {
+        Self {
+            restoring,
+            ..Self::with_system(pool, Arc::new(OsSystem))
+        }
+    }
+
+    /// The launcher with the given set of restoring games, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_restoring(self, restoring: RestoringGames) -> Self {
+        Self { restoring, ..self }
     }
 
     pub(crate) fn with_system(pool: SqlitePool, system: Arc<dyn System>) -> Self {
@@ -155,6 +172,7 @@ impl Launcher {
             pool,
             system,
             confirming: Arc::new(AtomicBool::new(false)),
+            restoring: RestoringGames::default(),
         }
     }
 
@@ -181,6 +199,7 @@ impl Launcher {
         confirmer: &C,
     ) -> CoreResult<LaunchOutcome> {
         let config = games::load_for_launch(&self.pool, game_id, config_id).await?;
+        self.refuse_while_restoring(&config)?;
         let checked = config
             .recheck()
             .map_err(|error| invalid_config(&config, error))?;
@@ -232,6 +251,7 @@ impl Launcher {
             }
         }
 
+        self.refuse_while_restoring(config)?;
         let system = Arc::clone(&self.system);
         let spawned = {
             let launch = launch.clone();
@@ -292,6 +312,7 @@ impl Launcher {
             SchemePolicy::Allowed | SchemePolicy::Confirm => {}
         }
 
+        self.refuse_while_restoring(config)?;
         let system = Arc::clone(&self.system);
         let opened = {
             let uri = uri.clone();
@@ -309,6 +330,20 @@ impl Launcher {
         }
         tracing::info!(game_id = %config.game_id, config_id = %config.id, "game launched by URI");
         Ok(LaunchOutcome::Launched)
+    }
+
+    /// `launcher.restore_running` while a restore of the game's saves runs.
+    fn refuse_while_restoring(&self, config: &StoredLaunchConfig) -> CoreResult<()> {
+        if self.restoring.contains(config.game_id) {
+            return Err(launch_error(
+                config,
+                (
+                    LaunchFailure::RestoreRunning,
+                    "The game's saves are being restored. Start it when the restore has ended",
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Asks the confirmer, one confirmation at a time, and stores the confirmation after an

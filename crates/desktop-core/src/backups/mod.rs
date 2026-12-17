@@ -16,6 +16,9 @@
 //! worker pool ([`workers`]), `backup-progress` events ([`progress`]), the native confirmations'
 //! text ([`confirm`]) and the `auto` trigger ([`auto`]).
 //!
+//! Restores ([`restore`]) write a snapshot back through the same handles, and tell the launcher
+//! which games they restore ([`RestoringGames`]).
+//!
 //! A config of a soft-deleted game cannot be read or changed here (`game.not_found`).
 //!
 //! [ADR 0006]: ../../../../docs/decisions/0006-content-addressed-backups.md
@@ -30,11 +33,12 @@ mod config;
 pub mod confirm;
 pub(crate) mod folder;
 pub(crate) mod known;
-// Restores, GC and root moves (later M4 tasks) use the parts that snapshots do not.
+// GC and root moves (later M4 tasks) use the parts that snapshots and restores do not.
 #[allow(dead_code)]
 pub(crate) mod lock;
 pub mod paths;
 pub(crate) mod progress;
+mod restore;
 pub mod root;
 pub mod save_path;
 mod snapshot;
@@ -56,9 +60,15 @@ pub use self::config::{
     MAX_KEEP_LAST, MAX_MIN_SESSION_MINUTES,
 };
 pub use self::confirm::{
-    BackupConfirmRequest, BackupConfirmer, SnapshotDeleteInfo, delete_confirm_request,
+    BackupConfirmRequest, BackupConfirmer, MAX_SHOWN_DELETES, RestoreConfirmInfo,
+    SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
 };
 use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
+pub(crate) use self::restore::RestoreShared;
+pub use self::restore::{
+    MAX_PREVIEW_DELETES, RESTORE_TMP_SUFFIX, RestoreOutcome, RestorePreview, RestoreSummary,
+    RestoringGames,
+};
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
 pub use self::snapshot::{
@@ -339,10 +349,17 @@ pub struct Backups {
     stop: Arc<AtomicBool>,
     /// The listener of the `auto` trigger ([`auto`]).
     auto: Arc<StdMutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// What restores share with the tracker and the launcher ([`restore`]).
+    restore: RestoreShared,
 }
 
 impl Backups {
-    pub(crate) fn new(pool: SqlitePool, events: EventBus, data_folder: PathBuf) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        events: EventBus,
+        data_folder: PathBuf,
+        restore: RestoreShared,
+    ) -> Self {
         Self {
             pool,
             events,
@@ -351,6 +368,7 @@ impl Backups {
             max_files: Arc::new(AtomicUsize::new(MAX_FILES)),
             stop: Arc::new(AtomicBool::new(false)),
             auto: Arc::default(),
+            restore,
         }
     }
 
@@ -368,7 +386,7 @@ impl Backups {
     }
 
     /// The root lock of the backups root.
-    #[allow(dead_code)] // The restore, GC and root moves (later M4 tasks) take it here.
+    #[allow(dead_code)] // GC and root moves (later M4 tasks) take it here.
     pub(crate) const fn lock(&self) -> &OperationLock {
         &self.lock
     }

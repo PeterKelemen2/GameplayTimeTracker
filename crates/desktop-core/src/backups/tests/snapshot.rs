@@ -10,10 +10,12 @@ use jiff::tz::TimeZone;
 use serde_json::json;
 
 use super::*;
+#[cfg(unix)]
+use crate::backups::SnapshotSkipReason;
 use crate::backups::lock::{Acquired, Admission, OperationKey, OperationKind};
 use crate::backups::{
     BackupConfirmRequest, BackupConfirmer, SnapshotCreated, SnapshotDeleteInfo,
-    SnapshotDeleteOutcome, SnapshotSkipReason, SnapshotTrigger, delete_confirm_request,
+    SnapshotDeleteOutcome, SnapshotTrigger, delete_confirm_request,
 };
 use crate::db::testing::insert_game;
 use crate::events::{BackupOperation, BackupProgress, SessionEnded};
@@ -44,6 +46,7 @@ async fn create(core: &Core, game: GameId) -> SnapshotCreated {
         .expect("snapshot")
 }
 
+#[cfg(unix)]
 fn paths(created: &SnapshotCreated) -> Vec<String> {
     created
         .skipped
@@ -52,6 +55,7 @@ fn paths(created: &SnapshotCreated) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 fn skipped_as(created: &SnapshotCreated, reason: SnapshotSkipReason) -> Vec<String> {
     let mut found: Vec<String> = created
         .skipped

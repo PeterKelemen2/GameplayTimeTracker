@@ -40,6 +40,8 @@ export function playMessage(error: IpcError): string {
       return 'This game no longer exists. It may have been deleted.'
     case 'launch_config.not_found':
       return 'This launch config no longer exists. It may have been deleted.'
+    case 'launcher.restore_running':
+      return "The game's saves are being restored. Start the game when the restore has ended."
     default:
       return `The game could not be started. ${error.message}`
   }

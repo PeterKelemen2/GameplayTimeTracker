@@ -74,6 +74,11 @@ pub enum LaunchFailure {
     SchemeRefused,
     /// Starting the process or opening the URI failed for another reason.
     SpawnFailed,
+    /// A restore of the game's saves runs ([ADR 0028] § Restore): the game is not started until
+    /// it ends.
+    ///
+    /// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+    RestoreRunning,
 }
 
 impl LaunchFailure {
@@ -88,6 +93,7 @@ impl LaunchFailure {
             Self::WorkingDirectoryMissing => "working_directory_missing",
             Self::SchemeRefused => "scheme_refused",
             Self::SpawnFailed => "spawn_failed",
+            Self::RestoreRunning => "restore_running",
         }
     }
 }
@@ -617,6 +623,10 @@ mod tests {
                 "launcher.scheme_refused",
             ),
             (launch(LaunchFailure::SpawnFailed), "launcher.spawn_failed"),
+            (
+                launch(LaunchFailure::RestoreRunning),
+                "launcher.restore_running",
+            ),
             (
                 CoreError::Migration(sqlx::migrate::MigrateError::VersionMissing(1)),
                 "internal.migration",

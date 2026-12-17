@@ -1,12 +1,13 @@
 //! Tests of save backups: the config and its checks, the save path check (both platforms' rules
 //! on every platform), the picked save folder, the backups root, the root lock, the path rules,
-//! the blob store and snapshots.
+//! the blob store, snapshots and restores.
 
 mod blobs;
 mod config;
 mod lock;
 mod paths;
 mod picked;
+mod restore;
 mod root;
 mod save_path;
 mod snapshot;

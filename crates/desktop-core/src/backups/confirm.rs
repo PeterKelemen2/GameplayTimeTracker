@@ -125,3 +125,104 @@ pub fn delete_confirm_request(info: &SnapshotDeleteInfo, zone: &TimeZone) -> Bac
         cancel: "Cancel".to_owned(),
     }
 }
+
+/// The most deleted files that the restore confirmation names; the rest are counted.
+pub const MAX_SHOWN_DELETES: usize = 15;
+
+/// A size for the user: `512 bytes`, `1.5 KB`, `2.0 MB`, `3.1 GB` (1 KB = 1024 bytes).
+#[must_use]
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return if bytes == 1 {
+            "1 byte".to_owned()
+        } else {
+            format!("{bytes} bytes")
+        };
+    }
+    #[allow(clippy::cast_precision_loss)] // One decimal is all that is shown.
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// What the restore confirmation shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreConfirmInfo {
+    pub game_name: String,
+    pub trigger: SnapshotTrigger,
+    /// When the snapshot was taken.
+    pub created_at: Timestamp,
+    /// The save folder, as stored.
+    pub save_path: String,
+    /// The files that the restore writes, and their total size in bytes.
+    pub write_count: u64,
+    pub write_bytes: u64,
+    /// `true` for an exact restore.
+    pub exact: bool,
+    /// For an exact restore: the relative paths of the files it deletes, all of them.
+    pub deletes: Vec<String>,
+}
+
+/// The confirmation of `backups_restore` ([ADR 0028] § Restore, step 2). Every path (the save
+/// folder and the deleted files) goes through [`escape_hidden`]; at most
+/// [`MAX_SHOWN_DELETES`] deleted files are named, then "and N more". The game's name is last, on
+/// its own labelled line. The approve button is **Restore**, or **Restore and delete** for an
+/// exact restore.
+///
+/// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+#[must_use]
+pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> BackupConfirmRequest {
+    let mut intro = "The files of this snapshot are written into the save folder, and replace the \
+                     files of the same name there."
+        .to_owned();
+    if info.exact {
+        intro.push_str(
+            " The files in the save folder that are in the backup's scope and not in this \
+             snapshot are deleted. Links and folders are never deleted.",
+        );
+    }
+    intro.push_str(
+        " A snapshot of the current files is made first, so that you can undo this restore.",
+    );
+    let mut lines = vec![
+        intro,
+        String::new(),
+        format!("Taken: {}", local_time(info.created_at, zone)),
+        format!("Trigger: {}", trigger_label(info.trigger)),
+        format!("Save folder: {}", escape_hidden(&info.save_path)),
+        format!(
+            "Files to write: {} ({})",
+            info.write_count,
+            size_text(info.write_bytes)
+        ),
+    ];
+    if info.exact {
+        lines.push(format!("Files to delete: {}", info.deletes.len()));
+        for path in info.deletes.iter().take(MAX_SHOWN_DELETES) {
+            lines.push(format!("    {}", escape_hidden(path)));
+        }
+        if info.deletes.len() > MAX_SHOWN_DELETES {
+            lines.push(format!(
+                "    and {} more",
+                info.deletes.len() - MAX_SHOWN_DELETES
+            ));
+        }
+    }
+    lines.push(format!("Game: {}", shown_name(&info.game_name)));
+    BackupConfirmRequest {
+        title: "Restore this snapshot?".to_owned(),
+        message: lines.join("\n"),
+        approve: if info.exact {
+            "Restore and delete"
+        } else {
+            "Restore"
+        }
+        .to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}

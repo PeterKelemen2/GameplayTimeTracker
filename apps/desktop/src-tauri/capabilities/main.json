@@ -62,6 +62,8 @@
     "allow-backups-snapshot-files",
     "allow-backups-snapshot-create",
     "allow-backups-snapshot-delete",
+    "allow-backups-restore-preview",
+    "allow-backups-restore",
     "allow-links-open",
     "allow-updates-check",
     "core:event:allow-listen",

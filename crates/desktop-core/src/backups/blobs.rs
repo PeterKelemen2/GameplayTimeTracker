@@ -38,9 +38,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     text
 }
 
-// The restore (a later M4 task) reads blobs: `is_sha256`, `BlobStore::open` and `BlobReader`.
 /// Whether `text` is a SHA-256 as the store names blobs: 64 lower-case hex digits.
-#[allow(dead_code)]
 pub(crate) fn is_sha256(text: &str) -> bool {
     text.len() == 64
         && text
@@ -166,7 +164,6 @@ impl BlobStore {
     }
 
     /// Opens the blob `sha256` for reading, not through a link. Blocking.
-    #[allow(dead_code)]
     pub(crate) fn open(&self, sha256: &str) -> io::Result<BlobReader> {
         if !is_sha256(sha256) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -212,7 +209,6 @@ fn copy_hashing(
 
 /// A blob opened for reading. It hashes what is read; [`finish`](Self::finish) checks the hash.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) struct BlobReader {
     file: File,
     hasher: Sha256,
@@ -229,7 +225,6 @@ impl Read for BlobReader {
     }
 }
 
-#[allow(dead_code)]
 impl BlobReader {
     /// After the last read: the size, or `backups.blob_corrupt` when the bytes read do not hash
     /// to the blob's name. Read to the end first.

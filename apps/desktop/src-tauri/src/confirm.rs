@@ -430,8 +430,8 @@ mod import_tests {
     }
 }
 
-/// The native confirmations of save backups ([ADR 0028]): deleting a snapshot, and later the
-/// restore. The core writes the text ([`desktop_core::backups::confirm`]); a name or a path in it
+/// The native confirmations of save backups ([ADR 0028]): deleting a snapshot, and restoring
+/// one. The core writes the text ([`desktop_core::backups::confirm`]); a name or a path in it
 /// is already escaped there. Only the button with the core's approve label approves.
 ///
 /// The dialog takes the one native-dialog slot (`crate::picker::begin`): while a picker or another

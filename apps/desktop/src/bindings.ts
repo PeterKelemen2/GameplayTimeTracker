@@ -235,6 +235,20 @@ export const commands = {
 	 */
 	backupsSnapshotDelete: (id: SnapshotId, options?: InvokeOptions) => typedError<SnapshotDeleteOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_snapshot_delete", { id }, options)),
 	/**
+	 * What a restore of the snapshot would do: the files it writes, and for an exact restore the
+	 * files it deletes (at most 1000 listed) and the links it leaves (ADR 0028 § Restore). It
+	 * decides nothing: `backups_restore` asks in a native dialog built from its own plan.
+	 */
+	backupsRestorePreview: (snapshotId: SnapshotId, exact: boolean, options?: InvokeOptions) => typedError<RestorePreview, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_restore_preview", { snapshotId, exact }, options)),
+	/**
+	 * Restores a snapshot into its game's save folder after a native confirmation that Rust shows:
+	 * the game, the snapshot's time and trigger, the save folder, the counts, and for an exact
+	 * restore the files it deletes (ADR 0028 § Restore). Returns `{ outcome: "restored", summary }`,
+	 * or `{ outcome: "declined" }` when the user does not confirm or another native dialog is open.
+	 * The page cannot answer the dialog. Progress goes out as `backup-progress`.
+	 */
+	backupsRestore: (snapshotId: SnapshotId, exact: boolean, options?: InvokeOptions) => typedError<RestoreOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_restore", { snapshotId, exact }, options)),
+	/**
 	 * Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
 	 * ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
 	 * drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
@@ -1404,6 +1418,83 @@ export type Relocated_Serialize = {
 	config: LaunchConfig_Serialize,
 	/**  Matchers that probably need the same move. May be empty. */
 	suggestions: MatcherSuggestion[],
+};
+
+/**
+ *  What `backups_restore` returns. In JSON: `{ "outcome": "restored", "summary": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type RestoreOutcome = RestoreOutcome_Serialize | RestoreOutcome_Deserialize;
+
+/**
+ *  What `backups_restore` returns. In JSON: `{ "outcome": "restored", "summary": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type RestoreOutcome_Deserialize = { outcome: "restored"; summary: RestoreSummary_Deserialize } | 
+/**  The user declined, or the dialog could not open. Nothing was written. */
+{ outcome: "declined" };
+
+/**
+ *  What `backups_restore` returns. In JSON: `{ "outcome": "restored", "summary": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type RestoreOutcome_Serialize = { outcome: "restored"; summary: RestoreSummary_Serialize } | 
+/**  The user declined, or the dialog could not open. Nothing was written. */
+{ outcome: "declined" };
+
+/**
+ *  `backups_restore_preview`: what a restore would do. It decides nothing; the native dialog,
+ *  built from the plan under the root lock, is the authority.
+ */
+export type RestorePreview = {
+	/**  The files the restore writes, and their total size in bytes. */
+	write_count: number,
+	write_bytes: number,
+	/**  For an exact restore: the files it deletes. 0 otherwise. */
+	delete_count: number,
+	/**  The first [`MAX_PREVIEW_DELETES`] of them, in `relative_path` order. */
+	delete_paths: string[],
+	/**  For an exact restore: links in the scope, which it leaves in place (at most 100 listed). */
+	links_left: string[],
+};
+
+/**  What a restore did. */
+export type RestoreSummary = RestoreSummary_Serialize | RestoreSummary_Deserialize;
+
+/**  What a restore did. */
+export type RestoreSummary_Deserialize = {
+	files_written: number,
+	files_deleted: number,
+	/**  Links in the scope, left in place: never followed, never deleted (at most 100 listed). */
+	links_left: string[],
+	/**
+	 *  Files that an exact restore would delete but kept, because the `pre_restore` snapshot
+	 *  could not hold them (an unreadable file, for example).
+	 */
+	not_deleted: string[],
+	/**
+	 *  The snapshot of the files as they were before the restore. `None` when the save folder
+	 *  held no file in the scope.
+	 */
+	pre_restore_snapshot_id?: SnapshotId | null,
+};
+
+/**  What a restore did. */
+export type RestoreSummary_Serialize = {
+	files_written: number,
+	files_deleted: number,
+	/**  Links in the scope, left in place: never followed, never deleted (at most 100 listed). */
+	links_left: string[],
+	/**
+	 *  Files that an exact restore would delete but kept, because the `pre_restore` snapshot
+	 *  could not hold them (an unreadable file, for example).
+	 */
+	not_deleted: string[],
+	/**
+	 *  The snapshot of the files as they were before the restore. `None` when the save folder
+	 *  held no file in the scope.
+	 */
+	pre_restore_snapshot_id: SnapshotId | null,
 };
 
 /**  A secret as the webview sends it, once, to be stored: a plain string. The core validates it. */

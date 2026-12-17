@@ -269,7 +269,9 @@ impl Core {
             images,
         );
         let games = Games::new(pool.clone(), local_user_id, events.clone(), assets.clone());
-        let launcher = Launcher::new(pool.clone());
+        // The games whose saves a restore writes: the launcher refuses to start them.
+        let restoring = crate::backups::RestoringGames::default();
+        let launcher = Launcher::new(pool.clone(), restoring.clone());
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         let stats = Stats::new(pool.clone(), local_user_id);
@@ -292,7 +294,12 @@ impl Core {
             db_backups.clone(),
             assets.clone(),
         );
-        let backups = Backups::new(pool.clone(), events.clone(), data_folder);
+        let backups = Backups::new(
+            pool.clone(),
+            events.clone(),
+            data_folder,
+            crate::backups::RestoreShared::new(sessions.unwritten().clone(), restoring),
+        );
         // Auto snapshots follow `session-ended` from now on (ADR 0028 § Triggers).
         backups.start_auto();
         tracing::info!(%local_user_id, "desktop core started");

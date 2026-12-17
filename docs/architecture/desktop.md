@@ -1144,7 +1144,34 @@ flowchart TD
 7. An exact restore deletes the files in the glob scope that are not in the snapshot. It runs the save path check
    again first, on the stored path and on its resolved form. It never deletes a link or a folder.
 
-A restore that fails half way stops, and its error names the pre-restore snapshot that holds the files as they were.
+A restore that fails half way stops, and its error names the pre-restore snapshot that holds the files as they were
+(`pre_restore_snapshot_id` in the details).
+
+Details of the implementation:
+
+- The restore checks every stored `relative_path` and hash already when it builds the plan, so a bad row stops it
+  before the dialog. It checks them again after the pre-restore snapshot.
+- The stored save path must be an absolute path for every restore. The resolved form of the save folder may never be
+  GTT's data folder or the backups root, or be inside or around them, also for a restore that is not exact. For an
+  exact restore the full save path check runs on the stored path and on the resolved form; the resolved form is
+  compared with the known folders in their resolved form too.
+- **A missing save folder** is created, but only its last component. Its parent must exist, and is opened without
+  following a final link (a link there stops the restore with `backups.unsafe_path`). A missing parent is
+  `backups.save_path_missing`.
+- On Unix, folders are created with `mkdirat` and opened with `openat(O_NOFOLLOW | O_DIRECTORY)` from the parent's
+  descriptor; files are created with `openat(O_CREAT | O_EXCL | O_NOFOLLOW)` and renamed with `renameat` in the same
+  folder. On Windows, a folder is created by its full path, built from its checked parent, whose handle is held
+  without `FILE_SHARE_DELETE`; it is then opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused when it is a reparse
+  point. Files are created with `CREATE_NEW` and `FILE_FLAG_OPEN_REPARSE_POINT`, and renamed with `MoveFileExW`.
+- A `<name>.gtt-restore.tmp` left by a crash is removed first when it is a regular file. When it is a link or anything
+  else, the restore stops with `backups.unsafe_path`. A `<name>` that is a folder or a special file stops it too.
+- An exact restore deletes a file through the handle of its folder, after it reads its type again without following
+  it (`fstatat(AT_SYMLINK_NOFOLLOW)` and `unlinkat` on Unix; on Windows the file is opened with
+  `FILE_FLAG_OPEN_REPARSE_POINT`, checked on the handle and deleted through it). A file that became a link is left in
+  place and listed. It deletes only files that the pre-restore snapshot holds: a file that snapshot could not read is
+  kept and listed (`not_deleted`), because nothing could bring it back.
+- While the restore holds the root lock, from before the dialog to its end, the launcher refuses to start the game
+  (`launcher.restore_running`).
 
 ### Retention
 

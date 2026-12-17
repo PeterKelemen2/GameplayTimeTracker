@@ -115,6 +115,71 @@ mod sys {
         }
     }
 
+    /// `openat(dir, name, flags | O_CLOEXEC, mode)`, for `O_CREAT`.
+    pub(super) fn openat_mode(
+        dir: BorrowedFd<'_>,
+        name: &OsStr,
+        flags: i32,
+        mode: libc::mode_t,
+    ) -> io::Result<OwnedFd> {
+        let name = c_name(name)?;
+        // SAFETY: as in `openat`; the mode is passed as the variadic argument that `O_CREAT`
+        // reads, promoted to `c_uint` as C does.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                libc::c_uint::from(mode),
+            )
+        };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: `fd` is a new, open descriptor that nothing else owns.
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    }
+
+    /// `mkdirat(dir, name, mode)`.
+    pub(super) fn mkdirat(dir: BorrowedFd<'_>, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+        let name = c_name(name)?;
+        // SAFETY: `name` is NUL-terminated and outlives the call; `dir` is open.
+        let rc = unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), mode) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// `renameat(dir, from, dir, to)`: both names in the one folder `dir`.
+    pub(super) fn renameat(dir: BorrowedFd<'_>, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let from = c_name(from)?;
+        let to = c_name(to)?;
+        // SAFETY: both names are NUL-terminated and outlive the call; `dir` is open.
+        let rc =
+            unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// `unlinkat(dir, name, 0)`: removes a name that is no folder. A link is removed itself,
+    /// never followed.
+    pub(super) fn unlinkat(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+        let name = c_name(name)?;
+        // SAFETY: `name` is NUL-terminated and outlives the call; `dir` is open.
+        let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
     /// `fstatat(dir, name, AT_SYMLINK_NOFOLLOW)`.
     pub(super) fn lstatat(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<libc::stat> {
         let name = c_name(name)?;
@@ -283,6 +348,84 @@ impl Folder {
     }
 }
 
+/// The writes of a restore ([ADR 0028] § Restore, steps 5 to 7), all relative to the handle.
+///
+/// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+#[cfg(unix)]
+impl Folder {
+    /// What `name` is, read without following it, or `None` when there is no such name.
+    pub(crate) fn kind_of_name(&self, name: &OsStr) -> io::Result<Option<Kind>> {
+        use std::os::fd::AsFd;
+        match sys::lstatat(self.fd.as_fd(), name) {
+            Ok(stat) => Ok(Some(kind_of(stat.st_mode))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Opens the subfolder `name`, never through a link, and creates it first (`mkdirat`) when
+    /// it is missing. The new folder gets the user's default permissions.
+    pub(crate) fn create_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        use std::os::fd::AsFd;
+        match sys::mkdirat(self.fd.as_fd(), name, 0o777) {
+            Ok(()) => {}
+            // A folder, a file or a link: `open_folder` tells them apart.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(OpenError::Io(error)),
+        }
+        self.open_folder(name)
+    }
+
+    /// Creates the new regular file `name` for writing: never an existing name, never through a
+    /// link (`O_CREAT | O_EXCL | O_NOFOLLOW`). It gets the user's default permissions.
+    pub(crate) fn create_new_file(&self, name: &OsStr) -> io::Result<File> {
+        use std::os::fd::AsFd;
+        let fd = sys::openat_mode(
+            self.fd.as_fd(),
+            name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NOCTTY,
+            0o666,
+        )?;
+        Ok(File::from(fd))
+    }
+
+    /// Renames `from` to `to` in this folder, replacing `to`. Neither name is followed: a link
+    /// named `to` would be replaced itself, never its target (the caller refuses one first).
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        use std::os::fd::AsFd;
+        sys::renameat(self.fd.as_fd(), from, to)
+    }
+
+    /// Deletes the regular file `name`. Its type is read again on the folder handle
+    /// (`fstatat(AT_SYMLINK_NOFOLLOW)`) right before `unlinkat`: a link, a folder or a special
+    /// file is refused and left in place.
+    pub(crate) fn remove_file(&self, name: &OsStr) -> Result<(), OpenError> {
+        use std::os::fd::AsFd;
+        let stat = sys::lstatat(self.fd.as_fd(), name)?;
+        match kind_of(stat.st_mode) {
+            Kind::File => {}
+            Kind::Link => return Err(OpenError::Link),
+            Kind::Folder | Kind::Special => return Err(OpenError::WrongKind),
+        }
+        // `unlinkat` without `AT_REMOVEDIR` never removes a folder, and never follows a link.
+        sys::unlinkat(self.fd.as_fd(), name).map_err(OpenError::Io)
+    }
+
+    /// `fsync`s the folder, so that renames in it are on disk. Best effort.
+    pub(crate) fn sync(&self) {
+        use std::os::fd::AsFd;
+        if let Err(error) = self
+            .fd
+            .as_fd()
+            .try_clone_to_owned()
+            .map(File::from)
+            .and_then(|folder| folder.sync_all())
+        {
+            tracing::debug!(%error, "cannot fsync a folder of a restore");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn kind_of(mode: libc::mode_t) -> Kind {
     match mode & libc::S_IFMT {
@@ -315,6 +458,23 @@ mod win {
     pub(super) const ATTRIBUTE_DIRECTORY: u32 = 0x10;
     /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
     pub(super) const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    /// `FILE_SHARE_DELETE`: only for a file that the restore deletes through its own handle.
+    pub(super) const SHARE_DELETE: u32 = 0x4;
+}
+
+/// The kind of an entry from its metadata, read without following it.
+#[cfg(windows)]
+fn windows_kind(metadata: &std::fs::Metadata) -> Kind {
+    use std::os::windows::fs::MetadataExt;
+    if metadata.file_attributes() & win::ATTRIBUTE_REPARSE_POINT != 0 {
+        Kind::Link
+    } else if metadata.is_dir() {
+        Kind::Folder
+    } else if metadata.is_file() {
+        Kind::File
+    } else {
+        Kind::Special
+    }
 }
 
 #[cfg(windows)]
@@ -362,6 +522,93 @@ impl Folder {
         }
         Ok(file)
     }
+
+    /// What `name` is, read without following it, or `None` when there is no such name.
+    pub(crate) fn kind_of_name(&self, name: &OsStr) -> io::Result<Option<Kind>> {
+        match std::fs::symlink_metadata(self.path.join(name)) {
+            Ok(metadata) => Ok(Some(windows_kind(&metadata))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Opens the subfolder `name`, never through a reparse point, and creates it first when it
+    /// is missing. It is created by its full path, built from this checked folder, whose handle
+    /// (held without `FILE_SHARE_DELETE`) keeps the path naming it; the new folder is then
+    /// opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused if it is a reparse point.
+    pub(crate) fn create_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        match std::fs::create_dir(self.path.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(OpenError::Io(error)),
+        }
+        self.open_folder(name)
+    }
+
+    /// Creates the new regular file `name` for writing: never an existing name (`CREATE_NEW`,
+    /// which also fails on a link or a junction of that name), with
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`. It gets the folder's inherited permissions.
+    pub(crate) fn create_new_file(&self, name: &OsStr) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(win::OPEN_REPARSE_POINT)
+            .open(self.path.join(name))
+    }
+
+    /// Renames `from` to `to` in this folder, replacing `to`. `MoveFileExW` replaces a link
+    /// named `to` itself, never its target (the caller refuses one first).
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        std::fs::rename(self.path.join(from), self.path.join(to))
+    }
+
+    /// Deletes the regular file `name`: it is opened with `DELETE` access and
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, checked on the handle, and deleted through the same handle
+    /// (`FileDispositionInfo`). A reparse point, a folder or anything else is refused and left in
+    /// place.
+    pub(crate) fn remove_file(&self, name: &OsStr) -> Result<(), OpenError> {
+        #![allow(unsafe_code)]
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FileDispositionInfo,
+            SetFileInformationByHandle,
+        };
+
+        let file = std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(win::SHARE_READ_WRITE | win::SHARE_DELETE)
+            .custom_flags(win::OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & win::ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(OpenError::Link);
+        }
+        if !metadata.is_file() {
+            return Err(OpenError::WrongKind);
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open for `DELETE` and lives until the end of this function;
+        // `info` is a valid `FILE_DISPOSITION_INFO` of the size passed.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&info).cast(),
+                u32::try_from(std::mem::size_of::<FILE_DISPOSITION_INFO>()).unwrap_or(u32::MAX),
+            )
+        };
+        if ok == 0 {
+            return Err(OpenError::Io(io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    /// Windows writes the folder's entries itself; nothing to do.
+    #[allow(clippy::unused_self)]
+    pub(crate) const fn sync(&self) {}
 
     /// The entries of the folder, with their kind, size and modification time, as the listing
     /// reports them (a reparse point is not followed).

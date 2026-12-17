@@ -643,7 +643,6 @@ impl Backups {
     ///
     /// As [`snapshot_create`](Self::snapshot_create), but for `backups.save_path_missing` and
     /// `backups.nothing_to_back_up`.
-    #[allow(dead_code)] // The restore (a later M4 task) calls it.
     pub(crate) async fn snapshot_pre_restore(
         &self,
         guard: &OperationGuard,

@@ -38,8 +38,8 @@ use std::collections::BTreeMap;
 use desktop_core::Core;
 use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
 use desktop_core::backups::{
-    BackupConfig, BackupConfigPatch, BackupsRootInfo, Snapshot, SnapshotCreated,
-    SnapshotDeleteOutcome, SnapshotFile,
+    BackupConfig, BackupConfigPatch, BackupsRootInfo, RestoreOutcome, RestorePreview, Snapshot,
+    SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -128,6 +128,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_snapshot_files,
         backups_snapshot_create,
         backups_snapshot_delete,
+        backups_restore_preview,
+        backups_restore,
         links_open,
         updates_check,
     ]
@@ -818,6 +820,34 @@ pub(crate) async fn backups_snapshot_delete(
 ) -> IpcResult<SnapshotDeleteOutcome> {
     let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
     ipc(core.backups().snapshot_delete(id, &confirmer).await)
+}
+
+/// What a restore of the snapshot would do: the files it writes, and for an exact restore the
+/// files it deletes (at most 1000 listed) and the links it leaves (ADR 0028 § Restore). It
+/// decides nothing: `backups_restore` asks in a native dialog built from its own plan.
+#[tauri::command]
+pub(crate) async fn backups_restore_preview(
+    core: State<'_, Core>,
+    snapshot_id: SnapshotId,
+    exact: bool,
+) -> IpcResult<RestorePreview> {
+    ipc(core.backups().restore_preview(snapshot_id, exact).await)
+}
+
+/// Restores a snapshot into its game's save folder after a native confirmation that Rust shows:
+/// the game, the snapshot's time and trigger, the save folder, the counts, and for an exact
+/// restore the files it deletes (ADR 0028 § Restore). Returns `{ outcome: "restored", summary }`,
+/// or `{ outcome: "declined" }` when the user does not confirm or another native dialog is open.
+/// The page cannot answer the dialog. Progress goes out as `backup-progress`.
+#[tauri::command]
+pub(crate) async fn backups_restore(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    snapshot_id: SnapshotId,
+    exact: bool,
+) -> IpcResult<RestoreOutcome> {
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.backups().restore(snapshot_id, exact, &confirmer).await)
 }
 
 /// Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
