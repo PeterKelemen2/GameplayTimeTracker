@@ -25,7 +25,9 @@
 //!
 //! **Errors** are `launcher.*` codes ([`LaunchFailure`]) with `launch_config_id` and `game_id` in
 //! the details. `launcher.target_missing` is the one for which the UI offers **Locate…**. Messages
-//! never hold the target, which can be a path; paths go to `debug` logs only.
+//! never hold the target, which can be a path; paths go to `debug` logs only. On Linux, a
+//! `launcher.not_executable` for a target that ends in `.exe` also has `windows_exe: true` in the
+//! details.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
@@ -168,7 +170,7 @@ impl Launcher {
     ///   arguments cannot be split (details: `field`)
     /// - `launcher.target_missing` if the executable does not exist
     /// - `launcher.not_executable` if the target is no file, has no execute bit (Linux), or the OS
-    ///   refuses to run it
+    ///   refuses to run it (details on Linux, for a target that ends in `.exe`: `windows_exe: true`)
     /// - `launcher.working_directory_missing` if the configured working directory is no folder
     /// - `launcher.scheme_refused` for a URI with a refused scheme (details: `scheme`)
     /// - `launcher.spawn_failed` if starting the program or opening the URI fails otherwise
@@ -207,7 +209,7 @@ impl Launcher {
         let (program, working_directory) =
             blocking(move || check_program(&target, directory.as_deref()))
                 .await?
-                .map_err(|failure| launch_error(config, failure))?;
+                .map_err(|failure| program_error(config, failure, &checked.target))?;
         let launch = ProgramLaunch {
             program,
             args,
@@ -238,7 +240,8 @@ impl Launcher {
         };
         if let Err(error) = spawned {
             tracing::debug!(%error, program = %launch.program.display(), "spawn failed");
-            return Err(launch_error(config, spawn_failure(&error)));
+            let target = launch.program.to_string_lossy();
+            return Err(program_error(config, spawn_failure(&error), &target));
         }
         tracing::info!(game_id = %config.game_id, config_id = %config.id, "game launched");
         Ok(LaunchOutcome::Launched)
@@ -360,6 +363,28 @@ fn launch_error(
         details: details(config),
         message: message.to_owned(),
     }
+}
+
+/// The error for a program that did not start. Like [`launch_error`], and on Linux a
+/// `launcher.not_executable` for a Windows program (`target` ends in `.exe`) also has
+/// `windows_exe: true` in the details, so that the page can say what works instead (a launcher's
+/// link, or the `.desktop` shortcut that Wine made). The message is the same either way.
+fn program_error(config: &StoredLaunchConfig, failure: Failure, target: &str) -> CoreError {
+    let mut error = launch_error(config, failure);
+    if is_windows_exe_on_linux(failure.0, target, cfg!(target_os = "linux"))
+        && let CoreError::Launch { details, .. } = &mut error
+        && let Some(map) = details.as_object_mut()
+    {
+        map.insert("windows_exe".to_owned(), serde_json::Value::Bool(true));
+    }
+    error
+}
+
+/// Whether the failure is a Windows program that this PC cannot run: `launcher.not_executable` on
+/// Linux (`linux`), for a target whose name ends in `.exe`, in any case. Pure, so that the rule
+/// runs in tests on every platform.
+fn is_windows_exe_on_linux(failure: LaunchFailure, target: &str, linux: bool) -> bool {
+    linux && failure == LaunchFailure::NotExecutable && games::validate::has_exe_extension(target)
 }
 
 /// A stored config that fails the checks of a saved one: `launcher.invalid_config`, with the field

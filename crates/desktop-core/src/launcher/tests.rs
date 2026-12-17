@@ -205,6 +205,13 @@ fn detail(error: &CoreError, key: &str) -> Option<String> {
         .and_then(|d| d.get(key).and_then(|v| v.as_str()).map(str::to_owned))
 }
 
+/// The `windows_exe` flag of an error's details, or `None` if the details do not have it.
+fn windows_exe(error: &CoreError) -> Option<bool> {
+    payload(error)
+        .details
+        .and_then(|d| d.get("windows_exe").and_then(serde_json::Value::as_bool))
+}
+
 #[tokio::test]
 async fn a_game_from_the_picker_starts_without_asking() {
     let f = fixture().await;
@@ -765,6 +772,135 @@ async fn a_file_without_an_execute_bit_is_not_started() {
         .expect_err("not executable");
     assert_eq!(error.code(), "launcher.not_executable");
     assert!(f.system.spawned().is_empty());
+}
+
+#[test]
+fn the_windows_exe_rule_is_for_not_executable_exe_targets_on_linux() {
+    let failures = [
+        LaunchFailure::NoLaunchConfig,
+        LaunchFailure::InvalidConfig,
+        LaunchFailure::TargetMissing,
+        LaunchFailure::NotExecutable,
+        LaunchFailure::WorkingDirectoryMissing,
+        LaunchFailure::SchemeRefused,
+        LaunchFailure::SpawnFailed,
+    ];
+    for target in [
+        "/games/Hades/Hades.exe",
+        "/games/Hades/HADES.EXE",
+        "/games/Hades/Hades.Exe",
+        "/games/.wine/drive_c/setup.exe",
+        "C:\\Games\\Hades.exe",
+    ] {
+        for failure in failures {
+            // Only `launcher.not_executable`, and only on Linux.
+            assert_eq!(
+                is_windows_exe_on_linux(failure, target, true),
+                failure == LaunchFailure::NotExecutable,
+                "{failure:?} {target}"
+            );
+            assert!(!is_windows_exe_on_linux(failure, target, false), "{target}");
+        }
+    }
+    for target in [
+        "/games/Hades/hades",
+        "/games/Hades/hades.sh",
+        "/games/Hades/hades.exe.sh",
+        "/games/Hades/hades.exe/",
+        "/games/Hades/.exe",
+        "/games/Hades/exe",
+        "/games.exe/hades",
+    ] {
+        assert!(
+            !is_windows_exe_on_linux(LaunchFailure::NotExecutable, target, true),
+            "{target}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_windows_exe_without_an_execute_bit_has_the_windows_exe_flag() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture().await;
+    for name in ["game.exe", "GAME.EXE"] {
+        let game = f.picked_game(name).await;
+        let target = &game.launch_configs[0].target;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let error = f
+            .launch(&game, None, &Scripted::default())
+            .await
+            .expect_err("not executable");
+        assert_eq!(error.code(), "launcher.not_executable", "{name}");
+        assert_eq!(windows_exe(&error), Some(true), "{name}");
+        // The flag comes with the other details, and the message stays as it is.
+        assert_eq!(detail(&error, "game_id"), Some(game.id.to_string()));
+        assert!(
+            error
+                .to_string()
+                .starts_with("The game's program is not executable."),
+            "{error}"
+        );
+        assert!(!error.to_string().contains(name), "{error}");
+    }
+    assert!(f.system.spawned().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_that_is_no_exe_has_no_windows_exe_flag() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture().await;
+    // A native program: it was picked with its execute bit, which is gone now.
+    let game = f.picked_game("hades").await;
+    let target = &game.launch_configs[0].target;
+    std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let error = f
+        .launch(&game, None, &Scripted::default())
+        .await
+        .expect_err("not executable");
+    assert_eq!(error.code(), "launcher.not_executable");
+    assert_eq!(windows_exe(&error), None);
+}
+
+#[tokio::test]
+async fn the_windows_exe_flag_is_only_on_not_executable_and_only_on_linux() {
+    let f = fixture().await;
+    let game = f.picked_game("game.exe").await;
+    let config = game.launch_configs[0].id;
+
+    // The system refuses to run the `.exe`: the flag is set on Linux, and nowhere else.
+    f.system
+        .fail_with(io::Error::from(ErrorKind::PermissionDenied));
+    let error = f
+        .launch(&game, None, &Scripted::default())
+        .await
+        .expect_err("refused");
+    assert_eq!(error.code(), "launcher.not_executable");
+    assert_eq!(
+        windows_exe(&error),
+        cfg!(target_os = "linux").then_some(true)
+    );
+
+    // Other failures for the same `.exe` never have it.
+    f.system.fail_with(io::Error::other("boom"));
+    let error = f
+        .launch(&game, None, &Scripted::default())
+        .await
+        .expect_err("failed");
+    assert_eq!(error.code(), "launcher.spawn_failed");
+    assert_eq!(windows_exe(&error), None);
+
+    let gone = text(&f.dir.path().join("gone").join("game.exe"));
+    f.set_column(config, "target", Some(&gone)).await;
+    let error = f
+        .launch(&game, None, &Scripted::default())
+        .await
+        .expect_err("missing");
+    assert_eq!(error.code(), "launcher.target_missing");
+    assert_eq!(windows_exe(&error), None);
 }
 
 #[tokio::test]

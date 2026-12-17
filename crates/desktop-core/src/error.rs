@@ -143,7 +143,8 @@ pub enum CoreError {
 
     /// The launcher could not start a game. `details` names the launch config
     /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
-    /// message never holds the target: it can be a path.
+    /// message never holds the target: it can be a path. A [`LaunchFailure::NotExecutable`] for a
+    /// `.exe` on Linux also has `windows_exe: true`.
     #[error("{message}")]
     Launch {
         failure: LaunchFailure,

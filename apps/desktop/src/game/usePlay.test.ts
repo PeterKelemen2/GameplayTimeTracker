@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Value } from '../bindings'
 import { IpcError } from '../ipc'
 import { commands, fail, ok, resetCore } from '../test/core'
 import { playMessage, usePlay } from './usePlay'
@@ -7,6 +8,10 @@ import { playMessage, usePlay } from './usePlay'
 vi.mock('../bindings', () => import('../test/core'))
 
 beforeEach(() => resetCore())
+
+const WINDOWS_EXE_MESSAGE =
+  "GTT cannot start a Windows program on Linux. Add the game through its launcher's link (Steam, Heroic, Lutris " +
+  'and others) or through the .desktop shortcut that Wine made for it.'
 
 describe('usePlay', () => {
   it('sends only the ids, and null for the default config', async () => {
@@ -36,6 +41,16 @@ describe('usePlay', () => {
     expect(state.failure?.code).toBe('launcher.target_missing')
     expect(state.failure?.detail('launch_config_id')).toBe('c1')
     expect(state.message).toContain('was not found')
+  })
+
+  it('shows the Windows .exe message and keeps the failure', async () => {
+    commands.launcherLaunch.mockResolvedValue(
+      fail('launcher.not_executable', 'Core text.', { launch_config_id: 'c1', windows_exe: true }),
+    )
+    const { state, play } = usePlay(() => 'g1')
+    expect(await play()).toBe('failed')
+    expect(state.failure?.code).toBe('launcher.not_executable')
+    expect(state.message).toBe(WINDOWS_EXE_MESSAGE)
   })
 
   it('starts one launch at a time', async () => {
@@ -77,7 +92,8 @@ describe('usePlay', () => {
   })
 })
 
-const error = (code: string, message = 'Core text.') => new IpcError({ code, message })
+const error = (code: string, message = 'Core text.', details?: Value) =>
+  new IpcError({ code, message, details })
 
 describe('playMessage', () => {
   it('has its own text for the codes the UI knows', () => {
@@ -87,6 +103,39 @@ describe('playMessage', () => {
     expect(playMessage(error('launcher.no_launch_config'))).toMatch(/no launch config yet/)
     expect(playMessage(error('game.not_found'))).toMatch(/no longer exists/)
     expect(playMessage(error('launch_config.not_found'))).toMatch(/no longer exists/)
+  })
+
+  it('says what works instead for a Windows .exe that did not start on Linux', () => {
+    const details = { launch_config_id: 'c1', game_id: 'g1', windows_exe: true }
+    const message = playMessage(error('launcher.not_executable', 'Core text.', details))
+    expect(message).toBe(WINDOWS_EXE_MESSAGE)
+    // Two sentences at most, and no text from the core.
+    expect(message.match(/\. /g)).toHaveLength(1)
+    expect(message).not.toContain('Core text.')
+  })
+
+  it('keeps the core message for not_executable without the flag', () => {
+    const plain = { launch_config_id: 'c1', game_id: 'g1' }
+    for (const details of [
+      plain,
+      { ...plain, windows_exe: false },
+      { windows_exe: 'true' },
+      null,
+    ]) {
+      expect(playMessage(error('launcher.not_executable', 'Core text.', details))).toBe(
+        'The game could not be started. Core text.',
+      )
+    }
+    expect(playMessage(error('launcher.not_executable'))).toBe(
+      'The game could not be started. Core text.',
+    )
+  })
+
+  it('shows the flag only for not_executable', () => {
+    const details = { windows_exe: true }
+    expect(playMessage(error('launcher.spawn_failed', 'Core text.', details))).toBe(
+      'The game could not be started. Core text.',
+    )
   })
 
   it('adds the core message for the others', () => {

@@ -214,6 +214,33 @@ describe('playing', () => {
     )
   })
 
+  it('says what works instead when a Windows .exe cannot start on Linux', async () => {
+    commands.launcherLaunch.mockResolvedValue(
+      fail('launcher.not_executable', "The game's program is not executable.", {
+        launch_config_id: 'c1',
+        game_id: 'g1',
+        windows_exe: true,
+      }),
+    )
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([
+      "GTT cannot start a Windows program on Linux. Add the game through its launcher's link (Steam, Heroic, Lutris and others) or through the .desktop shortcut that Wine made for it.",
+    ])
+  })
+
+  it('shows the core message for not_executable without the Windows .exe flag', async () => {
+    commands.launcherLaunch.mockResolvedValue(
+      fail('launcher.not_executable', "The game's target is not a file.", {
+        launch_config_id: 'c1',
+        game_id: 'g1',
+      }),
+    )
+    await button('Play').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual(["The game could not be started. The game's target is not a file."])
+  })
+
   it('shows the core message for other launch failures, and clears it on the next try', async () => {
     commands.launcherLaunch.mockResolvedValue(
       fail('launcher.scheme_refused', 'GTT never opens ms-msdt: links.'),
