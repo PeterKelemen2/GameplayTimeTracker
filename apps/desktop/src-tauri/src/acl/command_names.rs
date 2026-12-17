@@ -55,4 +55,8 @@ pub const COMMANDS: &[&str] = &[
     "sessions_delete",
     "transfer_export_via_picker",
     "transfer_import_via_picker",
+    "legacy_detect",
+    "legacy_import_detected",
+    "legacy_import_via_picker",
+    "legacy_offer_dismiss",
 ];

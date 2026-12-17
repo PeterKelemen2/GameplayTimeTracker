@@ -11,6 +11,7 @@
 use serde::Serialize;
 
 use crate::ids::SessionId;
+use crate::legacy::LegacyFailure;
 use crate::model::{SessionSource, Timestamp};
 
 /// The kind of record that an error is about. It is the first part of a `*.not_found` or
@@ -250,6 +251,12 @@ pub enum CoreError {
     /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
     #[error("A game is running. Close it, then replace the data")]
     TransferSessionRunning,
+    /// The v2.0.0 importer cannot use the files ([ADR 0027]). The message is a fixed text for the
+    /// failure, never data from the file or a path.
+    ///
+    /// [ADR 0027]: ../../docs/decisions/0027-v2-importer-in-m3.md
+    #[error("{}", failure.message())]
+    Legacy { failure: LegacyFailure },
 }
 
 impl From<sgdb::SgdbError> for CoreError {
@@ -322,6 +329,7 @@ impl CoreError {
             Self::TransferTooLarge { .. } => "transfer.too_large".to_owned(),
             Self::TransferUnsupportedVersion { .. } => "transfer.unsupported_version".to_owned(),
             Self::TransferSessionRunning => "transfer.session_running".to_owned(),
+            Self::Legacy { failure } => format!("legacy.{}", failure.as_str()),
         }
     }
 
@@ -402,6 +410,7 @@ impl CoreError {
             Self::Sgdb(sgdb::SgdbError::RateLimited {
                 retry_after: Some(after),
             }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
+            Self::Legacy { failure } => failure.details(),
             _ => None,
         }
     }
@@ -651,6 +660,36 @@ mod tests {
             (
                 CoreError::TransferSessionRunning,
                 "transfer.session_running",
+            ),
+            (
+                CoreError::Legacy {
+                    failure: LegacyFailure::NotFound,
+                },
+                "legacy.not_found",
+            ),
+            (
+                CoreError::Legacy {
+                    failure: LegacyFailure::FileRejected,
+                },
+                "legacy.file_rejected",
+            ),
+            (
+                CoreError::Legacy {
+                    failure: LegacyFailure::TooLarge,
+                },
+                "legacy.too_large",
+            ),
+            (
+                CoreError::Legacy {
+                    failure: LegacyFailure::Damaged,
+                },
+                "legacy.damaged",
+            ),
+            (
+                CoreError::Legacy {
+                    failure: LegacyFailure::UnsupportedVersion,
+                },
+                "legacy.unsupported_version",
             ),
         ];
         for (error, code) in &cases {

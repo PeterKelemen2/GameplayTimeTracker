@@ -1,0 +1,25 @@
+[
+  {
+    "gameName": "Starfall Odyssey",
+    "TotalPlay": [
+      41,
+      17,
+      9
+    ],
+    "lastPlay": [
+      1,
+      5,
+      30
+    ],
+    "exePath": "C:\\Games\\Starfall\\starfall.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 41.29,
+    "lastPlayedTime": 1.09,
+    "lastPlayDate": "2025-02-20T21:14:05.1234567+01:00",
+  

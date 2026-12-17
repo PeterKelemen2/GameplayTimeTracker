@@ -1,0 +1,135 @@
+{
+  "Start with System": true,
+  "SteamGridDB API key": "0123456789abcdef0123456789abcdef",
+  "Dont Show API Key prompt": false,
+  "Prefer SteamGridDB Image": false,
+  "Quick Add": true,
+  "Performance Mode": true,
+  "Backup On Exit": false,
+  "Display Type": 2,
+  "Saving Frequency": 1,
+  "Remote Saving Enabled": false,
+  "Remote Machine": {
+    "Address": "192.0.2.10",
+    "Port": 22,
+    "User": "player",
+    "Password": "not-a-real-password",
+    "Remote Folder": "/srv/saves"
+  },
+  "Current Theme": {
+    "Theme Name": "Midnight",
+    "Colors": {
+      "Footer": "#FF3377A6",
+      "Footer Font": "#DAE4FF",
+      "Background": "#1E2030",
+      "Card 1": "#414769",
+      "Card 2": "#2E324A",
+      "Progress Bar 1": "#89ACF2",
+      "Progress Bar 2": "#B7BDF8",
+      "Font": "#DAE4FF",
+      "Running": "#C3E88D",
+      "Button": "#3BC9E3",
+      "Positive Button": "#90EE90",
+      "Negative Button": "#ED0C0C",
+      "Shadow": "#151515",
+      "Transparent": "#00000000"
+    }
+  },
+  "Theme List": [
+    {
+      "Theme Name": "Dark",
+      "Colors": {
+        "Footer": "#FF3377A6",
+        "Footer Font": "#DAE4FF",
+        "Background": "#1E2030",
+        "Card 1": "#414769",
+        "Card 2": "#2E324A",
+        "Progress Bar 1": "#89ACF2",
+        "Progress Bar 2": "#B7BDF8",
+        "Font": "#DAE4FF",
+        "Running": "#C3E88D",
+        "Button": "#3BC9E3",
+        "Positive Button": "#90EE90",
+        "Negative Button": "#ED0C0C",
+        "Shadow": "#151515",
+        "Transparent": "#00000000"
+      }
+    },
+    {
+      "Theme Name": "Pink",
+      "Colors": {
+        "Footer": "#FFFF6CFF",
+        "Footer Font": "#DAE4FF",
+        "Background": "#45092b",
+        "Card 1": "#7d2055",
+        "Card 2": "#FFBA2579",
+        "Progress Bar 1": "#89ACF2",
+        "Progress Bar 2": "#B7BDF8",
+        "Font": "#FFF0F8FF",
+        "Running": "#C3E88D",
+        "Button": "#3BC9E3",
+        "Positive Button": "#90EE90",
+        "Negative Button": "#ED0C0C",
+        "Shadow": "#151515",
+        "Transparent": "#00000000"
+      }
+    },
+    {
+      "Theme Name": "Custom",
+      "Colors": {
+        "Footer": "#FF7B5EFF",
+        "Footer Font": "#DAE4FF",
+        "Background": "#FF8B008B",
+        "Card 1": "#FFD958FF",
+        "Card 2": "#FF00DDE0",
+        "Progress Bar 1": "#FF7FFFD4",
+        "Progress Bar 2": "#B7BDF8",
+        "Font": "#FFF0F8FF",
+        "Running": "#C3E88D",
+        "Button": "#3BC9E3",
+        "Positive Button": "#90EE90",
+        "Negative Button": "#ED0C0C",
+        "Shadow": "#151515",
+        "Transparent": "#00000000"
+      }
+    },
+    {
+      "Theme Name": "Midnight",
+      "Colors": {
+        "Footer": "#FF3377A6",
+        "Footer Font": "#DAE4FF",
+        "Background": "#FF101018",
+        "Card 1": "#CC202030",
+        "Card 2": "#2E324A",
+        "Progress Bar 1": "#89ACF2",
+        "Progress Bar 2": "#B7BDF8",
+        "Font": "#DAE4FF",
+        "Running": "#C3E88D",
+        "Button": "#3BC9E3",
+        "Positive Button": "#90EE90",
+        "Negative Button": "#ED0C0C",
+        "Shadow": "#151515",
+        "Transparent": "#00000000"
+      }
+    },
+    {
+      "Theme Name": "Paper",
+      "Colors": {
+        "Footer": "#FF3377A6",
+        "Footer Font": "#202020",
+        "Background": "#FFF4F4F0",
+        "Card 1": "#80E0E0E0",
+        "Card 2": "#FFD0D0D0",
+        "Progress Bar 1": "#89ACF2",
+        "Progress Bar 2": "#B7BDF8",
+        "Font": "#FF202020",
+        "Running": "#C3E88D",
+        "Button": "#3BC9E3",
+        "Positive Button": "#90EE90",
+        "Negative Button": "#ED0C0C",
+        "Shadow": "#151515",
+        "Transparent": "#00000000"
+      }
+    }
+  ]
+}

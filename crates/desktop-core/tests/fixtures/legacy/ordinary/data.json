@@ -1,0 +1,185 @@
+[
+  {
+    "gameName": "Starfall Odyssey",
+    "TotalPlay": [
+      41,
+      17,
+      9
+    ],
+    "lastPlay": [
+      1,
+      5,
+      30
+    ],
+    "exePath": "C:\\Games\\Starfall\\starfall.exe",
+    "arguments": "-windowed",
+    "isRemoteSaveEnabled": true,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "C:\\Users\\player\\Saved Games\\Starfall",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 41.29,
+    "lastPlayedTime": 1.09,
+    "lastPlayDate": "2025-02-20T21:14:05.1234567\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        1,
+        5,
+        30
+      ]
+    }
+  },
+  {
+    "gameName": "Moonlit Harbor",
+    "TotalPlay": [
+      3,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      45,
+      0
+    ],
+    "exePath": "D:\\SteamLibrary\\steamapps\\common\\Moonlit Harbor\\Harbor.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 3.0,
+    "lastPlayedTime": 0.75,
+    "lastPlayDate": "2025-02-18T08:02:11.5\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        45,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Pixel Kart Rush",
+    "TotalPlay": [
+      0,
+      12,
+      40
+    ],
+    "lastPlay": [
+      0,
+      12,
+      40
+    ],
+    "exePath": "C:\\Program Files\\Pixel Kart\\kart.exe",
+    "arguments": "",
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 0.21,
+    "lastPlayedTime": 0.21,
+    "lastPlayDate": "2025-01-30T23:59:59.9999999Z",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        12,
+        40
+      ]
+    }
+  }
+]

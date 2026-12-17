@@ -1,0 +1,59 @@
+{
+  "Start with System": "yes",
+  "SteamGridDB API key": "abc123\n; rm -rf ~",
+  "Prefer SteamGridDB Image": 1,
+  "Performance Mode": null,
+  "Backup On Exit": true,
+  "Display Type": 7,
+  "Remote Machine": {
+    "Password": ""
+  },
+  "Current Theme": {
+    "Theme Name": "dark"
+  },
+  "Theme List": [
+    {
+      "Theme Name": "dark",
+      "Colors": {
+        "Background": "#FAFAFA",
+        "Font": "red",
+        "Card 1": "url(https://example.com/x)",
+        "Card 2": "#12345",
+        "Shadow": 5,
+        "Footer": "#8000FF00",
+        "Button": "#F0C"
+      }
+    },
+    {
+      "Theme Name": "Light",
+      "Colors": {
+        "Background": "#ABCD"
+      }
+    },
+    {
+      "Theme Name": "Ev\u202eil",
+      "Colors": {}
+    },
+    {
+      "Theme Name": "",
+      "Colors": {}
+    },
+    {
+      "Theme Name": "No Colors"
+    },
+    {
+      "Colors": {}
+    },
+    {
+      "Theme Name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "Colors": {}
+    },
+    "not an object",
+    {
+      "Theme Name": "Midnight",
+      "Colors": {
+        "Background": "#000000"
+      }
+    }
+  ]
+}

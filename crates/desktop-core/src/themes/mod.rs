@@ -622,7 +622,7 @@ impl Themes {
     }
 
     /// Emits `theme-changed` with the active theme as it is now. Call it after the commit.
-    async fn emit_changed(&self) {
+    pub(crate) async fn emit_changed(&self) {
         match self.active().await {
             Ok(active) => self.events.emit(ThemeChanged {
                 mode: active.mode,
@@ -915,4 +915,59 @@ fn read_theme_file(path: &Path) -> CoreResult<Vec<u8>> {
         ));
     }
     Ok(bytes)
+}
+
+/// Why [`insert_imported_in`] did not add a theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotInserted {
+    /// A theme of the user already has the name, without regard to case.
+    NameTaken,
+    /// The user has [`MAX_CUSTOM_THEMES`] custom themes.
+    Cap,
+}
+
+/// For the v2.0.0 importer ([`crate::legacy`]): adds a custom theme in the caller's transaction.
+/// `name` must have passed [`checked_name`], and `document` must be a validated document. A name
+/// that is taken or the cap is not an error here: the importer lists the theme as skipped.
+pub(crate) async fn insert_imported_in(
+    conn: &mut SqliteConnection,
+    user: LocalUserId,
+    name: &str,
+    document: &Value,
+) -> CoreResult<Result<ThemeProfileId, NotInserted>> {
+    let key = name_key(name);
+    if names_in(conn, user)
+        .await?
+        .iter()
+        .any(|(_, other)| *other == key)
+    {
+        return Ok(Err(NotInserted::NameTaken));
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM theme_profile WHERE local_user_id = ?1 AND is_builtin = 0",
+    )
+    .bind(user)
+    .fetch_one(&mut *conn)
+    .await?;
+    if count >= MAX_CUSTOM_THEMES {
+        return Ok(Err(NotInserted::Cap));
+    }
+    Ok(Ok(insert(conn, user, name, document).await?))
+}
+
+/// For the v2.0.0 importer: pins the theme `id` of `user` in the caller's transaction. Returns
+/// whether the pin changed. The caller emits `theme-changed` after the commit
+/// ([`Themes::emit_changed`]).
+pub(crate) async fn pin_in(
+    conn: &mut SqliteConnection,
+    user: LocalUserId,
+    id: ThemeProfileId,
+) -> CoreResult<bool> {
+    let before = pinned_in(conn, user).await?;
+    sqlx::query("UPDATE local_users SET active_theme_profile_id = ?1 WHERE id = ?2")
+        .bind(id)
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
+    Ok(before != Some(id))
 }

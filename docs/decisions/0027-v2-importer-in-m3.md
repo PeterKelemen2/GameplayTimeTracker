@@ -61,7 +61,8 @@ security rules of M1 and M2 and before the M3 plan. Some of it cannot be built i
   as an invalid one does.
 - Strict parsing and the v2.0.0 format check stay as legacy-import.md describes them. Values outside the cloud's
   bounds do not fail the file: an entry with `TotalPlay` over 100 000 h is skipped and listed; an entry whose last
-  session is longer than 7 days, starts before 2000-01-01 or ends more than 5 minutes in the future gets no session,
+  session is longer than 7 days, starts before 2000-01-01 or ends after the time of the import (no
+  window into the future: a tracked session of the new game could overlap it, [ADR 0025]) gets no session,
   and all of `TotalPlay` goes into `imported_seconds`, as for the other cases where no session is created.
 
 ### Confirmation, backup, transaction
@@ -125,4 +126,5 @@ the new one. The importer offers to delete it, **on Windows only**:
 [ADR 0018]: 0018-launch-confirmations.md
 [ADR 0020]: 0020-sgdb-images-and-game-identity.md
 [ADR 0024]: 0024-export-format-and-import-safety-in-m3.md
+[ADR 0025]: 0025-manual-sessions-and-session-deletion.md
 [ADR 0026]: 0026-database-backup.md

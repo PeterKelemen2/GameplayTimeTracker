@@ -1,0 +1,63 @@
+[
+  {
+    "gameName": "Night Owl",
+    "TotalPlay": [
+      10,
+      0,
+      0
+    ],
+    "lastPlay": [
+      2,
+      0,
+      0
+    ],
+    "exePath": "C:\\Games\\owl\\owl.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 10.0,
+    "lastPlayedTime": 2.0,
+    "lastPlayDate": "2025-02-20T23:30:00.1234567",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        2,
+        0,
+        0
+      ]
+    }
+  }
+]

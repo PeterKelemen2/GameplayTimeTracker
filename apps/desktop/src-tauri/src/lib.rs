@@ -11,6 +11,7 @@
 //! - [`startup`]: opening the core, and the native dialog when the database cannot be opened.
 //! - [`picker`]: native file pickers opened from Rust ([ADR 0014]).
 //! - [`confirm`]: the launcher's confirmation, a native dialog opened from Rust ([ADR 0018]).
+//! - [`legacy_import`]: the native dialogs of the v2.0.0 import (docs/legacy-import.md).
 //! - [`autostart`]: starting at login, driven by a setting, from Rust only.
 //! - [`asset_scope`]: the asset protocol may read the images folder and nothing else.
 //!
@@ -25,6 +26,7 @@ mod bindings;
 mod commands;
 mod confirm;
 mod events;
+mod legacy_import;
 mod lifecycle;
 mod logging;
 mod navigation;

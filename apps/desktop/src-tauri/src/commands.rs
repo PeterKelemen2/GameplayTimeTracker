@@ -12,8 +12,8 @@
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
-//! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`]
-//! and [`transfer_import_via_picker`].
+//! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`],
+//! [`transfer_import_via_picker`] and [`legacy_import_via_picker`] (a folder).
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -35,6 +35,7 @@ use desktop_core::games::{
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
+use desktop_core::legacy::{LegacyDetection, LegacyImportOutcome};
 use desktop_core::model::Timestamp;
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
@@ -98,6 +99,10 @@ pub(crate) fn collect() -> Commands<Wry> {
         sessions_delete,
         transfer_export_via_picker,
         transfer_import_via_picker,
+        legacy_detect,
+        legacy_import_detected,
+        legacy_import_via_picker,
+        legacy_offer_dismiss,
     ]
 }
 
@@ -615,6 +620,62 @@ pub(crate) async fn transfer_import_via_picker(
         .import_file(&path, mode, &confirmer)
         .await
         .map(Some))
+}
+
+/// What is at v2's default location (Windows only; `null` on Linux or when there is no
+/// `data.json`): the number of games, their playtime, and whether the library shows the offer.
+/// Writes nothing (docs/legacy-import.md § Detection).
+#[tauri::command]
+pub(crate) async fn legacy_detect(core: State<'_, Core>) -> IpcResult<Option<LegacyDetection>> {
+    ipc(core.legacy().detect().await)
+}
+
+/// Imports v2's data from the default location (Windows; the folder comes from the Known Folders
+/// API, not from the page). Rust shows a native confirmation with the counts first; `declined`
+/// when the user does not confirm, or while another import runs. Then, on Windows, it offers to
+/// delete v2's Startup shortcut in a second native dialog.
+#[tauri::command]
+pub(crate) async fn legacy_import_detected(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<LegacyImportOutcome> {
+    let Some(_guard) = crate::legacy_import::begin() else {
+        return Ok(LegacyImportOutcome::Declined);
+    };
+    let plan = ipc(core.legacy().plan_detected().await)?;
+    ipc(crate::legacy_import::run(&window, &core, plan).await)
+}
+
+/// Opens a native folder picker over the window (on Windows in v2's default location) and imports
+/// the `data.json` and `settings.json` of the folder the user picks, after the native
+/// confirmation. Returns `null` when the user cancels the picker or a picker is open, `declined`
+/// when the user does not confirm or another import runs. The page sends no path (ADR 0014).
+#[tauri::command]
+pub(crate) async fn legacy_import_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<Option<LegacyImportOutcome>> {
+    let Some(_guard) = crate::legacy_import::begin() else {
+        return Ok(Some(LegacyImportOutcome::Declined));
+    };
+    let start = desktop_core::legacy::default_folder().filter(|folder| folder.is_dir());
+    let Some(folder) =
+        crate::picker::pick_folder(&window, crate::legacy_import::PICKER_TITLE, start).await
+    else {
+        return Ok(None);
+    };
+    tracing::debug!(folder = %folder.display(), "importing v2 data from a picked folder");
+    let plan = ipc(core.legacy().plan_picked(&folder).await)?;
+    ipc(crate::legacy_import::run(&window, &core, plan)
+        .await
+        .map(Some))
+}
+
+/// **Not now** on the library's v2 banner: the offer does not come back. The import by hand in
+/// the settings stays.
+#[tauri::command]
+pub(crate) async fn legacy_offer_dismiss(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.legacy().dismiss_offer().await)
 }
 
 #[cfg(test)]

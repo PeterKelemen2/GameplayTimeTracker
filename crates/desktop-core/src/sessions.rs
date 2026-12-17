@@ -223,6 +223,12 @@ impl Sessions {
         self.clock.set(clocks);
     }
 
+    /// The wall clock's `now` that manual sessions use: the tracker's clock while tracking runs.
+    /// The v2 importer reads it too, so no imported session ends after the tracker's `now`.
+    pub(crate) fn wall_now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     /// Writes a running tracked session with the ID the tracker chose: `ended_at = NULL`,
     /// `source = 'tracked'`.
     ///

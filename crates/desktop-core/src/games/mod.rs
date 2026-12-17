@@ -37,6 +37,7 @@
 //! [ADR 0018]: ../../../docs/decisions/0018-launch-confirmations.md
 
 mod launch_configs;
+pub(crate) mod legacy_import;
 mod matchers;
 pub(crate) mod validate;
 

@@ -1,0 +1,978 @@
+[
+  {
+    "gameName": "UNC Share",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "\\\\fileserver\\games\\share.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "\\\\fileserver\\icons\\x.png",
+    "heroPath": "C:\\Windows\\System32\\config\\SAM",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Device Path",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "\\\\?\\C:\\Games\\device.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "/etc/shadow",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Dot Device",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "\\\\.\\C:\\Games\\dotdev.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Relative",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "games\\relative.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Dot Dot",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\sub\\..\\dotdot.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Stream",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\stream.exe:evil",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Bidi Path",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\safe\u202eexe.gnp",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Not An Exe",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\launcher.bat",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Line Break Arguments",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\args\\args.exe",
+    "arguments": "-a\r\nshutdown /s",
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Bad\u0007Name",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\bell\\bell.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Evil\u202eName",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\bidi\\bidi.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "   ",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\blank\\blank.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "  Padded Name  ",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:/Games/Forward/forward.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Starfall Odyssey Copy",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "c:\\games\\FORWARD\\Forward.EXE",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T11:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "Padded Name",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\other\\other.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  },
+  {
+    "gameName": "  Padded Name  ",
+    "TotalPlay": [
+      1,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      10,
+      0
+    ],
+    "exePath": "C:\\Games\\again\\again.exe",
+    "arguments": null,
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30,
+    "localSavePath": "",
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "totalTime": 1.0,
+    "lastPlayedTime": 0.17,
+    "lastPlayDate": "2025-02-20T10:00:00\u002B01:00",
+    "playtimeHistory": {
+      "2025-02-14T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-15T00:00:00": [
+        1,
+        12,
+        5
+      ],
+      "2025-02-16T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-17T00:00:00": [
+        0,
+        40,
+        0
+      ],
+      "2025-02-18T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-19T00:00:00": [
+        0,
+        0,
+        0
+      ],
+      "2025-02-20T00:00:00": [
+        0,
+        10,
+        0
+      ]
+    }
+  }
+]

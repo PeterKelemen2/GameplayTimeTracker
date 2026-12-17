@@ -49,6 +49,10 @@
     "allow-sessions-delete",
     "allow-transfer-export-via-picker",
     "allow-transfer-import-via-picker",
+    "allow-legacy-detect",
+    "allow-legacy-import-detected",
+    "allow-legacy-import-via-picker",
+    "allow-legacy-offer-dismiss",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

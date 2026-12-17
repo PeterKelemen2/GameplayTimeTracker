@@ -15,6 +15,7 @@ use crate::events::EventBus;
 use crate::games::Games;
 use crate::ids::LocalUserId;
 use crate::launcher::Launcher;
+use crate::legacy::Legacy;
 use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -135,6 +136,7 @@ struct Inner {
     db_backups: DbBackups,
     stats: Stats,
     transfer: Transfer,
+    legacy: Legacy,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -245,6 +247,16 @@ impl Core {
             assets.clone(),
             db_backups.clone(),
         );
+        let legacy = Legacy::new(
+            pool.clone(),
+            local_user_id,
+            events.clone(),
+            sessions.clone(),
+            themes.clone(),
+            secrets.clone(),
+            db_backups.clone(),
+            assets.clone(),
+        );
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -261,6 +273,7 @@ impl Core {
                 db_backups,
                 stats,
                 transfer,
+                legacy,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -337,6 +350,12 @@ impl Core {
     #[must_use]
     pub fn transfer(&self) -> &Transfer {
         &self.inner.transfer
+    }
+
+    /// The importer of Gameplay Time Tracker v2.0.0 data (docs/legacy-import.md).
+    #[must_use]
+    pub fn legacy(&self) -> &Legacy {
+        &self.inner.legacy
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

@@ -22,7 +22,7 @@ sysinfo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v5"] }
 zeroize = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]

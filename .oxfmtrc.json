@@ -11,6 +11,7 @@
     "target/",
     "coverage/",
     "**/bindings.ts",
-    "apps/desktop/src-tauri/gen/"
+    "apps/desktop/src-tauri/gen/",
+    "crates/desktop-core/tests/fixtures/"
   ]
 }

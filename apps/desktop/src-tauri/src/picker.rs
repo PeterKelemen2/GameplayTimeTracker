@@ -223,3 +223,33 @@ pub(crate) async fn pick_export_to_import(
         }
     }
 }
+
+/// Lets the user pick a folder, in a picker that is modal to `window`. `start` is the folder it
+/// opens in, which Rust chose (for the v2 import, the default location on Windows); `None` leaves
+/// the choice to the system. The same rules as [`pick_game_file`]: the page sets no option, one
+/// picker at a time, `None` on cancel or when the picker returned no local path.
+pub(crate) async fn pick_folder(
+    window: &WebviewWindow<Wry>,
+    title: &str,
+    start: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let _guard = begin()?;
+
+    let mut builder = window.dialog().file().set_title(title).set_parent(window);
+    if let Some(start) = start {
+        builder = builder.set_directory(start);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_folder(move |picked| {
+        // The receiver is gone if the command was dropped: nothing to do.
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}

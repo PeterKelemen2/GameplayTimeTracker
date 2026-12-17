@@ -169,6 +169,31 @@ export const commands = {
 	 * supplies a path and cannot answer the dialog.
 	 */
 	transferImportViaPicker: (mode: ImportMode, options?: InvokeOptions) => typedError<ImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_import_via_picker", { mode }, options)),
+	/**
+	 * What is at v2's default location (Windows only; `null` on Linux or when there is no
+	 * `data.json`): the number of games, their playtime, and whether the library shows the offer.
+	 * Writes nothing (docs/legacy-import.md § Detection).
+	 */
+	legacyDetect: (options?: InvokeOptions) => typedError<LegacyDetection_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_detect", undefined, options)),
+	/**
+	 * Imports v2's data from the default location (Windows; the folder comes from the Known Folders
+	 * API, not from the page). Rust shows a native confirmation with the counts first; `declined`
+	 * when the user does not confirm, or while another import runs. Then, on Windows, it offers to
+	 * delete v2's Startup shortcut in a second native dialog.
+	 */
+	legacyImportDetected: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_detected", undefined, options)),
+	/**
+	 * Opens a native folder picker over the window (on Windows in v2's default location) and imports
+	 * the `data.json` and `settings.json` of the folder the user picks, after the native
+	 * confirmation. Returns `null` when the user cancels the picker or a picker is open, `declined`
+	 * when the user does not confirm or another import runs. The page sends no path (ADR 0014).
+	 */
+	legacyImportViaPicker: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_via_picker", undefined, options)),
+	/**
+	 * **Not now** on the library's v2 banner: the offer does not come back. The import by hand in
+	 * the settings stays.
+	 */
+	legacyOfferDismiss: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_offer_dismiss", undefined, options)),
 };
 
 /** Events */
@@ -597,6 +622,43 @@ export type ImportSummary_Serialize = {
 	deleted: DeletedCounts | null,
 };
 
+/**  A game the import created. */
+export type ImportedGame = ImportedGame_Serialize | ImportedGame_Deserialize;
+
+/**  A game the import created. */
+export type ImportedGame_Deserialize = {
+	id: GameId,
+	name: string,
+	/**  `TotalPlay`: the game's total after the import. */
+	total_seconds: number,
+	/**  Whether its last session was imported as a session. */
+	session: boolean,
+	no_session?: NoSessionReason | null,
+	/**  Whether it got a launch config. */
+	launch_config: boolean,
+	/**  Why it got none, on Windows. */
+	path_issue?: PathIssue | null,
+	/**  Whether it got an `exe_name` matcher, so the tracker can count its playtime. */
+	matcher: boolean,
+};
+
+/**  A game the import created. */
+export type ImportedGame_Serialize = {
+	id: GameId,
+	name: string,
+	/**  `TotalPlay`: the game's total after the import. */
+	total_seconds: number,
+	/**  Whether its last session was imported as a session. */
+	session: boolean,
+	no_session: NoSessionReason | null,
+	/**  Whether it got a launch config. */
+	launch_config: boolean,
+	/**  Why it got none, on Windows. */
+	path_issue: PathIssue | null,
+	/**  Whether it got an `exe_name` matcher, so the tracker can count its playtime. */
+	matcher: boolean,
+};
+
 /**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
 export type ImportedTheme = ImportedTheme_Serialize | ImportedTheme_Deserialize;
 
@@ -701,6 +763,149 @@ export type LaunchOutcome =
  *  started, and nothing failed.
  */
 "declined";
+
+/**  What `legacy_detect` found at the default location. */
+export type LegacyDetection = LegacyDetection_Serialize | LegacyDetection_Deserialize;
+
+/**  What `legacy_detect` found at the default location. */
+export type LegacyDetection_Deserialize = {
+	/**
+	 *  `data.json` is in the v2.0.0 format. When `false`, the counts are 0 and an import shows
+	 *  why.
+	 */
+	supported: boolean,
+	/**  The games and their playtime, as far as `data.json` tells: before the duplicate check. */
+	games: number,
+	total_seconds: number,
+	/**  `settings.json` is there too. */
+	has_settings: boolean,
+	imported_at?: number | null,
+	offer_dismissed_at?: number | null,
+	/**
+	 *  The library shows the banner: the files are there, no import ran and the offer was not
+	 *  dismissed.
+	 */
+	show_offer: boolean,
+};
+
+/**  What `legacy_detect` found at the default location. */
+export type LegacyDetection_Serialize = {
+	/**
+	 *  `data.json` is in the v2.0.0 format. When `false`, the counts are 0 and an import shows
+	 *  why.
+	 */
+	supported: boolean,
+	/**  The games and their playtime, as far as `data.json` tells: before the duplicate check. */
+	games: number,
+	total_seconds: number,
+	/**  `settings.json` is there too. */
+	has_settings: boolean,
+	imported_at: number | null,
+	offer_dismissed_at: number | null,
+	/**
+	 *  The library shows the banner: the files are there, no import ran and the offer was not
+	 *  dismissed.
+	 */
+	show_offer: boolean,
+};
+
+/**  The result of an import command. */
+export type LegacyImportOutcome = LegacyImportOutcome_Serialize | LegacyImportOutcome_Deserialize;
+
+/**  The result of an import command. */
+export type LegacyImportOutcome_Deserialize = 
+/**  The user confirmed, and the import ran. */
+{ outcome: "imported"; summary: LegacySummary_Deserialize; startup_shortcut: ShortcutOutcome } | 
+/**  The user declined the native confirmation: nothing was written. */
+{ outcome: "declined" };
+
+/**  The result of an import command. */
+export type LegacyImportOutcome_Serialize = 
+/**  The user confirmed, and the import ran. */
+{ outcome: "imported"; summary: LegacySummary_Serialize; startup_shortcut: ShortcutOutcome } | 
+/**  The user declined the native confirmation: nothing was written. */
+{ outcome: "declined" };
+
+/**  Why an entry of `data.json` was not imported. */
+export type LegacySkipReason = 
+/**  The name is empty, or holds control, bidi or line-separator characters. */
+"invalid_name" | 
+/**  `TotalPlay` is over 100 000 hours. */
+"too_much_playtime" | 
+/**  A game with the same `legacy_key` exists (also a deleted one): it was imported before. */
+"already_imported" | 
+/**  A game already starts the same program (`exePath` matches a launch config). */
+"same_program" | 
+/**  An earlier entry of the file is the same game, or starts the same program. */
+"duplicate_in_file";
+
+/**  An entry that was not imported. The name is shown only when it is a valid game name. */
+export type LegacySkippedEntry = LegacySkippedEntry_Serialize | LegacySkippedEntry_Deserialize;
+
+/**  An entry that was not imported. The name is shown only when it is a valid game name. */
+export type LegacySkippedEntry_Deserialize = {
+	/**  The entry's place in `data.json`, from 0. */
+	index: number,
+	name?: string | null,
+	reason: LegacySkipReason,
+};
+
+/**  An entry that was not imported. The name is shown only when it is a valid game name. */
+export type LegacySkippedEntry_Serialize = {
+	/**  The entry's place in `data.json`, from 0. */
+	index: number,
+	name: string | null,
+	reason: LegacySkipReason,
+};
+
+/**  What the import did. */
+export type LegacySummary = LegacySummary_Serialize | LegacySummary_Deserialize;
+
+/**  What the import did. */
+export type LegacySummary_Deserialize = {
+	games: ImportedGame_Deserialize[],
+	skipped: LegacySkippedEntry_Deserialize[],
+	/**  `false` on Linux: v2's paths are Windows paths, so no launch config was made. */
+	launch_configs_supported: boolean,
+	/**  Games that had a save path in v2. Save backup settings are imported in M4. */
+	save_paths_deferred: number,
+	settings_status: SettingsStatus,
+	/**  The new keys of the settings that were written. */
+	settings_imported: string[],
+	settings_skipped: SkippedSetting[],
+	themes_imported: string[],
+	themes_skipped: SkippedTheme_Deserialize[],
+	/**  v2 colors that were not valid and took the built-in value. */
+	theme_colors_repaired: number,
+	/**  The theme `"Current Theme"` pinned, if it was imported. */
+	pinned_theme?: ThemeProfileId | null,
+	sgdb_key: SgdbKeyOutcome,
+	/**  `settings.json` holds an SFTP password. It was not imported, and stays in that file. */
+	remote_password_left_behind: boolean,
+};
+
+/**  What the import did. */
+export type LegacySummary_Serialize = {
+	games: ImportedGame_Serialize[],
+	skipped: LegacySkippedEntry_Serialize[],
+	/**  `false` on Linux: v2's paths are Windows paths, so no launch config was made. */
+	launch_configs_supported: boolean,
+	/**  Games that had a save path in v2. Save backup settings are imported in M4. */
+	save_paths_deferred: number,
+	settings_status: SettingsStatus,
+	/**  The new keys of the settings that were written. */
+	settings_imported: string[],
+	settings_skipped: SkippedSetting[],
+	themes_imported: string[],
+	themes_skipped: SkippedTheme_Serialize[],
+	/**  v2 colors that were not valid and took the built-in value. */
+	theme_colors_repaired: number,
+	/**  The theme `"Current Theme"` pinned, if it was imported. */
+	pinned_theme: ThemeProfileId | null,
+	sgdb_key: SgdbKeyOutcome,
+	/**  `settings.json` holds an SFTP password. It was not imported, and stays in that file. */
+	remote_password_left_behind: boolean,
+};
 
 /**  A row of `game_processes`. */
 export type Matcher = {
@@ -837,6 +1042,43 @@ export type NoFolderReason =
  */
 "uri_launch";
 
+/**  Why an imported game has no session, and all of `TotalPlay` went into `imported_seconds`. */
+export type NoSessionReason = 
+/**  `lastPlay` is `[0, 0, 0]` or missing. */
+"no_last_play" | 
+/**  `lastPlayDate` is missing or the .NET default `0001-01-01`. */
+"no_date" | 
+/**  `lastPlayDate` is not a date as v2 writes one. */
+"bad_date" | 
+/**  `lastPlay` is longer than `TotalPlay`: the data is inconsistent. */
+"longer_than_total" | 
+/**  The session would be longer than 7 days. */
+"too_long" | 
+/**  The session would start before 2000-01-01. */
+"too_early" | 
+/**
+ *  The session would end after the import's `now` (a tracked session could then overlap it).
+ *  Its time goes into `imported_seconds`.
+ */
+"in_future" | 
+/**  A session with its id exists already. */
+"exists";
+
+/**  Why an imported game has no launch config (on Windows; Linux never makes one). */
+export type PathIssue = 
+/**  `exePath` is empty. */
+"empty" | 
+/**
+ *  `exePath` fails the typed-path checks: not absolute on a drive, a UNC or device path, a `:`
+ *  after the drive, not an `.exe`, or a control or format character.
+ */
+"invalid" | 
+/**
+ *  `arguments` fail the checks of `launch_configs_create` (a line break, for example). The
+ *  launch config is dropped rather than imported without them.
+ */
+"invalid_arguments";
+
 /**  What `assets_refresh` fetches (v2's `Full SGDB`, `Hero Local` and `Icon Local`). */
 export type RefreshMode = 
 /**
@@ -954,6 +1196,16 @@ export type Session_Serialize = {
 	visibility: Visibility,
 };
 
+/**  Why one v2 setting was not imported. */
+export type SettingSkipReason = 
+/**  The value does not have v2's type, or is out of range. */
+"invalid_value" | 
+/**
+ *  `Start with System` is a choice about one PC: it is imported from the default location on
+ *  Windows only.
+ */
+"picked_folder";
+
 /**  `settings-changed`: one or more settings changed. */
 export type SettingsChanged = {
 	keys: string[],
@@ -961,6 +1213,21 @@ export type SettingsChanged = {
 
 /**  `settings-changed`: one or more settings changed. */
 export type SettingsChangedEvent = SettingsChanged;
+
+/**  What happened to `settings.json`. */
+export type SettingsStatus = 
+/**  Read and imported (some values may be listed as skipped). */
+"imported" | 
+/**  The folder has no `settings.json`. */
+"missing" | 
+/**  Not the v2.0.0 format (no `"Theme List"` array, or no object). */
+"unsupported" | 
+/**  Not valid JSON. */
+"damaged" | 
+/**  Larger than 16 MiB. */
+"too_large" | 
+/**  Not a regular file, or it could not be read. */
+"unreadable";
 
 /**
  *  A SteamGridDB search result, for the user to pick the game's identity from. Never holds the
@@ -998,6 +1265,30 @@ export type SgdbCandidate_Serialize = {
 	verified: boolean,
 };
 
+/**  What happened to the SGDB API key of `settings.json`. The key itself is never shown. */
+export type SgdbKeyOutcome = 
+/**  The file has no key (or the settings were skipped). */
+"none" | 
+/**  Stored in the credential store. */
+"imported" | 
+/**  Not imported: a key is stored already, and it is kept. */
+"key_exists" | 
+/**  Not imported: it fails the format check of `secrets_sgdb_key_set`. */
+"refused" | 
+/**  Not imported: the credential store failed. */
+"failed";
+
+/**  What happened to v2's Startup shortcut after the import (Windows only). */
+export type ShortcutOutcome = 
+/**  There is none (or not on Windows). */
+"none" | 
+/**  The user chose Delete, and it was deleted. */
+"deleted" | 
+/**  The user chose Keep. */
+"kept" | 
+/**  The user chose Delete, and the delete failed. */
+"failed";
+
 /**  Why an entry of the file was not imported. */
 export type SkipReason = 
 /**  Another game has the game's `legacy_key` (ADR 0010). */
@@ -1030,6 +1321,29 @@ export type SkippedEntry = {
 	kind: ImportKind,
 	id: string,
 	reason: SkipReason,
+};
+
+/**  A v2 setting that was not imported. `key` is v2's name for it. */
+export type SkippedSetting = {
+	key: string,
+	reason: SettingSkipReason,
+};
+
+/**  A v2 theme that was not imported. The name is shown only when it is a valid theme name. */
+export type SkippedTheme = SkippedTheme_Serialize | SkippedTheme_Deserialize;
+
+/**  A v2 theme that was not imported. The name is shown only when it is a valid theme name. */
+export type SkippedTheme_Deserialize = {
+	index: number,
+	name?: string | null,
+	reason: ThemeSkipReason,
+};
+
+/**  A v2 theme that was not imported. The name is shown only when it is a valid theme name. */
+export type SkippedTheme_Serialize = {
+	index: number,
+	name: string | null,
+	reason: ThemeSkipReason,
 };
 
 /**  The result of `stats_totals`: every game that is not deleted, and their sum. */
@@ -1149,6 +1463,17 @@ export type ThemeRepair = {
 	path: string,
 	code: ThemeIssueCode,
 };
+
+/**  Why a v2 theme was not imported. */
+export type ThemeSkipReason = 
+/**  No `"Theme Name"`, or one that is not a valid theme name. */
+"invalid_name" | 
+/**  No `"Colors"` object. */
+"no_colors" | 
+/**  A theme with that name exists (an earlier import, or the user's own). */
+"name_taken" | 
+/**  The theme limit is reached. */
+"too_many";
 
 /**  A theme in the list, without its document. */
 export type ThemeSummary = ThemeSummary_Serialize | ThemeSummary_Deserialize;

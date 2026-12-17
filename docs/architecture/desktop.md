@@ -119,8 +119,10 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
 - **Transfer** ([§ Export, import and database backup](#export-import-and-database-backup)).
   `transfer_export_via_picker` (`true` when the file is written) and `transfer_import_via_picker(mode)` with `mode`
   `merge` or `replace` (the summary, `declined`, or `null` on cancel).
-- **Legacy import** ([legacy-import.md](../legacy-import.md)). `legacy_detect()`, `legacy_import_detected()` (Windows,
-  the default location), `legacy_import_via_picker()` (a folder picker) and `legacy_offer_dismiss()`.
+- **Legacy import** ([legacy-import.md](../legacy-import.md)). `legacy_detect()` (what the default location holds, or
+  `null`), `legacy_import_detected()` (Windows, the default location), `legacy_import_via_picker()` (a folder picker;
+  `null` on cancel) and `legacy_offer_dismiss()`. Both imports show a native confirmation from Rust first and return
+  the summary or `declined`.
 - **Settings.** `settings_get_all()`, `settings_set(key, value)` ([§ Settings](#settings)).
 - **Secrets.** `secrets_sgdb_key_status()` returns `{ set, storage }`. `secrets_sgdb_key_set(key)` and
   `secrets_sgdb_key_clear()` change the SGDB API key. No command returns the key.

@@ -27,13 +27,23 @@ The importer does not try to recognize 1.x data. It only checks whether `data.js
 - the file is a JSON array
 - every entry has a string `gameName`, a string `exePath`, and a `TotalPlay` array of exactly three non-negative
   integers
+- the other fields that the importer reads have v2's types when they are present: `lastPlay` three non-negative
+  integers, `lastPlayDate`, `arguments` and `localSavePath` strings (each may be missing or `null`)
+
+An empty `data.json` has no games, as in v2. Fields that the importer does not read (`iconPath`, `playtimeHistory`,
+…) are skipped without being read into memory. v2 writes minutes and seconds below 60; a larger value still counts
+as what it says (`[1, 90, 0]` is 2.5 hours). The importer takes at most 10 000 entries.
 
 If the file does not match, the importer imports nothing and shows: "This data was not created by Gameplay Time
 Tracker 2.0.0. Download v2.0.0 from the releases page, open it once so it converts your data, then run the import
-again." The message links to the v2.0.0 release.
+again." The message links to the v2.0.0 release (error `legacy.unsupported_version`, with `release_url` in the
+details). A `data.json` that is not valid JSON is `legacy.damaged`, one larger than 16 MiB or with more entries is
+`legacy.too_large`, one that is not a regular file is `legacy.file_rejected`, and a folder without it is
+`legacy.not_found`.
 
-If `settings.json` does not match the v2.0.0 format (for example, it has no `"Theme List"` array), the importer skips
-the settings, imports the games anyway, and says so in the summary.
+If `settings.json` does not match the v2.0.0 format (for example, it has no `"Theme List"` array), is not valid JSON,
+is too large or is missing, the importer skips the settings, imports the games anyway, and says so in the summary.
+Within a valid file, each setting is checked on its own: a value of the wrong type is skipped and listed.
 
 If users ask for 1.x support later, it can be a separate web page that converts the old files, so the desktop app
 never has to carry it (see the [roadmap backlog](roadmap.md#backlog)).
@@ -52,9 +62,17 @@ many games and how much total playtime it found, and **Import…** and **Not now
 Settings → Data always has **Import from Gameplay Time Tracker 2…**. It opens a native **folder** picker from Rust, on
 both platforms ([ADR 0014]); on Windows it starts in the default location. The user picks the folder that holds
 `data.json` and `settings.json`. The core opens only those two names in it, refuses anything that is not a regular
-file, and reads at most 16 MiB of each.
+file (a symbolic link or junction is refused, not followed), and reads at most 16 MiB of each. The picked folder's
+path gets the text checks of [ADR 0014] first, so a network (UNC) path is refused on Windows.
 
-Before it writes anything, the importer shows a native confirmation with what it found. Then it makes a pre-import
+`legacy_detect` returns `null` on Linux and when the default location has no `data.json`. Otherwise it returns
+whether `data.json` is in the v2.0.0 format, the number of games and their total playtime, whether `settings.json` is
+there, `imported_at`, `offer_dismissed_at`, and `show_offer` (no import ran and the offer was not dismissed). The
+import commands return the summary (`imported`) or `declined`; the picker command returns `null` when the user
+cancels the picker. One import runs at a time.
+
+Before it writes anything, the importer shows a native confirmation with what it found: counts only, never a name
+or a path from the files. Then it makes a pre-import
 database backup
 ([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
 imports in one transaction.
@@ -110,10 +128,13 @@ instead of making random ones:
   - `gameName`, trimmed
   - `TotalPlay` in seconds
   - `lastPlay` in seconds
-  - `lastPlayDate` exactly as written in the file
+  - `lastPlayDate` exactly as written in the file: the JSON string, decoded (v2 writes `+` as `\u002B`), or an empty
+    string when it is missing or `null`
 
   The raw `lastPlayDate` string is used, not the parsed time. A value with no UTC offset is read as local time, and
-  would give a different key on two PCs in different time zones.
+  would give a different key on two PCs in different time zones. In a DST gap the later time is taken, in a fold the
+  earlier one. A value that is not a date as .NET writes it (`YYYY-MM-DDTHH:MM:SS`, an optional fraction of up to 9
+  digits, an optional `Z` or `±HH:MM`) gives no session.
 - The game stores the key in `game.legacy_key`.
 - The imported session's ID is `UUIDv5(legacy_key, "last-session")`. The ID of the session is also its
   `local_session_id` in sync.
@@ -128,13 +149,24 @@ The importer creates no session, and puts all of `TotalPlay` into `imported_seco
 - `lastPlayDate` is missing or `0001-01-01` (the .NET default value)
 - `lastPlay` is longer than `TotalPlay`, which means the data is inconsistent
 - the session would break the cloud's bounds ([sync.md § Sessions](architecture/sync.md#sessions)): longer than
-  7 days, starting before 2000-01-01, or ending more than 5 minutes in the future
+  7 days, or starting before 2000-01-01
+- the session would end after the time of the import. The cloud allows 5 minutes into the future, but the new game
+  gets a matcher, and a tracked session that starts right after the import must not overlap the imported one
+  ([ADR 0025]). The importer reads this time from the same clock as the tracker and manual sessions
 
-An entry whose `TotalPlay` is over 100 000 h (the cloud's limit for an offset) is skipped and reported.
+An entry whose `TotalPlay` is over 100 000 h (the cloud's limit for an offset) is skipped and reported. So is an
+entry whose name is empty or holds control, bidi or line-separator characters after trimming; a name longer than
+200 characters is cut.
 
 **Duplicates.** The importer skips an entry and reports it when an existing game has the same `legacy_key`, or when
 the entry's `exePath` matches an existing launch config. Running the import twice therefore does not double playtime.
-On Linux, where no launch config is created, only the `legacy_key` counts.
+On Linux, where no launch config is created, only the `legacy_key` counts. A game that was deleted keeps its key, so
+its entry is skipped too. Within one file, a later entry with the same key or the same program as an earlier one is
+skipped.
+
+**The `exe_name` matcher** is the file name of `exePath` by Windows rules. It is made only when the name ends in
+`.exe`, has no `:` (an alternate data stream) or reserved character, and passes the matcher check unchanged. A path
+that fails the typed-path checks for another reason (a UNC, device or relative path) keeps its matcher.
 
 **M4 re-run.** In M4, running the import again matches entries to their games by `legacy_key` and fills only the
 save backup settings, through the import review. It creates no game, session or offset again.
@@ -158,7 +190,7 @@ into `imported_seconds` instead, so the total stays `TotalPlay` ([ADR 0027]).
 | `Saving Frequency`             | dropped                                   | Every change is now written as it happens                             |
 | `Remote Saving Enabled`, `Remote Machine` | **not imported**               | The SFTP remote is replaced by GTT Cloud. The importer never copies the stored password; the summary tells the user it was left behind in `settings.json`. |
 | `Theme List`                   | one `theme_profile` per theme             | Themes named `Dark` or `Light` are imported as `Dark (v2)` and `Light (v2)`, so they do not clash with the built-in themes. `Pink` keeps its name ([ADR 0017]) |
-| `Current Theme`                | `local_users.active_theme_profile_id`     | Matched by `Theme Name`. This pins the theme and ends System mode     |
+| `Current Theme`                | `local_users.active_theme_profile_id`     | Matched by `Theme Name` among the themes this import created. This pins the theme and ends System mode |
 
 ### Theme colors
 
@@ -181,6 +213,10 @@ The importer must move the alpha byte from the front to the back.
 | `Negative Button` | `buttonNegative` |
 | `Shadow`          | `shadow`         |
 | `Transparent`     | dropped          |
+
+The short forms `#RGB` and `#ARGB` are written out. A value that is not a WPF hex color (a named color such as `Red`,
+or any other text) takes the built-in value, and the summary counts it. A theme whose name is taken (by an earlier
+import or by one of the user's themes) is skipped and listed; a name that fails the theme name checks too.
 
 New tokens with no v2 equivalent take their values from the built-in theme with the same color scheme: `Light` for a
 theme with a light background, `Dark` otherwise ([desktop.md § Themes](architecture/desktop.md#themes)).
@@ -212,4 +248,5 @@ and test the importer against each of them. The fixtures should include:
 [ADR 0017]: decisions/0017-built-in-dark-and-light-themes.md
 [ADR 0018]: decisions/0018-launch-confirmations.md
 [ADR 0020]: decisions/0020-sgdb-images-and-game-identity.md
+[ADR 0025]: decisions/0025-manual-sessions-and-session-deletion.md
 [ADR 0027]: decisions/0027-v2-importer-in-m3.md

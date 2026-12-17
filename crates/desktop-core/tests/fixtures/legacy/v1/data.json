@@ -1,0 +1,10 @@
+[
+  {
+    "gameName": "Old Game",
+    "totalTime": 12.5,
+    "lastPlayedTime": 1.25,
+    "exePath": "C:\\Games\\old.exe",
+    "iconPath": "Assets/DefaultIcon.png",
+    "lastPlayDate": "2024-12-20T10:00:00\u002B01:00"
+  }
+]
