@@ -3,22 +3,31 @@
 //! [`Config`] reads the settings, [`db`] opens the pool and runs the migrations, and [`app`] builds the router.
 //! `main.rs` puts them together.
 
+pub mod api;
 pub mod assets;
+pub mod audit;
+pub mod auth;
+#[cfg(test)]
+mod bindings;
+pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod request_context;
 #[cfg(test)]
 mod testing;
+pub mod users;
 mod web;
 
 use std::sync::Arc;
 
-use axum::{Router, extract::FromRef, http::Request, routing::get};
+use axum::{Router, extract::FromRef, http::Request, middleware, routing::get};
 use sqlx::PgPool;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 pub use assets::{Asset, AssetSource, Embedded};
+pub use auth::Hasher;
 pub use config::{Config, ConfigError};
 pub use error::ApiError;
 
@@ -27,17 +36,23 @@ pub use error::ApiError;
 pub struct AppState {
     db: PgPool,
     config: Arc<Config>,
+    hasher: Arc<Hasher>,
     assets: web::SharedAssets,
 }
 
 impl AppState {
     /// `assets` is where the web UI files come from: [`Embedded`] in production, a fake in tests.
-    pub fn new(db: PgPool, config: Config, assets: impl AssetSource) -> Self {
+    pub fn new(db: PgPool, config: Config, hasher: Arc<Hasher>, assets: impl AssetSource) -> Self {
         Self {
             db,
             config: Arc::new(config),
+            hasher,
             assets: Arc::new(assets),
         }
+    }
+
+    pub fn hasher(&self) -> &Hasher {
+        &self.hasher
     }
 
     pub fn db(&self) -> &PgPool {
@@ -82,10 +97,26 @@ pub fn app(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(web::healthz))
+        .merge(api::router(state.clone()))
         // Everything else: a 404 for an unknown `/api/...` path, otherwise the web UI.
         .fallback(web::fallback)
+        // Runs before every route: the TLS status and the client IP, and the refreshed session cookie.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_context::layer,
+        ))
         .with_state(state)
         .layer(trace)
+}
+
+/// Logs the warnings about the config that do not stop the server.
+pub fn warn_about_config(config: &Config) {
+    if config.public_url.is_none() {
+        tracing::warn!(
+            "GTT_PUBLIC_URL is not set: the CSRF check takes the server's origin from the Host header, and the setup \
+             link is logged without a host. Set it to the address users open, for example https://gtt.example.com"
+        );
+    }
 }
 
 #[cfg(test)]

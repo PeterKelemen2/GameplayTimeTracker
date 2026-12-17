@@ -1,65 +1,394 @@
-//! The error type for HTTP handlers, and its mapping to a status code and the stable JSON error shape.
+//! The error type for HTTP handlers, and its mapping to a status code and the stable JSON error shape
+//! `{ code, message, details? }`.
 //!
-//! The UI branches on `code` and never parses `message`. Later milestones add a variant per failure and map it in
-//! [`ApiError::status`] and [`ApiError::code`].
+//! The UI branches on `code` and never parses `message`. The codes are the [`ErrorCode`] enum, which the web UI gets
+//! as a string union in its generated bindings. `details` is only set by `validation.failed`: an object that maps a
+//! field name to a code such as `validation.password_too_short`.
+//!
+//! An [`ApiError::Internal`] hides its cause from the client: the response says "internal server error", and the cause
+//! goes to the log.
+
+use std::collections::BTreeMap;
 
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use specta::Type;
 use thiserror::Error;
+
+/// Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum ErrorCode {
+    #[serde(rename = "not_found")]
+    NotFound,
+    #[serde(rename = "auth.unauthenticated")]
+    Unauthenticated,
+    #[serde(rename = "auth.invalid_credentials")]
+    InvalidCredentials,
+    #[serde(rename = "auth.password_change_required")]
+    PasswordChangeRequired,
+    #[serde(rename = "auth.forbidden")]
+    Forbidden,
+    #[serde(rename = "auth.busy")]
+    Busy,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "csrf.rejected")]
+    CsrfRejected,
+    #[serde(rename = "request.too_large")]
+    TooLarge,
+    #[serde(rename = "validation.failed")]
+    ValidationFailed,
+    #[serde(rename = "setup.invalid_token")]
+    SetupInvalidToken,
+    #[serde(rename = "setup.already_done")]
+    SetupAlreadyDone,
+    #[serde(rename = "invite.invalid")]
+    InviteInvalid,
+    #[serde(rename = "registration.closed")]
+    RegistrationClosed,
+    #[serde(rename = "users.email_taken")]
+    EmailTaken,
+    #[serde(rename = "users.username_taken")]
+    UsernameTaken,
+    #[serde(rename = "users.last_admin")]
+    LastAdmin,
+    #[serde(rename = "users.cannot_disable_self")]
+    CannotDisableSelf,
+    #[serde(rename = "internal")]
+    Internal,
+}
+
+impl ErrorCode {
+    /// The code as the client sees it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::Unauthenticated => "auth.unauthenticated",
+            Self::InvalidCredentials => "auth.invalid_credentials",
+            Self::PasswordChangeRequired => "auth.password_change_required",
+            Self::Forbidden => "auth.forbidden",
+            Self::Busy => "auth.busy",
+            Self::RateLimited => "rate_limited",
+            Self::CsrfRejected => "csrf.rejected",
+            Self::TooLarge => "request.too_large",
+            Self::ValidationFailed => "validation.failed",
+            Self::SetupInvalidToken => "setup.invalid_token",
+            Self::SetupAlreadyDone => "setup.already_done",
+            Self::InviteInvalid => "invite.invalid",
+            Self::RegistrationClosed => "registration.closed",
+            Self::EmailTaken => "users.email_taken",
+            Self::UsernameTaken => "users.username_taken",
+            Self::LastAdmin => "users.last_admin",
+            Self::CannotDisableSelf => "users.cannot_disable_self",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// The code of one invalid field, in the `details` of `validation.failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Type)]
+pub enum FieldError {
+    /// The field is missing or empty.
+    #[serde(rename = "validation.required")]
+    Required,
+    #[serde(rename = "validation.email_invalid")]
+    EmailInvalid,
+    #[serde(rename = "validation.username_too_short")]
+    UsernameTooShort,
+    #[serde(rename = "validation.username_too_long")]
+    UsernameTooLong,
+    /// A character that is not a letter, a digit, `_`, `-` or `.`, or punctuation at the start or the end.
+    #[serde(rename = "validation.username_invalid")]
+    UsernameInvalid,
+    #[serde(rename = "validation.display_name_too_long")]
+    DisplayNameTooLong,
+    #[serde(rename = "validation.display_name_invalid")]
+    DisplayNameInvalid,
+    #[serde(rename = "validation.password_too_short")]
+    PasswordTooShort,
+    #[serde(rename = "validation.password_too_long")]
+    PasswordTooLong,
+    /// `current_password` of a password change does not match.
+    #[serde(rename = "validation.current_password_wrong")]
+    CurrentPasswordWrong,
+    /// The request body is not JSON of the expected shape.
+    #[serde(rename = "validation.invalid_body")]
+    InvalidBody,
+}
+
+/// `{ field: code }` of a `validation.failed` error. Ordered, so the JSON is stable.
+pub type FieldErrors = BTreeMap<&'static str, FieldError>;
 
 #[derive(Debug, Error)]
 pub enum ApiError {
-    /// No API route matches the request.
-    #[error("no such API route")]
+    /// No API route or resource matches the request.
+    #[error("not found")]
     NotFound,
+    /// No valid session.
+    #[error("not logged in")]
+    Unauthenticated,
+    /// Wrong email or password, an unknown email or a disabled account. One error for all of them.
+    #[error("wrong email or password")]
+    InvalidCredentials,
+    #[error("the password must be changed first")]
+    PasswordChangeRequired,
+    #[error("not allowed")]
+    Forbidden,
+    /// Every password hashing slot is in use ([ADR 0037]). `Retry-After: 1`.
+    ///
+    /// [ADR 0037]: ../../../docs/decisions/0037-accounts-passwords-bootstrap-registration-invites.md
+    #[error("the server is busy, try again in a second")]
+    Busy,
+    /// A rate limit ([ADR 0039]). `Retry-After` in seconds.
+    ///
+    /// [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+    #[error("too many requests")]
+    RateLimited { retry_after_secs: u64 },
+    #[error("the request failed the CSRF check")]
+    CsrfRejected,
+    #[error("the request body is too large")]
+    TooLarge,
+    #[error("some fields are not valid")]
+    Validation(FieldErrors),
+    #[error("the setup token is not valid")]
+    SetupInvalidToken,
+    #[error("the server is already set up")]
+    SetupAlreadyDone,
+    #[error("the invite is not valid")]
+    InviteInvalid,
+    #[error("registration is closed")]
+    RegistrationClosed,
+    #[error("the email is already in use")]
+    EmailTaken,
+    #[error("the username is already in use")]
+    UsernameTaken,
+    #[error("the last active admin must stay an active admin")]
+    LastAdmin,
+    #[error("you cannot disable your own account")]
+    CannotDisableSelf,
+    /// A bug or an infrastructure failure. The cause is logged, never sent.
+    #[error("internal server error")]
+    Internal(#[source] anyhow::Error),
 }
 
 impl ApiError {
+    /// A `validation.failed` error for one field.
+    pub fn field(name: &'static str, error: FieldError) -> Self {
+        Self::Validation(FieldErrors::from([(name, error)]))
+    }
+
+    pub fn internal(error: impl Into<anyhow::Error>) -> Self {
+        Self::Internal(error.into())
+    }
+
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Unauthenticated | Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            Self::PasswordChangeRequired
+            | Self::Forbidden
+            | Self::CsrfRejected
+            | Self::SetupInvalidToken
+            | Self::InviteInvalid
+            | Self::RegistrationClosed => StatusCode::FORBIDDEN,
+            Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::SetupAlreadyDone
+            | Self::EmailTaken
+            | Self::UsernameTaken
+            | Self::LastAdmin
+            | Self::CannotDisableSelf => StatusCode::CONFLICT,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     /// The stable, machine-readable code. Clients branch on this value.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            Self::NotFound => "not_found",
+            Self::NotFound => ErrorCode::NotFound,
+            Self::Unauthenticated => ErrorCode::Unauthenticated,
+            Self::InvalidCredentials => ErrorCode::InvalidCredentials,
+            Self::PasswordChangeRequired => ErrorCode::PasswordChangeRequired,
+            Self::Forbidden => ErrorCode::Forbidden,
+            Self::Busy => ErrorCode::Busy,
+            Self::RateLimited { .. } => ErrorCode::RateLimited,
+            Self::CsrfRejected => ErrorCode::CsrfRejected,
+            Self::TooLarge => ErrorCode::TooLarge,
+            Self::Validation(_) => ErrorCode::ValidationFailed,
+            Self::SetupInvalidToken => ErrorCode::SetupInvalidToken,
+            Self::SetupAlreadyDone => ErrorCode::SetupAlreadyDone,
+            Self::InviteInvalid => ErrorCode::InviteInvalid,
+            Self::RegistrationClosed => ErrorCode::RegistrationClosed,
+            Self::EmailTaken => ErrorCode::EmailTaken,
+            Self::UsernameTaken => ErrorCode::UsernameTaken,
+            Self::LastAdmin => ErrorCode::LastAdmin,
+            Self::CannotDisableSelf => ErrorCode::CannotDisableSelf,
+            Self::Internal(_) => ErrorCode::Internal,
+        }
+    }
+
+    fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::Busy => Some(1),
+            Self::RateLimited { retry_after_secs } => Some((*retry_after_secs).max(1)),
+            _ => None,
         }
     }
 }
 
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
 /// The JSON body of every API error: `{ code, message, details? }`.
-#[derive(Debug, Serialize)]
-struct ErrorBody {
-    code: &'static str,
-    message: String,
+#[derive(Debug, Serialize, Type)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: String,
+    /// Only for `validation.failed`: `{ field: code }`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<serde_json::Value>,
+    #[specta(optional)]
+    pub details: Option<BTreeMap<String, FieldError>>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let Self::Internal(error) = &self {
+            tracing::error!(error = format!("{error:#}"), "internal error");
+        }
+        let details = match &self {
+            Self::Validation(fields) => Some(
+                fields
+                    .iter()
+                    .map(|(&name, &error)| (name.to_owned(), error))
+                    .collect(),
+            ),
+            _ => None,
+        };
         let body = ErrorBody {
             code: self.code(),
             message: self.to_string(),
-            details: None,
+            details,
         };
-        (self.status(), Json(body)).into_response()
+        let mut response = (self.status(), Json(body)).into_response();
+        if let Some(secs) = self.retry_after_secs() {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        response
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use axum::body::to_bytes;
+
     use super::*;
+
+    async fn body_of(error: ApiError) -> (StatusCode, Option<String>, serde_json::Value) {
+        let response = error.into_response();
+        let status = response.status();
+        let retry = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, retry, serde_json::from_slice(&bytes).unwrap())
+    }
 
     #[test]
     fn not_found_maps_to_404_and_a_stable_code() {
         assert_eq!(ApiError::NotFound.status(), StatusCode::NOT_FOUND);
-        assert_eq!(ApiError::NotFound.code(), "not_found");
+        assert_eq!(ApiError::NotFound.code().as_str(), "not_found");
+    }
+
+    #[test]
+    fn serde_names_match_as_str() {
+        for code in [
+            ErrorCode::NotFound,
+            ErrorCode::Unauthenticated,
+            ErrorCode::InvalidCredentials,
+            ErrorCode::PasswordChangeRequired,
+            ErrorCode::Forbidden,
+            ErrorCode::Busy,
+            ErrorCode::RateLimited,
+            ErrorCode::CsrfRejected,
+            ErrorCode::TooLarge,
+            ErrorCode::ValidationFailed,
+            ErrorCode::SetupInvalidToken,
+            ErrorCode::SetupAlreadyDone,
+            ErrorCode::InviteInvalid,
+            ErrorCode::RegistrationClosed,
+            ErrorCode::EmailTaken,
+            ErrorCode::UsernameTaken,
+            ErrorCode::LastAdmin,
+            ErrorCode::CannotDisableSelf,
+            ErrorCode::Internal,
+        ] {
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::Value::from(code.as_str())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn validation_errors_carry_field_codes() {
+        let mut fields = FieldErrors::new();
+        fields.insert("password", FieldError::PasswordTooShort);
+        fields.insert("email", FieldError::EmailInvalid);
+        let (status, retry, json) = body_of(ApiError::Validation(fields)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(retry, None);
+        assert_eq!(json["code"], "validation.failed");
+        assert_eq!(
+            json["details"],
+            serde_json::json!({
+                "email": "validation.email_invalid",
+                "password": "validation.password_too_short",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_errors_hide_their_cause() {
+        let (status, _, json) = body_of(ApiError::internal(anyhow::anyhow!(
+            "db password is hunter2"
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(json["code"], "internal");
+        assert_eq!(json["message"], "internal server error");
+        assert!(!json.to_string().contains("hunter2"));
+        assert!(json.get("details").is_none());
+    }
+
+    #[tokio::test]
+    async fn busy_and_rate_limited_send_retry_after() {
+        let (status, retry, json) = body_of(ApiError::Busy).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry.as_deref(), Some("1"));
+        assert_eq!(json["code"], "auth.busy");
+
+        let (_, retry, json) = body_of(ApiError::RateLimited {
+            retry_after_secs: 30,
+        })
+        .await;
+        assert_eq!(retry.as_deref(), Some("30"));
+        assert_eq!(json["code"], "rate_limited");
     }
 }

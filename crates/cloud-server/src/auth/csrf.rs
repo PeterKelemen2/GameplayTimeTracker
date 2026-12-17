@@ -1,0 +1,227 @@
+//! The CSRF check on the API ([ADR 0038]).
+//!
+//! Every request with a method other than `GET`, `HEAD` and `OPTIONS` must carry `X-GTT-CSRF: 1` and an `Origin`
+//! equal to the server's origin, else `403 csrf.rejected`. That covers login and setup too. A missing `Origin` is
+//! rejected, cookie or not.
+//!
+//! The server's origin is the origin of `GTT_PUBLIC_URL` when it is set. Otherwise it is `<scheme>://<Host>`, the
+//! scheme from the request's TLS status ([`RequestContext`]). `X-Forwarded-Host` is never read.
+//!
+//! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
+
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, Method, Uri, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use url::Url;
+
+use crate::{AppState, config::PublicOrigin, error::ApiError, request_context::RequestContext};
+
+pub const CSRF_HEADER: &str = "x-gtt-csrf";
+
+/// The middleware. Put it on the API routes.
+pub async fn require(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if is_safe(request.method()) {
+        return next.run(request).await;
+    }
+    let tls = request
+        .extensions()
+        .get::<RequestContext>()
+        .is_some_and(|context| context.tls);
+    if passes(
+        state.config().public_url.as_ref(),
+        tls,
+        request.headers(),
+        request.uri(),
+    ) {
+        next.run(request).await
+    } else {
+        ApiError::CsrfRejected.into_response()
+    }
+}
+
+fn is_safe(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+/// `true` when a mutating request carries the header and the right `Origin`.
+pub fn passes(
+    public_url: Option<&PublicOrigin>,
+    tls: bool,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> bool {
+    let has_header = headers
+        .get(CSRF_HEADER)
+        .is_some_and(|value| value.as_bytes() == b"1");
+    if !has_header {
+        return false;
+    }
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    server_origin(public_url, tls, headers, uri).is_some_and(|expected| origin == expected)
+}
+
+/// The origin the browser sends for a page of this server, in the browser's form: lower-case host, no default port.
+pub fn server_origin(
+    public_url: Option<&PublicOrigin>,
+    tls: bool,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Option<String> {
+    if let Some(public_url) = public_url {
+        return Some(public_url.as_str().to_owned());
+    }
+    // HTTP/1.1 sends `Host`; HTTP/2 sends the `:authority`, which ends up in the URI.
+    let host = match headers.get(header::HOST) {
+        Some(value) => value.to_str().ok()?.to_owned(),
+        None => uri.authority()?.as_str().to_owned(),
+    };
+    if host.is_empty() || host.contains(['/', '\\', '?', '#', '@']) {
+        return None;
+    }
+    let scheme = if tls { "https" } else { "http" };
+    let url = Url::parse(&format!("{scheme}://{host}")).ok()?;
+    url.host()?;
+    Some(url.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for &(name, value) in pairs {
+            map.append(name, HeaderValue::from_static(value));
+        }
+        map
+    }
+
+    fn public(url: &str) -> PublicOrigin {
+        PublicOrigin::parse(url).unwrap()
+    }
+
+    #[test]
+    fn the_origin_comes_from_the_host_header_and_the_tls_status() {
+        let uri = Uri::from_static("/api/v1/auth/login");
+        let h = headers(&[("host", "GTT.lan:8080")]);
+        assert_eq!(
+            server_origin(None, false, &h, &uri).as_deref(),
+            Some("http://gtt.lan:8080")
+        );
+        assert_eq!(
+            server_origin(None, true, &h, &uri).as_deref(),
+            Some("https://gtt.lan:8080")
+        );
+        // A default port is dropped, as the browser does.
+        let h = headers(&[("host", "gtt.lan:80")]);
+        assert_eq!(
+            server_origin(None, false, &h, &uri).as_deref(),
+            Some("http://gtt.lan")
+        );
+        // X-Forwarded-Host is never read.
+        let h = headers(&[("host", "gtt.lan"), ("x-forwarded-host", "evil.example")]);
+        assert_eq!(
+            server_origin(None, false, &h, &uri).as_deref(),
+            Some("http://gtt.lan")
+        );
+        // Junk in Host gives no origin, so the check fails.
+        for bad in ["", "evil.example/x", "user@gtt.lan", "gtt.lan?x"] {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(bad).unwrap());
+            assert_eq!(server_origin(None, false, &h, &uri), None, "{bad:?}");
+        }
+        // Without Host: the URI authority (HTTP/2).
+        let uri2 = Uri::from_static("http://gtt.lan:8080/api/v1/auth/login");
+        assert_eq!(
+            server_origin(None, false, &HeaderMap::new(), &uri2).as_deref(),
+            Some("http://gtt.lan:8080")
+        );
+        assert_eq!(server_origin(None, false, &HeaderMap::new(), &uri), None);
+    }
+
+    #[test]
+    fn gtt_public_url_wins_over_host() {
+        let uri = Uri::from_static("/api/v1/auth/login");
+        let h = headers(&[("host", "internal:8080")]);
+        let url = public("https://gtt.example.com");
+        assert_eq!(
+            server_origin(Some(&url), false, &h, &uri).as_deref(),
+            Some("https://gtt.example.com")
+        );
+    }
+
+    #[test]
+    fn the_check_needs_the_header_and_the_exact_origin() {
+        let uri = Uri::from_static("/api/v1/auth/login");
+        let ok = headers(&[
+            ("host", "gtt.lan"),
+            ("origin", "http://gtt.lan"),
+            (CSRF_HEADER, "1"),
+        ]);
+        assert!(passes(None, false, &ok, &uri));
+        // Over TLS the scheme differs.
+        assert!(!passes(None, true, &ok, &uri));
+
+        for bad in [
+            headers(&[("host", "gtt.lan"), ("origin", "http://gtt.lan")]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "http://gtt.lan"),
+                (CSRF_HEADER, "0"),
+            ]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "http://gtt.lan"),
+                (CSRF_HEADER, "true"),
+            ]),
+            headers(&[("host", "gtt.lan"), (CSRF_HEADER, "1")]),
+            headers(&[("host", "gtt.lan"), ("origin", "null"), (CSRF_HEADER, "1")]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "http://evil.example"),
+                (CSRF_HEADER, "1"),
+            ]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "http://gtt.lan:8080"),
+                (CSRF_HEADER, "1"),
+            ]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "https://gtt.lan"),
+                (CSRF_HEADER, "1"),
+            ]),
+            headers(&[
+                ("host", "gtt.lan"),
+                ("origin", "http://gtt.lan/"),
+                (CSRF_HEADER, "1"),
+            ]),
+        ] {
+            assert!(!passes(None, false, &bad, &uri), "{bad:?}");
+        }
+
+        let url = public("https://gtt.example.com");
+        let behind_proxy = headers(&[
+            ("host", "gtt:8080"),
+            ("origin", "https://gtt.example.com"),
+            (CSRF_HEADER, "1"),
+        ]);
+        assert!(passes(Some(&url), false, &behind_proxy, &uri));
+        let host_origin = headers(&[
+            ("host", "gtt:8080"),
+            ("origin", "http://gtt:8080"),
+            (CSRF_HEADER, "1"),
+        ]);
+        assert!(!passes(Some(&url), false, &host_origin, &uri));
+    }
+}

@@ -26,12 +26,18 @@
 //! DATABASE_URL=postgres://gtt_test:gtt_test@127.0.0.1:55432/gtt_test cargo test -p cloud-server
 //! ```
 
+use std::{num::NonZeroUsize, sync::Arc};
+
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
-use crate::{AppState, AssetSource, Config, config::Redacted};
+use crate::{
+    AppState, AssetSource, Config,
+    auth::{Hasher, password::test_params},
+    config::Redacted,
+};
 
 /// Wraps a DB test. See the module docs.
 macro_rules! db_test {
@@ -65,6 +71,11 @@ pub(crate) fn config() -> Config {
     .expect("the test config is valid")
 }
 
+/// A hasher with cheap parameters and `permits` slots.
+pub(crate) fn hasher(permits: usize) -> Arc<Hasher> {
+    Arc::new(Hasher::with_params(test_params(), NonZeroUsize::new(permits).unwrap()).unwrap())
+}
+
 /// An app state whose pool never connects: port 1 on the loopback refuses every connection. For the tests of routes
 /// that do not use the database.
 pub(crate) fn state_without_db(assets: impl AssetSource) -> AppState {
@@ -72,12 +83,21 @@ pub(crate) fn state_without_db(assets: impl AssetSource) -> AppState {
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect_lazy_with(config.database.expose().clone());
-    AppState::new(pool, config, assets)
+    AppState::new(pool, config, hasher(4), assets)
 }
 
 /// An app state on the pool of a DB test.
 pub(crate) fn state_with_db(pool: PgPool, assets: impl AssetSource) -> AppState {
-    let mut config = config();
+    state_with_config(pool, config(), hasher(4), assets)
+}
+
+/// An app state on the pool of a DB test, with this config and hasher.
+pub(crate) fn state_with_config(
+    pool: PgPool,
+    mut config: Config,
+    hasher: Arc<Hasher>,
+    assets: impl AssetSource,
+) -> AppState {
     config.database = Redacted::new(PgConnectOptions::clone(&pool.connect_options()));
-    AppState::new(pool, config, assets)
+    AppState::new(pool, config, hasher, assets)
 }

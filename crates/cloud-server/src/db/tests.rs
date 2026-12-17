@@ -6,7 +6,7 @@ use sqlx::{Connection, PgConnection, PgPool, postgres::PgConnectOptions};
 use uuid::Uuid;
 
 use super::*;
-use crate::testing::db_test;
+use crate::testing::{config, db_test, hasher};
 
 const ALL_PERMISSIONS: [&str; 7] = [
     "users.manage",
@@ -79,6 +79,23 @@ db_test! {
             permissions_of(&pool, "user").await,
             BTreeSet::from(["stats.view_public".to_owned()])
         );
+    }
+}
+
+db_test! {
+    /// Every `Permission` marker type names a seeded permission, and every seeded permission has a marker.
+    async fn permission_markers_match_the_seeded_permissions(pool: PgPool) {
+        let seeded: BTreeSet<String> = sqlx::query_scalar("SELECT name FROM permissions")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        let markers: BTreeSet<String> = crate::auth::extract::ALL_PERMISSION_NAMES
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        assert_eq!(markers, seeded);
     }
 }
 
@@ -178,9 +195,15 @@ db_test! {
     migrations = false;
     /// Two replicas start at once: both succeed, the migrations run once, and the lock is free afterwards.
     async fn prepare_runs_safely_twice_at_once(pool: PgPool) {
-        let (first, second) = tokio::join!(prepare(&pool), prepare(&pool));
-        first.unwrap();
-        second.unwrap();
+        let (config, hasher) = (config(), hasher(2));
+        let (first, second) = tokio::join!(
+            prepare(&pool, &config, &hasher),
+            prepare(&pool, &config, &hasher)
+        );
+        // No user and no env bootstrap: each start stores and logs its own setup token.
+        for outcome in [first.unwrap(), second.unwrap()] {
+            assert!(matches!(outcome, StartupOutcome::SetupTokenIssued { .. }), "{outcome:?}");
+        }
 
         let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
             .fetch_one(&pool)
@@ -205,6 +228,6 @@ db_test! {
         conn.close().await.unwrap();
 
         // A later start finds nothing to do.
-        prepare(&pool).await.unwrap();
+        prepare(&pool, &config, &hasher).await.unwrap();
     }
 }

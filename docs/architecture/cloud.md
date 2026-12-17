@@ -201,6 +201,8 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     `<scheme>://<Host header>`, with the scheme from the request's TLS status. `X-Forwarded-Host` is never read. The
     server warns at start when `GTT_PUBLIC_URL` is not set.
   - A request with no `Origin` header is rejected, with or without a cookie.
+  - The check runs on the API routes that exist. A request to an unknown `/api/` path gets `404 not_found` without
+    it, as it changes nothing.
   - Login, setup, register and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim
     into the attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a
     plain HTML form. M6 exempts requests that carry a bearer token and no cookie.

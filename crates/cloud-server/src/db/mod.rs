@@ -16,7 +16,11 @@ use sqlx::{
 use tokio::time::{Instant, sleep, timeout};
 use uuid::{Uuid, uuid};
 
-use crate::config::Config;
+use crate::{
+    auth::Hasher,
+    bootstrap::{self, StartupOutcome},
+    config::Config,
+};
 
 /// The migrations in `crates/cloud-server/migrations/`, embedded at compile time.
 pub static MIGRATOR: Migrator = sqlx::migrate!();
@@ -50,12 +54,17 @@ pub fn pool(config: &Config) -> PgPool {
         .connect_lazy_with(config.database.expose().clone())
 }
 
-/// Runs the migrations under [`STARTUP_LOCK_KEY`], on a dedicated connection with the pool's settings. Safe to call
-/// from several replicas at once: the others wait, then find nothing to do.
+/// Runs the migrations and the bootstrap of the first admin under [`STARTUP_LOCK_KEY`], on a dedicated connection
+/// with the pool's settings. Safe to call from several replicas at once: the others wait, then find nothing to
+/// migrate. (With no user and no env bootstrap, each replica stores and logs its own setup token.)
 ///
 /// The connection is not taken from the pool, so the lock can never go back to the pool with it. Closing the
 /// connection would release the lock too; it is released explicitly first.
-pub async fn prepare(pool: &PgPool) -> anyhow::Result<()> {
+pub async fn prepare(
+    pool: &PgPool,
+    config: &Config,
+    hasher: &Hasher,
+) -> anyhow::Result<StartupOutcome> {
     let mut conn = connect_for_startup(&pool.connect_options()).await?;
 
     sqlx::query("SELECT pg_advisory_lock($1)")
@@ -64,7 +73,7 @@ pub async fn prepare(pool: &PgPool) -> anyhow::Result<()> {
         .await
         .context("cannot take the startup lock")?;
 
-    let result = startup_steps(&mut conn).await;
+    let result = startup_steps(&mut conn, config, hasher).await;
 
     let unlocked = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
         .bind(STARTUP_LOCK_KEY)
@@ -74,24 +83,28 @@ pub async fn prepare(pool: &PgPool) -> anyhow::Result<()> {
         tracing::warn!(%error, "cannot close the startup connection");
     }
 
-    result?;
+    let outcome = result?;
     match unlocked {
-        Ok(true) => Ok(()),
+        Ok(true) => Ok(outcome),
         Ok(false) => anyhow::bail!("the startup lock was not held"),
         Err(error) => Err(error).context("cannot release the startup lock"),
     }
 }
 
 /// What runs under the startup lock.
-async fn startup_steps(conn: &mut PgConnection) -> anyhow::Result<()> {
+async fn startup_steps(
+    conn: &mut PgConnection,
+    config: &Config,
+    hasher: &Hasher,
+) -> anyhow::Result<StartupOutcome> {
     MIGRATOR
         .run(&mut *conn)
         .await
         .context("cannot run the database migrations")?;
     tracing::info!("database migrations are up to date");
 
-    // The bootstrap of the first admin (ADR 0037) runs here: after the migrations, under the same lock.
-    Ok(())
+    // The first admin (ADR 0037): after the migrations, under the same lock.
+    bootstrap::at_startup(conn, config, hasher).await
 }
 
 /// Connects, and retries for [`STARTUP_CONNECT_WINDOW`] while the database cannot be reached. Other errors (a wrong

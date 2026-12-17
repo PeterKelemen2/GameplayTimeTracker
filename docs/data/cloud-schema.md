@@ -499,8 +499,10 @@ because the server runs only on Linux.
 ## Token format
 
 Web, access and refresh tokens use the format `<session_id>.<256-bit random secret, base64url>`, and only
-`sha256(secret)` is stored, as hex. `session_id` is the hyphenated UUID of the `auth_sessions` row, and the secret is
-32 random bytes in base64url without padding. A malformed token counts as no session ([ADR 0038]).
+`sha256(secret)` is stored, as lower-case hex. `session_id` is the hyphenated UUID of the `auth_sessions` row, and the
+secret is 32 random bytes in base64url without padding (43 characters). The hash is taken over the secret's base64url
+text as sent, not over the decoded bytes; setup and invite tokens are hashed the same way. A malformed token counts as
+no session ([ADR 0038]).
 
 The session ID prefix makes the lookup a primary-key read. The secret is then compared in constant time:
 

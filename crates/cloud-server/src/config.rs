@@ -84,6 +84,11 @@ pub struct BootstrapAdmin {
 pub struct PublicOrigin(String);
 
 impl PublicOrigin {
+    /// Parses an http(s) URL with no path, query or user info, as `GTT_PUBLIC_URL` is parsed.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        parse_public_url(value)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

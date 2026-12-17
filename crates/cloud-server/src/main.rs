@@ -2,8 +2,10 @@
 //!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
 
+use std::{net::SocketAddr, sync::Arc};
+
 use anyhow::Context;
-use cloud_server::{AppState, Config, Embedded, app, db};
+use cloud_server::{AppState, Config, Embedded, Hasher, app, db, warn_about_config};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -22,19 +24,28 @@ async fn main() -> anyhow::Result<()> {
 
     let config = Config::from_env().context("invalid configuration")?;
 
+    warn_about_config(&config);
+
+    // Makes the dummy hash, which takes one hash's time.
+    let hasher = Arc::new(Hasher::new(config.hash_concurrency)?);
+
     let pool = db::pool(&config);
-    db::prepare(&pool).await?;
+    db::prepare(&pool, &config, &hasher).await?;
 
     let listener = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("cannot listen on {}", config.bind))?;
     tracing::info!(address = %listener.local_addr()?, "listening");
 
-    let state = AppState::new(pool.clone(), config, Embedded);
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("server error")?;
+    let state = AppState::new(pool.clone(), config, hasher, Embedded);
+    // The peer address feeds the client IP (`cloud_server::request_context`).
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("server error")?;
 
     pool.close().await;
     tracing::info!("stopped");
