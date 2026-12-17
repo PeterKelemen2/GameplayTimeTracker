@@ -22,9 +22,13 @@
 //! [`links_open`] opens a web page in the system browser. It takes an ID from a fixed list, never
 //! an address ([ADR 0033]).
 //!
+//! [`updates_check`] checks for a new version, and installs it only after the user approves in a
+//! native dialog ([ADR 0034]).
+//!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 //! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+//! [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
 //!
 //! A new command needs three changes: the function here, its entry in [`collect`], and its name in
 //! `command_names.rs`, which build.rs turns into a permission that capabilities/main.json grants.
@@ -54,6 +58,7 @@ use tauri::{AppHandle, State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
 
 use crate::links::LinkId;
+use crate::updater::UpdateCheckOutcome;
 
 /// What every command returns.
 type IpcResult<T> = Result<T, ErrorPayload>;
@@ -124,6 +129,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_snapshot_create,
         backups_snapshot_delete,
         links_open,
+        updates_check,
     ]
 }
 
@@ -823,6 +829,20 @@ pub(crate) async fn backups_snapshot_delete(
 #[tauri::command]
 pub(crate) async fn links_open(app: AppHandle<Wry>, link: LinkId) -> IpcResult<bool> {
     crate::links::open(&app, link).await
+}
+
+/// Checks GitHub for a new version now ([ADR 0034]). When there is one, Rust asks in a native
+/// dialog; only **Install** downloads it (with `update-status` events), checks its signature, shuts
+/// the app down and installs it. Returns `up_to_date` (also when the latest release has no
+/// `latest.json`), `declined` (**Later**, or another native dialog or check is open),
+/// `installing`, or, for a deb install, `opened_releases_page`. Fails with
+/// `updates.check_failed`, `updates.install_failed`, `updates.bad_signature`, or
+/// `links.open_failed` when the releases page cannot open.
+///
+/// [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+#[tauri::command]
+pub(crate) async fn updates_check(app: AppHandle<Wry>) -> IpcResult<UpdateCheckOutcome> {
+    crate::updater::check_now(&app).await
 }
 
 #[cfg(test)]

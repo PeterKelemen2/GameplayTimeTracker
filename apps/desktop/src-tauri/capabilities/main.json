@@ -63,6 +63,7 @@
     "allow-backups-snapshot-create",
     "allow-backups-snapshot-delete",
     "allow-links-open",
+    "allow-updates-check",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

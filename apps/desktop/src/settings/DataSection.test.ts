@@ -55,8 +55,7 @@ describe('the Data section', () => {
   it('sits after the Stats section and has its own heading', async () => {
     await open()
     const headings = [...document.querySelectorAll('h2')].map((h) => h.textContent)
-    expect(headings.at(-1)).toBe('Data')
-    expect(headings.indexOf('Data')).toBeGreaterThan(headings.indexOf('Stats'))
+    expect(headings.indexOf('Data')).toBe(headings.indexOf('Stats') + 1)
   })
 
   it('shows no result and starts no command when it opens', async () => {

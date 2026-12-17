@@ -5,7 +5,7 @@ members = ["crates/*", "apps/desktop/src-tauri"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.88"
-version = "0.0.0"
+version = "3.0.0"
 publish = false
 
 [workspace.dependencies]
@@ -20,6 +20,13 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.9.0"
 # Opens a fixed list of web pages in the system browser (ADR 0033). Driven from Rust only.
 tauri-plugin-opener = "2.7.2"
+# Updates (ADR 0034). Driven from Rust only. No default features: no `system-proxy` (the app talks
+# to GitHub directly, as the SGDB client does), no `zip` (the NSIS installer and the AppImage are
+# the update packages, not archives), and no `rustls-tls`, which would add the `ring` provider: the
+# shell's `reqwest` dependency gives the plugin's client rustls with aws-lc-rs.
+tauri-plugin-updater = { version = "2.14.1", default-features = false }
+# The version check of the update question. Already in the tree through Tauri.
+semver = "1"
 tracing-appender = "0.2.6"
 desktop-core = { path = "crates/desktop-core" }
 # The platform folders; Tauri's path API is built on it. Same major as Tauri's, so one copy.

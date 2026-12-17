@@ -1,0 +1,236 @@
+name: Release
+
+# Builds a release of the desktop app from a tag (ADR 0034): a draft GitHub release with the NSIS
+# installer, the AppImage, the deb package, the updater signatures and latest.json. The maintainer
+# checks the draft, writes the notes and publishes it by hand.
+#
+# Only a tag push starts it: no workflow_dispatch and no pull_request trigger, so every release
+# comes from a tag, and a release run never sees code from a pull request.
+on:
+  push:
+    tags: ['v3.*']
+
+# A second push of the same tag waits for the first run; nothing is cancelled half-way through an
+# upload.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Read only by default. Only the jobs that create the release and upload to it get contents: write.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# No job restores a cache (no rust-cache, no setup-node or pnpm cache): CI's caches can be written
+# by pull request runs, and a poisoned cache must not reach a signed release.
+jobs:
+  # The tag must be `v` + the app's version (the workspace version in Cargo.toml, which Tauri uses,
+  # and apps/desktop/package.json). A mismatch fails before anything is built.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with the app version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          package_version=$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')
+          echo "tag: $TAG, Cargo.toml: $cargo_version, apps/desktop/package.json: $package_version"
+          if [ "$TAG" != "v$cargo_version" ]; then
+            echo "::error::The tag $TAG is not v + the workspace version in Cargo.toml ($cargo_version)."
+            exit 1
+          fi
+          if [ "$package_version" != "$cargo_version" ]; then
+            echo "::error::apps/desktop/package.json ($package_version) and Cargo.toml ($cargo_version) differ."
+            exit 1
+          fi
+          echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
+
+  # Creates the draft release for the tag, and passes its ID to the build.
+  draft:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # creates the draft release
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: Create the draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          # A release (draft or published) that is already there for this tag is not reused: its
+          # files could mix with this build's. Delete it by hand, then push the tag again.
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | length')
+          if [ "$existing" -ne 0 ]; then
+            echo "::error::A release for $TAG already exists. Delete it first."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --verify-tag \
+            --title "Gameplay Time Tracker $VERSION" \
+            --notes "The release notes follow. This draft was built from the tag $TAG."
+          # A draft has no public tag URL yet: find its ID in the list of releases. The tag reaches
+          # jq through the environment, never as filter text.
+          id=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s -r --arg tag "$TAG" '.[][] | select(.draft and .tag_name == $tag) | .id')
+          if [ "$(printf '%s\n' "$id" | grep -c .)" -ne 1 ]; then
+            echo "::error::Expected one draft release for $TAG, found: $id"
+            exit 1
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  # Builds, signs the update packages and uploads to the draft. One platform at a time
+  # (max-parallel: 1): both upload latest.json, and the second merges its platform into the
+  # first one's file, so the uploads must never race.
+  build:
+    needs: [check, draft]
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+          # The oldest Ubuntu runner, so the AppImage runs on systems with an older glibc.
+          - os: ubuntu-22.04
+            bundles: appimage,deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: write # uploads the files to the draft release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same packages as CI. List: https://v2.tauri.app/start/prerequisites/#linux
+      - name: Install Tauri system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev build-essential curl wget file patchelf
+
+      # Pinned to the commit of the `stable` branch; this action has no version tags.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      # Reads the pnpm version from "packageManager" in package.json. No cache (the default).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile
+
+      # `tauri build` with the project's own CLI. beforeBuildCommand in tauri.conf.json builds the
+      # UI. The bundles of tauri.conf.json, named for each runner: NSIS on Windows, AppImage and
+      # deb on Linux. createUpdaterArtifacts signs the NSIS installer and the AppImage with the updater
+      # key; the action uploads the files, their .sig files and latest.json to the draft.
+      # tagName makes latest.json point at this tag's files, not at releases/latest.
+      - name: Build and upload
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # The updater key: only in this step, never in the job's environment.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
+          args: --bundles ${{ matrix.bundles }}
+          # ADR 0034 names this input `includeUpdaterJson`; action v1 renamed it.
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+  # Checks that the draft has every file: the NSIS installer and the AppImage with their .sig
+  # files, the deb package, and a latest.json with both platforms. Runs no build and no project
+  # code: gh, jq and the shell only.
+  verify:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Reads only. GitHub shows a draft release, its files included, only to a token with push
+      # access, so `contents: read` would not find the draft.
+      contents: write
+    steps:
+      - name: Check the files of the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,assets > release.json
+          jq -e '.isDraft' release.json >/dev/null || { echo "::error::$TAG is not a draft"; exit 1; }
+          jq -r '.assets[].name' release.json | sort > assets.txt
+          echo 'Files of the draft:'
+          cat assets.txt
+
+          failed=0
+          need() {
+            local pattern=$1 what=$2
+            if [ "$(grep -cE -e "$pattern" assets.txt)" -ne 1 ]; then
+              echo "::error::Expected exactly one $what ($pattern)"
+              failed=1
+            fi
+          }
+          need '-setup\.exe$' 'NSIS installer'
+          need '-setup\.exe\.sig$' 'NSIS installer signature'
+          need '\.AppImage$' 'AppImage'
+          need '\.AppImage\.sig$' 'AppImage signature'
+          need '\.deb$' 'deb package'
+          need '^latest\.json$' 'latest.json'
+          [ "$failed" -eq 0 ] || exit 1
+
+          gh release download "$TAG" --pattern latest.json --dir manifest
+          # The version, and for each platform the entry that the updater picks (the
+          # `-<installer>` key first, as tauri-plugin-updater does): a signature, and a URL of this
+          # tag's file of the right kind.
+          jq -e --arg version "$VERSION" --arg tag "$TAG" '
+            def entry($os; $installer):
+              .platforms["\($os)-x86_64-\($installer)"] // .platforms["\($os)-x86_64"];
+            def good($os; $installer; $suffix):
+              entry($os; $installer) as $e
+              | ($e != null)
+                and (($e.signature // "") | length > 0)
+                and (($e.url // "") | test("/releases/download/\($tag)/"))
+                and (($e.url // "") | endswith($suffix));
+            (.version | ltrimstr("v")) == $version
+            and (.platforms | has("windows-x86_64"))
+            and (.platforms | has("linux-x86_64"))
+            and good("windows"; "nsis"; "-setup.exe")
+            and good("linux"; "appimage"; ".AppImage")
+          ' manifest/latest.json >/dev/null || {
+            echo '::error::latest.json is incomplete:'
+            cat manifest/latest.json
+            exit 1
+          }
+          echo "The draft of $TAG has every file."

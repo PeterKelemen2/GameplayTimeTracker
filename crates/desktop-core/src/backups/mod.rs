@@ -58,7 +58,7 @@ pub use self::config::{
 pub use self::confirm::{
     BackupConfirmRequest, BackupConfirmer, SnapshotDeleteInfo, delete_confirm_request,
 };
-use self::lock::OperationLock;
+use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
 pub use self::snapshot::{
@@ -317,6 +317,13 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
+/// The root lock, held by [`Backups::wait_for_idle`]. No backups operation runs until it drops.
+#[derive(Debug)]
+#[must_use = "the lock is released when the guard drops"]
+pub struct BackupsIdle {
+    _guard: OperationGuard,
+}
+
 /// The save backups service (`backups_*`).
 #[derive(Debug, Clone)]
 pub struct Backups {
@@ -364,6 +371,31 @@ impl Backups {
     #[allow(dead_code)] // The restore, GC and root moves (later M4 tasks) take it here.
     pub(crate) const fn lock(&self) -> &OperationLock {
         &self.lock
+    }
+
+    /// Waits until no snapshot, restore, GC or root move runs or waits before this call, then
+    /// holds the root lock until the returned guard drops ([ADR 0034]). The updater holds it
+    /// while the app shuts down and installs, so a running restore or root move ends first and no
+    /// new one starts.
+    ///
+    /// # Errors
+    ///
+    /// `backups.busy` when another caller already waits for, or holds, this lock.
+    ///
+    /// [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+    pub async fn wait_for_idle(&self) -> CoreResult<BackupsIdle> {
+        match self
+            .lock
+            .acquire(
+                OperationKey::global(OperationKind::Update),
+                Admission::Refuse,
+            )
+            .await?
+        {
+            Acquired::Run(guard) => Ok(BackupsIdle { _guard: guard }),
+            // `Refuse` never joins.
+            Acquired::Joined => Err(CoreError::from(BackupFailure::Busy)),
+        }
     }
 
     /// `backups_config_get`: the game's config, or `None`.

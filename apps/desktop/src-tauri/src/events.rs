@@ -97,6 +97,7 @@ pub(crate) fn collect() -> Events {
         AssetsChangedEvent,
         BackupsChangedEvent,
         BackupProgressEvent,
+        crate::updater::UpdateStatus,
     ]
 }
 

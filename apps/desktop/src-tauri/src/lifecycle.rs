@@ -12,6 +12,8 @@
 //!   and [`quit`] runs; the shutdown task then exits for real.
 //! - **SIGTERM, SIGINT, SIGHUP** (Linux: logout, `kill`, Ctrl+C): [`watch_signals`] runs [`quit`].
 //!   A second signal exits at once.
+//! - **An update** ([`crate::updater`]): [`shut_down_for_update`] runs the same shutdown, without
+//!   exiting; the updater then installs, and restarts the app (on Windows the installer does).
 //! - **`RunEvent::Exit`** without a shutdown before it (Windows' `WM_ENDSESSION` at logoff or
 //!   shutdown: tao sends `Exit` and then ends the process itself): a short blocking shutdown,
 //!   without the database backup ([`ShutdownMode::SkipBackup`]): Windows ends the process soon,
@@ -134,6 +136,37 @@ pub(crate) fn quit(app: &AppHandle<Wry>) {
         }
         app.exit(0);
     });
+}
+
+/// The shutdown before an update installs: the same core shutdown as [`quit`], bounded by
+/// [`SHUTDOWN_TIMEOUT`], but the app does not exit. Afterwards the phase is `Stopped`, so the
+/// restart that follows passes `ExitRequested` and `RunEvent::Exit` runs no second shutdown.
+/// False, and nothing runs, when the app is already quitting.
+///
+/// No watchdog: it could end the process while the plugin writes the new AppImage.
+pub(crate) async fn shut_down_for_update(app: &AppHandle<Wry>) -> bool {
+    let Some(lifecycle) = app.try_state::<Lifecycle>() else {
+        return false;
+    };
+    if !lifecycle.advance(Phase::Running, Phase::Stopping) {
+        return false;
+    }
+    tracing::info!("shutting down to install an update");
+    if let Some(core) = app.try_state::<Core>() {
+        let core = core.inner().clone();
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, core.shutdown())
+            .await
+            .is_err()
+        {
+            tracing::error!(
+                timeout_s = SHUTDOWN_TIMEOUT.as_secs(),
+                "the core did not shut down in time; installing anyway (crash recovery closes \
+                 the running sessions on the next start)"
+            );
+        }
+    }
+    lifecycle.advance(Phase::Stopping, Phase::Stopped);
+    true
 }
 
 /// Ends the process after [`HARD_DEADLINE`] if it still runs.

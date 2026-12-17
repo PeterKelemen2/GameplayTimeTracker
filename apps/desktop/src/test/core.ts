@@ -12,6 +12,7 @@ type EventName =
   | 'session-started'
   | 'settings-changed'
   | 'theme-changed'
+  | 'update-status'
 
 const handlers = new Map<EventName, Set<Handler>>()
 
@@ -33,6 +34,7 @@ export const events = {
   sessionStarted: makeEvent('session-started'),
   settingsChanged: makeEvent('settings-changed'),
   themeChanged: makeEvent('theme-changed'),
+  updateStatus: makeEvent('update-status'),
 }
 
 /** Plays an event to every listener, as the Tauri shell does. */
@@ -92,6 +94,7 @@ const COMMAND_NAMES = [
   'legacyImportViaPicker',
   'legacyOfferDismiss',
   'linksOpen',
+  'updatesCheck',
 ] as const
 
 export const commands = Object.fromEntries(

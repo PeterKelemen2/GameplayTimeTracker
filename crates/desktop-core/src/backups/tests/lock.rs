@@ -178,3 +178,51 @@ async fn a_dropped_request_leaves_the_queue() {
     drop(blocker);
     task.await.expect("task").expect("ran");
 }
+
+#[tokio::test]
+async fn the_updater_waits_for_a_running_operation_and_then_holds_the_lock() {
+    let core = core().await;
+    let backups = core.backups().clone();
+    let game = GameId::generate();
+    let restore = run(
+        backups.lock(),
+        key(game, OperationKind::Restore),
+        Admission::Refuse,
+    )
+    .await;
+
+    let waiter = backups.clone();
+    let idle = tokio::spawn(async move { waiter.wait_for_idle().await });
+    settle().await;
+    assert!(!idle.is_finished(), "a restore runs: the updater waits");
+    assert!(
+        backups
+            .lock()
+            .is_pending(OperationKey::global(OperationKind::Update))
+    );
+    // A second wait is refused: one update at a time.
+    let error = backups.wait_for_idle().await.expect_err("busy");
+    assert_eq!(error.code(), "backups.busy");
+
+    drop(restore);
+    let idle = idle.await.expect("task").expect("idle");
+
+    // While the updater holds the lock, a new operation waits.
+    let other = backups.clone();
+    let snapshot = tokio::spawn(async move {
+        other
+            .lock()
+            .acquire(key(game, OperationKind::Snapshot), Admission::Refuse)
+            .await
+            .map(|_| ())
+    });
+    settle().await;
+    assert!(!snapshot.is_finished(), "the updater holds the lock");
+    drop(idle);
+    snapshot.await.expect("task").expect("snapshot runs");
+    assert!(
+        !backups
+            .lock()
+            .is_pending(OperationKey::global(OperationKind::Update))
+    );
+}

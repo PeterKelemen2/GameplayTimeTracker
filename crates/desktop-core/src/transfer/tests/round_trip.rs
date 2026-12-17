@@ -300,3 +300,16 @@ async fn the_export_leaves_out_what_is_never_exported() {
     // It imports again.
     checked(&file).expect("the export passes the import's checks");
 }
+
+#[tokio::test]
+async fn the_export_carries_the_update_setting_and_the_app_version() {
+    let core = core().await;
+    core.settings()
+        .set("updates.check_on_start", json!(false))
+        .await
+        .expect("set");
+    let export = core.transfer().export().await.expect("export");
+    let file: Value = serde_json::from_str(&export.text).expect("json");
+    assert_eq!(file["settings"]["updates.check_on_start"], json!(false));
+    assert_eq!(file["app_version"], json!(env!("CARGO_PKG_VERSION")));
+}

@@ -69,4 +69,5 @@ pub const COMMANDS: &[&str] = &[
     "backups_snapshot_create",
     "backups_snapshot_delete",
     "links_open",
+    "updates_check",
 ];

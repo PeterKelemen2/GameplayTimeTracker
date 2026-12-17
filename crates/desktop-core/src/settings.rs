@@ -240,6 +240,16 @@ pub const DATA_BACKUP_DB_ON_EXIT: Setting<bool> = Setting::new(&SettingDef {
     kind: SettingKind::Bool { default: true },
 });
 
+/// Check GitHub for a new version once at each start ([ADR 0034]). The shell reads it; debug
+/// builds never check at start.
+///
+/// [ADR 0034]: ../../docs/decisions/0034-installers-updater-and-release-workflow.md
+pub const UPDATES_CHECK_ON_START: Setting<bool> = Setting::new(&SettingDef {
+    key: "updates.check_on_start",
+    scope: SettingScope::Application,
+    kind: SettingKind::Bool { default: true },
+});
+
 /// The library layout.
 pub const UI_LAYOUT: Setting<Layout> = Setting::new(&SettingDef {
     key: "ui.layout",
@@ -285,6 +295,7 @@ pub const REGISTRY: &[&SettingDef] = &[
     STARTUP_START_MINIMIZED.def,
     STARTUP_LAUNCH_ON_LOGIN.def,
     DATA_BACKUP_DB_ON_EXIT.def,
+    UPDATES_CHECK_ON_START.def,
     UI_LAYOUT.def,
     UI_REDUCED_MOTION.def,
     ASSETS_PREFER_SGDB.def,
@@ -497,12 +508,35 @@ mod tests {
                 "startup.start_minimized",
                 "startup.launch_on_login",
                 "data.backup_db_on_exit",
+                "updates.check_on_start",
                 "ui.layout",
                 "ui.reduced_motion",
                 "assets.prefer_sgdb",
                 "stats.week_start",
             ])
         );
+    }
+
+    #[test]
+    fn the_update_check_at_start_is_an_application_boolean_that_defaults_to_on() {
+        let def = find("updates.check_on_start").expect("registered");
+        assert_eq!(def.scope, SettingScope::Application);
+        assert_eq!(def.kind.default_value(), json!(true));
+        assert_eq!(def.kind.validate(&json!(false)), Ok(()));
+        for bad in [json!("true"), json!(1), json!(null)] {
+            assert!(def.kind.validate(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_update_check_at_start_can_be_turned_off() {
+        let core = core().await;
+        let settings = core.settings();
+        settings
+            .set("updates.check_on_start", json!(false))
+            .await
+            .expect("set");
+        assert_eq!(settings.get(UPDATES_CHECK_ON_START).await.ok(), Some(false));
     }
 
     #[test]
@@ -581,6 +615,7 @@ mod tests {
         assert_eq!(settings.get(UI_LAYOUT).await.ok(), Some(Layout::Horizontal));
         assert_eq!(settings.get(UI_REDUCED_MOTION).await.ok(), Some(false));
         assert_eq!(settings.get(DATA_BACKUP_DB_ON_EXIT).await.ok(), Some(true));
+        assert_eq!(settings.get(UPDATES_CHECK_ON_START).await.ok(), Some(true));
         assert_eq!(
             settings.get(STATS_WEEK_START).await.ok(),
             Some(WeekStart::Monday)

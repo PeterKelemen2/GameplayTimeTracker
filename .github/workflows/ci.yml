@@ -205,10 +205,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The release builds Linux on ubuntu-22.04 (ADR 0034); CI keeps the newer runner, which
+          # the rust job also uses.
           - os: ubuntu-24.04
-            bundles: deb
+            bundles: deb,appimage
+            artifacts: |
+              target/release/bundle/deb/*
+              target/release/bundle/appimage/*
           - os: windows-latest
             bundles: nsis
+            artifacts: target/release/bundle/nsis/*
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -243,14 +249,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # beforeBuildCommand in tauri.conf.json runs `pnpm build` for the UI.
+      # tauri.conf.json turns on `createUpdaterArtifacts`, which signs the update packages with the
+      # updater key (ADR 0034). CI has no key, and must never have it: this job runs for pull
+      # requests, and only the release workflow signs. tauri.ci.conf.json (merged over
+      # tauri.conf.json, path relative to apps/desktop) turns the updater artifacts off, so this
+      # build checks everything else without a key. A file, not inline JSON: pnpm's shim on
+      # Windows passes the quotes of a JSON argument on unreliably.
       - name: Build the bundle
-        run: pnpm --filter @gtt/desktop tauri build --bundles ${{ matrix.bundles }}
+        run: pnpm --filter @gtt/desktop tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
 
-      # The bundle is not signed. Download it to test the Windows build by hand.
+      # The bundle is not signed. Download it to test the build by hand.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gtt-desktop-${{ runner.os }}-${{ matrix.bundles }}
-          path: target/release/bundle/${{ matrix.bundles }}/*
+          name: gtt-desktop-${{ runner.os }}
+          path: ${{ matrix.artifacts }}
           if-no-files-found: error
           retention-days: 7
 

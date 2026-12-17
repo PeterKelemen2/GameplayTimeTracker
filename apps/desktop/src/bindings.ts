@@ -243,6 +243,18 @@ export const commands = {
 	 * [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
 	 */
 	linksOpen: (link: LinkId, options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("links_open", { link }, options)),
+	/**
+	 * Checks GitHub for a new version now ([ADR 0034]). When there is one, Rust asks in a native
+	 * dialog; only **Install** downloads it (with `update-status` events), checks its signature, shuts
+	 * the app down and installs it. Returns `up_to_date` (also when the latest release has no
+	 * `latest.json`), `declined` (**Later**, or another native dialog or check is open),
+	 * `installing`, or, for a deb install, `opened_releases_page`. Fails with
+	 * `updates.check_failed`, `updates.install_failed`, `updates.bad_signature`, or
+	 * `links.open_failed` when the releases page cannot open.
+	 * 
+	 * [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+	 */
+	updatesCheck: (options?: InvokeOptions) => typedError<UpdateCheckOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("updates_check", undefined, options)),
 };
 
 /** Events */
@@ -256,6 +268,7 @@ export const events = {
 	sessionStarted: makeEvent<SessionStartedEvent, SessionStartedEvent>("session-started"),
 	settingsChanged: makeEvent<SettingsChangedEvent, SettingsChangedEvent>("settings-changed"),
 	themeChanged: makeEvent<ThemeChangedEvent, ThemeChangedEvent>("theme-changed"),
+	updateStatus: makeEvent<UpdateStatus_Serialize, UpdateStatus_Deserialize>("update-status"),
 };
 
 /** Built-in Tauri events */
@@ -1872,6 +1885,55 @@ export type ThemeSummary_Serialize = {
 	color_scheme: ColorScheme,
 	created_at: number,
 	updated_at: number | null,
+};
+
+/**  What `updates_check()` did. */
+export type UpdateCheckOutcome = 
+/**  No newer version (also when the latest release has no `latest.json`). */
+"up_to_date" | 
+/**
+ *  The user chose **Later**, or closed the dialog, or another native dialog or check was
+ *  open, so nothing was asked.
+ */
+"declined" | 
+/**  The package is downloaded and its signature checked; the app shuts down and installs it. */
+"installing" | 
+/**  A deb install: the releases page opened in the browser. */
+"opened_releases_page";
+
+/**  The phase that `update-status` reports. */
+export type UpdateState = "downloading" | 
+/**  The download is done and checked; the app shuts down and installs. */
+"installing";
+
+/**
+ *  `update-status`: the shell downloads or installs an update that the user approved. The shell
+ *  makes this event, like `core-resync`.
+ */
+export type UpdateStatus = UpdateStatus_Serialize | UpdateStatus_Deserialize;
+
+/**
+ *  `update-status`: the shell downloads or installs an update that the user approved. The shell
+ *  makes this event, like `core-resync`.
+ */
+export type UpdateStatus_Deserialize = {
+	state: UpdateState,
+	/**  Bytes downloaded so far. */
+	done_bytes: number,
+	/**  The size of the package, or `null` when the server did not say. */
+	total_bytes?: number | null,
+};
+
+/**
+ *  `update-status`: the shell downloads or installs an update that the user approved. The shell
+ *  makes this event, like `core-resync`.
+ */
+export type UpdateStatus_Serialize = {
+	state: UpdateState,
+	/**  Bytes downloaded so far. */
+	done_bytes: number,
+	/**  The size of the package, or `null` when the server did not say. */
+	total_bytes: number | null,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

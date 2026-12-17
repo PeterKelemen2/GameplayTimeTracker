@@ -15,10 +15,13 @@
 //! - [`autostart`]: starting at login, driven by a setting, from Rust only.
 //! - [`asset_scope`]: the asset protocol may read the images folder and nothing else.
 //! - [`links`]: a fixed list of web pages, opened in the system browser from Rust ([ADR 0033]).
+//! - [`updater`]: the update check, its native question and the install, from Rust only
+//!   ([ADR 0034]).
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 //! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+//! [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
 
 #[cfg(test)]
 mod acl;
@@ -38,6 +41,7 @@ mod picker;
 mod startup;
 mod theme_files;
 mod tray;
+mod updater;
 mod window;
 
 // `cfg(dev)` is set by tauri-build when the `tauri/custom-protocol` feature is off: the app then loads
@@ -86,6 +90,8 @@ pub fn run() {
         .plugin(autostart::plugin())
         // Used from Rust only ([`links`]). The webview has no `opener:*` permission.
         .plugin(links::plugin())
+        // Used from Rust only ([`updater`]). The webview has no `updater:*` permission.
+        .plugin(updater::plugin())
         .manage(Lifecycle::default())
         .manage(links::Links::default())
         .invoke_handler(specta.invoke_handler())
@@ -150,5 +156,6 @@ fn run_with_core(app: &AppHandle<Wry>, core: Core) -> Result<(), Box<dyn std::er
     window::create_main(app, !start_minimized.unwrap_or(false))?;
     events::spawn_forwarder(app.clone(), core_events);
     lifecycle::watch_signals(app.clone());
+    updater::schedule_start_check(app.clone());
     Ok(())
 }

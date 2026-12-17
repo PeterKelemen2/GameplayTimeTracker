@@ -174,7 +174,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   (`release_v2`, `import_guide`, `releases`), never an address ([ADR 0033]). It returns `false` when the rate limit
   drops the call.
 - **Updates.** `updates_check()` checks for a new version and asks in a native dialog before it installs. It returns
-  `up_to_date`, `declined`, `installing` or `opened_releases_page` ([ADR 0034]).
+  `up_to_date`, `declined`, `installing` or `opened_releases_page`, or fails with `updates.check_failed`,
+  `updates.install_failed` or `updates.bad_signature` ([ADR 0034]). On a deb install, a releases page that cannot
+  open fails with `links.open_failed`, as `links_open` does.
 
 A later milestone adds the cloud commands.
 
@@ -191,7 +193,7 @@ may listen to them and may not emit any.
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
 | `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
-| `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). The shell makes it, like `core-resync` |
+| `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 A later milestone adds `sync-status` (cloud sync state).

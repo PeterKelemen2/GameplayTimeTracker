@@ -32,10 +32,13 @@ pub(crate) enum OperationKind {
     Restore,
     Gc,
     Move,
+    /// No operation: the updater waits until none runs, and holds the lock while the app shuts
+    /// down and installs ([`super::Backups::wait_for_idle`]).
+    Update,
 }
 
-/// The game and kind of an operation: at most one of each waits. `game` is `None` for GC and
-/// moves.
+/// The game and kind of an operation: at most one of each waits. `game` is `None` for GC, moves
+/// and the updater's wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct OperationKey {
     pub(crate) game: Option<GameId>,

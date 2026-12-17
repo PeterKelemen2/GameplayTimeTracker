@@ -13,6 +13,10 @@ name = "gtt_desktop_lib"
 [dependencies]
 desktop-core.workspace = true
 dirs.workspace = true
+# Not called here: it gives `tauri-plugin-updater`'s client TLS (rustls with aws-lc-rs), see the
+# workspace Cargo.toml.
+reqwest.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
@@ -22,6 +26,7 @@ tauri-plugin-autostart.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-opener.workspace = true
 tauri-plugin-single-instance.workspace = true
+tauri-plugin-updater.workspace = true
 tauri-specta.workspace = true
 tokio.workspace = true
 tracing.workspace = true
