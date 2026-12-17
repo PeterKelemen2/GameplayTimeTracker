@@ -5,7 +5,14 @@
 //! file imported into a database that kept the session of a game it no longer has) is not created;
 //! its length goes into `imported_seconds`, so the game's total is still `TotalPlay`.
 //!
+//! **Backup configs** ([ADR 0032]). A new game gets its config with it. An entry whose
+//! `legacy_key` a game has already gives that game a config only when it has none. A program or
+//! save folder that the import review did not show ([ADR 0031]) is not written: the game comes
+//! without it, and the summary says why.
+//!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0032]: ../../../../docs/decisions/0032-v2-import-re-run-fills-save-backup-settings.md
 
 use std::collections::HashMap;
 
@@ -16,15 +23,19 @@ use uuid::Uuid;
 use super::data::PlannedGame;
 use super::settings_file::PlannedSettings;
 use super::{
-    Duplicates, IMPORTED_AT_KEY, ImportedGame, LegacySkippedEntry, NoSessionReason, SkippedTheme,
-    ThemeSkipReason,
+    BackupAction, Duplicates, IMPORTED_AT_KEY, ImportedGame, LegacyDroppedConfig, LegacySkipReason,
+    LegacySkippedEntry, NoSessionReason, PathIssue, SkippedTheme, ThemeSkipReason, program_entry,
+    save_folder_entry,
 };
+use crate::backups::BackupConfig;
 use crate::error::CoreResult;
 use crate::games::legacy_import::{self, LegacyGame};
-use crate::ids::{LocalUserId, SessionId, ThemeProfileId};
+use crate::ids::{GameId, LocalUserId, SessionId, ThemeProfileId};
 use crate::model::{LaunchKind, SessionSource, Timestamp, Visibility};
 use crate::settings::{SettingDef, SettingScope};
 use crate::themes::{self, NotInserted};
+use crate::transfer::ConfigDropReason;
+use crate::transfer::review::Review;
 
 /// What [`write`] wrote.
 #[derive(Debug, Default)]
@@ -32,7 +43,10 @@ pub(super) struct Written {
     pub(super) games: Vec<ImportedGame>,
     /// Entries skipped as duplicates.
     pub(super) skipped: Vec<LegacySkippedEntry>,
-    pub(super) save_paths_deferred: u32,
+    /// The games that got a backup config.
+    pub(super) backup_configs: Vec<GameId>,
+    pub(super) backup_configs_already_set: u32,
+    pub(super) backup_configs_dropped: Vec<LegacyDroppedConfig>,
     pub(super) settings_imported: Vec<String>,
     pub(super) themes_imported: Vec<String>,
     pub(super) themes_skipped: Vec<SkippedTheme>,
@@ -42,28 +56,67 @@ pub(super) struct Written {
     pub(super) pin_changed: bool,
 }
 
-/// Writes the games, the themes, the settings and `legacy.imported_at`. The caller holds the
-/// transaction.
+/// Writes the games, their backup configs, the themes, the settings and `legacy.imported_at`.
+/// `reviewed` is the review the user saw. The caller holds the transaction.
 pub(super) async fn write(
     conn: &mut SqliteConnection,
     user: LocalUserId,
     games: &[PlannedGame],
     settings: Option<&PlannedSettings>,
+    reviewed: &Review,
     now: Timestamp,
 ) -> CoreResult<Written> {
     let mut written = Written::default();
     let mut duplicates = Duplicates::default();
     for game in games {
-        if let Some(reason) = duplicates.reason(conn, game).await? {
-            written.skipped.push(LegacySkippedEntry {
-                index: game.index,
-                name: Some(game.name.clone()),
-                reason,
-            });
-            continue;
+        let (game_id, backup) = match duplicates.reason(conn, game).await? {
+            Some(reason) => {
+                written.skipped.push(LegacySkippedEntry {
+                    index: game.index,
+                    name: Some(game.name.clone()),
+                    reason,
+                });
+                if reason != LegacySkipReason::AlreadyImported {
+                    continue;
+                }
+                let Some(existing) = game_by_legacy_key(conn, game.legacy_key).await? else {
+                    continue;
+                };
+                (existing, backup_action(conn, game, Some(existing)).await?)
+            }
+            None => {
+                let action = backup_action(conn, game, None).await?;
+                let program_reviewed =
+                    program_entry(game).is_none_or(|entry| reviewed.contains(&entry));
+                let imported = write_game(conn, user, game, program_reviewed, now).await?;
+                let id = imported.id;
+                written.games.push(imported);
+                (id, action)
+            }
+        };
+        let drop = |reason| LegacyDroppedConfig {
+            index: game.index,
+            name: Some(game.name.clone()),
+            reason,
+        };
+        match backup {
+            BackupAction::None => {}
+            BackupAction::AlreadySet => written.backup_configs_already_set += 1,
+            BackupAction::Dropped(reason) => written.backup_configs_dropped.push(drop(reason)),
+            BackupAction::Add(backup) if !reviewed.contains(&save_folder_entry(game, backup)) => {
+                written
+                    .backup_configs_dropped
+                    .push(drop(ConfigDropReason::NotReviewed));
+            }
+            BackupAction::Add(backup) => {
+                let mut config = BackupConfig::new(game_id, backup.save_path.clone(), now);
+                config.auto_enabled = backup.auto_enabled;
+                config.min_session_minutes = backup.min_session_minutes;
+                config.auto_keep_days = Some(backup.auto_keep_days);
+                crate::backups::store_config(conn, &config).await?;
+                written.backup_configs.push(game_id);
+            }
         }
-        written.games.push(write_game(conn, user, game, now).await?);
-        written.save_paths_deferred += u32::from(game.has_save_path);
     }
     if let Some(settings) = settings {
         write_themes(conn, user, settings, &mut written).await?;
@@ -76,12 +129,20 @@ pub(super) async fn write(
     Ok(written)
 }
 
+/// Writes a new game. Without `program_reviewed`, its launch config was not in the review: the
+/// game comes without it.
 async fn write_game(
     conn: &mut SqliteConnection,
     user: LocalUserId,
     game: &PlannedGame,
+    program_reviewed: bool,
     now: Timestamp,
 ) -> CoreResult<ImportedGame> {
+    let (launch_config, path_issue) = if program_reviewed {
+        (game.launch_config.as_ref(), game.path_issue)
+    } else {
+        (None, Some(PathIssue::NotReviewed))
+    };
     let mut session = game.session;
     let mut no_session = game.no_session;
     let mut imported_seconds = game.imported_seconds;
@@ -99,7 +160,7 @@ async fn write_game(
             name: &game.name,
             legacy_key: game.legacy_key,
             imported_seconds,
-            launch_config: game.launch_config.as_ref(),
+            launch_config,
             exe_name: game.exe_name.as_deref(),
         },
         now,
@@ -129,8 +190,8 @@ async fn write_game(
         total_seconds: game.total_seconds,
         session: session.is_some(),
         no_session,
-        launch_config: game.launch_config.is_some(),
-        path_issue: game.path_issue,
+        launch_config: launch_config.is_some(),
+        path_issue,
         matcher: game.exe_name.is_some(),
     })
 }
@@ -233,6 +294,46 @@ pub(super) async fn legacy_key_exists(conn: &mut SqliteConnection, key: Uuid) ->
         .fetch_optional(conn)
         .await?;
     Ok(found.is_some())
+}
+
+/// The game, a deleted one too, that has this `legacy_key`.
+pub(super) async fn game_by_legacy_key(
+    conn: &mut SqliteConnection,
+    key: Uuid,
+) -> CoreResult<Option<GameId>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM game WHERE legacy_key = ?1")
+            .bind(key)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+/// What happens to the backup config of `game`. `existing` is the game that the entry's
+/// `legacy_key` matched, or `None` for a new game. A game with a config keeps it ("already set"),
+/// whatever the entry holds.
+pub(super) async fn backup_action<'a>(
+    conn: &mut SqliteConnection,
+    game: &'a PlannedGame,
+    existing: Option<GameId>,
+) -> CoreResult<BackupAction<'a>> {
+    let Some(backup) = &game.backup else {
+        return Ok(BackupAction::None);
+    };
+    if let Some(id) = existing {
+        let has_config: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM game_backup_config WHERE game_id = ?1")
+                .bind(id)
+                .fetch_optional(conn)
+                .await?;
+        if has_config.is_some() {
+            return Ok(BackupAction::AlreadySet);
+        }
+    }
+    Ok(match backup {
+        Ok(backup) => BackupAction::Add(backup),
+        Err(reason) => BackupAction::Dropped(*reason),
+    })
 }
 
 /// Whether a game that is not deleted has an executable launch config with this target key: the

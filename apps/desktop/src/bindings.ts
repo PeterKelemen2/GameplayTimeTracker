@@ -572,6 +572,37 @@ export type BackupsRootInfo = {
  */
 export type ColorScheme = "light" | "dark";
 
+/**  Why a save backup config of an import was dropped. The game imports without it. */
+export type ConfigDropReason = 
+/**
+ *  The save path fails the typed-path checks of ADR 0014: not absolute, no drive on Windows,
+ *  a network (UNC) or device path, a `..` segment, a control or format character.
+ */
+"invalid_path" | 
+/**  The save path check: a file-system or drive root. */
+"root" | 
+/**  The save path check: the home folder, or a folder that contains it. */
+"home" | 
+/**  The save path check: a well-known user folder itself. */
+"user_folder" | 
+/**  The save path check: an OS folder or a folder inside it. */
+"system_folder" | 
+/**  The save path check: a shared top-level folder itself. */
+"shared_folder" | 
+/**  The save path check: a Wine prefix's user folders. */
+"wine_prefix" | 
+/**  The save path check: GTT's data folder or the backups root. */
+"gtt_data" | 
+/**  v2 import on Linux: v2's save paths are Windows paths. */
+"windows_path" | 
+/**
+ *  v2 import: `isRemoteSaveEnabled`, `remoteSaveAfterMinutes` or `retainSaveForDays` has the
+ *  wrong JSON type.
+ */
+"invalid_value" | 
+/**  The save path was not in the import review: the data changed while the review was open. */
+"not_reviewed";
+
 /**  `core-resync`: events were missed. Reload everything: running sessions, games and settings. */
 export type CoreResync = null;
 
@@ -598,6 +629,22 @@ export type DeletedCounts = {
 	matchers: number,
 	sessions: number,
 	themes: number,
+	/**
+	 *  Games that have save snapshots and are not in the file: kept as soft-deleted games with
+	 *  their backup config and snapshots ([ADR 0028]). Not counted in `games`.
+	 * 
+	 *  [ADR 0028]: ../../../docs/decisions/0028-save-snapshots-and-restore.md
+	 */
+	games_kept_for_backups: number,
+};
+
+/**
+ *  A save backup config of the file that was dropped, because its save path fails the checks.
+ *  The game imports without it.
+ */
+export type DroppedConfig = {
+	game_id: GameId,
+	reason: ConfigDropReason,
 };
 
 /**
@@ -812,7 +859,13 @@ export type ImportCounts = {
 };
 
 /**  The kinds of entries an import counts. */
-export type ImportKind = "game" | "launch_config" | "matcher" | "session" | "theme";
+export type ImportKind = "game" | "launch_config" | "matcher" | "session" | "theme" | 
+/**
+ *  A save backup config ([ADR 0031]); its `id` in a skipped entry is the game's ID.
+ * 
+ *  [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+ */
+"backup_config";
 
 /**  What an import does with the data that is already there. */
 export type ImportMode = 
@@ -858,6 +911,17 @@ export type ImportSummary_Deserialize = {
 	/**  Sessions are new or skipped: an ID that is already here is skipped. */
 	sessions: ImportCounts,
 	themes: ImportCounts,
+	/**  Save backup configs, matched by game. */
+	backup_configs: ImportCounts,
+	/**  Backup configs dropped because their save path fails the checks, at most [`MAX_LISTED`]. */
+	backup_configs_dropped: DroppedConfig[],
+	backup_configs_dropped_total: number,
+	/**
+	 *  Replace only: the games kept for their snapshots that lost their `legacy_key` or
+	 *  SteamGridDB ID to a game of the file, at most [`MAX_LISTED`]. Their number is in
+	 *  `deleted.games_kept_for_backups`.
+	 */
+	kept_for_backups: KeptForBackups[],
 	/**  Launch configs that are new or changed, so the launcher asks before it first starts them. */
 	unconfirmed_launch_configs: number,
 	/**  The registry settings whose value changes. */
@@ -887,6 +951,17 @@ export type ImportSummary_Serialize = {
 	/**  Sessions are new or skipped: an ID that is already here is skipped. */
 	sessions: ImportCounts,
 	themes: ImportCounts,
+	/**  Save backup configs, matched by game. */
+	backup_configs: ImportCounts,
+	/**  Backup configs dropped because their save path fails the checks, at most [`MAX_LISTED`]. */
+	backup_configs_dropped: DroppedConfig[],
+	backup_configs_dropped_total: number,
+	/**
+	 *  Replace only: the games kept for their snapshots that lost their `legacy_key` or
+	 *  SteamGridDB ID to a game of the file, at most [`MAX_LISTED`]. Their number is in
+	 *  `deleted.games_kept_for_backups`.
+	 */
+	kept_for_backups: KeptForBackups[],
 	/**  Launch configs that are new or changed, so the launcher asks before it first starts them. */
 	unconfirmed_launch_configs: number,
 	/**  The registry settings whose value changes. */
@@ -969,6 +1044,18 @@ export type KeepRule =
 "and" | 
 /**  Kept when among the newest N **or** newer than X days. */
 "or";
+
+/**
+ *  A game that a replace import kept, soft-deleted, for its save snapshots, and lost its
+ *  `legacy_key` or SteamGridDB ID to a game of the file ([ADR 0028]).
+ * 
+ *  [ADR 0028]: ../../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type KeptForBackups = {
+	game_id: GameId,
+	legacy_key_cleared: boolean,
+	sgdb_id_cleared: boolean,
+};
 
 /**  A row of `game_launch_config`. */
 export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
@@ -1107,6 +1194,34 @@ export type LegacyDetection_Serialize = {
 	show_offer: boolean,
 };
 
+/**
+ *  A save backup config of v2 that was not imported. The game (new or already there) is
+ *  imported without it. The name is shown only when it is a valid game name.
+ */
+export type LegacyDroppedConfig = LegacyDroppedConfig_Serialize | LegacyDroppedConfig_Deserialize;
+
+/**
+ *  A save backup config of v2 that was not imported. The game (new or already there) is
+ *  imported without it. The name is shown only when it is a valid game name.
+ */
+export type LegacyDroppedConfig_Deserialize = {
+	/**  The entry's place in `data.json`, from 0. */
+	index: number,
+	name?: string | null,
+	reason: ConfigDropReason,
+};
+
+/**
+ *  A save backup config of v2 that was not imported. The game (new or already there) is
+ *  imported without it. The name is shown only when it is a valid game name.
+ */
+export type LegacyDroppedConfig_Serialize = {
+	/**  The entry's place in `data.json`, from 0. */
+	index: number,
+	name: string | null,
+	reason: ConfigDropReason,
+};
+
 /**  The result of an import command. */
 export type LegacyImportOutcome = LegacyImportOutcome_Serialize | LegacyImportOutcome_Deserialize;
 
@@ -1165,8 +1280,15 @@ export type LegacySummary_Deserialize = {
 	skipped: LegacySkippedEntry_Deserialize[],
 	/**  `false` on Linux: v2's paths are Windows paths, so no launch config was made. */
 	launch_configs_supported: boolean,
-	/**  Games that had a save path in v2. Save backup settings are imported in M4. */
-	save_paths_deferred: number,
+	/**
+	 *  Save backup configs added: to new games, and to games of an earlier import that had none.
+	 *  `isRemoteSaveEnabled` became a local auto snapshot.
+	 */
+	backup_configs_added: number,
+	/**  Games of an earlier import that have a backup config already: they keep their own. */
+	backup_configs_already_set: number,
+	/**  Save backup configs that were dropped, each with its reason. */
+	backup_configs_dropped: LegacyDroppedConfig_Deserialize[],
 	settings_status: SettingsStatus,
 	/**  The new keys of the settings that were written. */
 	settings_imported: string[],
@@ -1188,8 +1310,15 @@ export type LegacySummary_Serialize = {
 	skipped: LegacySkippedEntry_Serialize[],
 	/**  `false` on Linux: v2's paths are Windows paths, so no launch config was made. */
 	launch_configs_supported: boolean,
-	/**  Games that had a save path in v2. Save backup settings are imported in M4. */
-	save_paths_deferred: number,
+	/**
+	 *  Save backup configs added: to new games, and to games of an earlier import that had none.
+	 *  `isRemoteSaveEnabled` became a local auto snapshot.
+	 */
+	backup_configs_added: number,
+	/**  Games of an earlier import that have a backup config already: they keep their own. */
+	backup_configs_already_set: number,
+	/**  Save backup configs that were dropped, each with its reason. */
+	backup_configs_dropped: LegacyDroppedConfig_Serialize[],
 	settings_status: SettingsStatus,
 	/**  The new keys of the settings that were written. */
 	settings_imported: string[],
@@ -1391,7 +1520,9 @@ export type PathIssue =
  *  `arguments` fail the checks of `launch_configs_create` (a line break, for example). The
  *  launch config is dropped rather than imported without them.
  */
-"invalid_arguments";
+"invalid_arguments" | 
+/**  The program was not in the import review: the library changed while the review was open. */
+"not_reviewed";
 
 /**  What `assets_refresh` fetches (v2's `Full SGDB`, `Hero Local` and `Icon Local`). */
 export type RefreshMode = 
@@ -1714,7 +1845,14 @@ export type SkipReason =
 /**  The session ends after now. */
 "ends_in_future" | 
 /**  The theme has the ID of a built-in theme. */
-"builtin_theme";
+"builtin_theme" | 
+/**
+ *  The program, address or save path was not in the import review: the data changed while
+ *  the review was open ([ADR 0031]).
+ * 
+ *  [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+ */
+"not_reviewed";
 
 /**  One entry that was not imported. */
 export type SkippedEntry = {

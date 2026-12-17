@@ -43,6 +43,7 @@ describe.each(HOSTILE)('text from a file: %j', (hostile) => {
           settings_skipped: [{ key: hostile, reason: 'invalid_value' }],
           themes_imported: [hostile],
           themes_skipped: [{ index: 1, name: hostile, reason: 'name_taken' }],
+          backup_configs_dropped: [{ index: 2, name: hostile, reason: 'gtt_data' }],
         }),
       },
     })
@@ -76,6 +77,33 @@ describe.each(HOSTILE)('text from a file: %j', (hostile) => {
   })
 })
 
+/** The text of a replace summary that kept `n` games, `cleared` of which lost a link. */
+function keptText(n: number, cleared: number): string {
+  return clean(
+    mount(ImportSummary, {
+      props: {
+        level: 3,
+        summary: importSummary({
+          mode: 'replace',
+          deleted: {
+            games: 1,
+            launch_configs: 0,
+            matchers: 0,
+            sessions: 0,
+            themes: 0,
+            games_kept_for_backups: n,
+          },
+          kept_for_backups: Array.from({ length: cleared }, (_, i) => ({
+            game_id: `g${i}`,
+            legacy_key_cleared: true,
+            sgdb_id_cleared: false,
+          })),
+        }),
+      },
+    }).text(),
+  )
+}
+
 describe('the summary of an export file', () => {
   it('has no inline style and no link', () => {
     const wrapper = mount(ImportSummary, { props: { level: 3, summary: importSummary() } })
@@ -87,7 +115,41 @@ describe('the summary of an export file', () => {
     const wrapper = mount(ImportSummary, { props: { level: 3, summary: importSummary() } })
     expect(wrapper.find('table caption').text()).toContain('What the import did')
     expect(wrapper.findAll('thead th[scope="col"]')).toHaveLength(5)
-    expect(wrapper.findAll('tbody th[scope="row"]')).toHaveLength(5)
+    expect(wrapper.findAll('tbody th[scope="row"]')).toHaveLength(6)
+  })
+
+  it('lists the save backup settings that were left out, by reason', () => {
+    const gameId = '00000000-0000-0000-0000-000000000001'
+    const wrapper = mount(ImportSummary, {
+      props: {
+        level: 3,
+        summary: importSummary({
+          backup_configs: { new: 2, changed: 1, unchanged: 0, skipped: 1 },
+          backup_configs_dropped: [
+            { game_id: gameId, reason: 'home' },
+            { game_id: gameId, reason: 'home' },
+            { game_id: gameId, reason: 'invalid_path' },
+          ],
+          backup_configs_dropped_total: 5,
+        }),
+      },
+    })
+    const text = clean(wrapper.text())
+    expect(text).toContain('Save backup settings left out')
+    expect(text).toContain(
+      '2 save backup settings left out, because its save folder is your home folder, or a folder that holds it.',
+    )
+    expect(text).toContain('1 save backup setting left out, because its save folder is not a plain')
+    expect(text).toContain('2 more settings left out, not listed here.')
+    expect(text).not.toContain(gameId)
+  })
+
+  it('says how many games a replace kept for their backups', () => {
+    expect(keptText(0, 0)).not.toContain('kept, hidden')
+    expect(keptText(1, 0)).toContain('1 game was kept, hidden, because it has save snapshots.')
+    expect(keptText(1, 0)).not.toContain('lost')
+    expect(keptText(3, 2)).toContain('3 games were kept, hidden, because they have save snapshots.')
+    expect(keptText(3, 2)).toContain('2 of them lost their link')
   })
 
   it('titles the summary at the level that the page needs', () => {

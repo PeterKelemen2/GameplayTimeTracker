@@ -5,6 +5,7 @@
 //! ([`Platform::Windows`] and [`Platform::Unix`]); the zone of a date without an offset and "now"
 //! are fixed.
 
+mod backups;
 mod detect;
 mod files;
 mod import;
@@ -72,7 +73,13 @@ async fn plan_in(
     platform: Platform,
 ) -> CoreResult<LegacyPlan> {
     core.legacy()
-        .plan_with(dir.path().to_owned(), source, zone, NOW, platform)
+        .plan_with(
+            dir.path().to_owned(),
+            source,
+            zone,
+            NOW,
+            crate::transfer::review::test_known_folders(platform),
+        )
         .await
 }
 

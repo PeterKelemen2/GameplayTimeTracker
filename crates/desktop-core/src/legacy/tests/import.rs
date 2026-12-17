@@ -70,7 +70,7 @@ async fn an_ordinary_file_imports_games_with_unconfirmed_launch_configs_on_windo
     assert_eq!(counts.total_seconds, 148_629 + 3 * 3600 + 12 * 60 + 40);
     assert_eq!(counts.duplicates, 0);
     assert_eq!(counts.dropped_paths, 0);
-    assert_eq!(counts.save_paths_deferred, 1);
+    assert_eq!(counts.backup_configs, 1);
     assert_eq!(counts.themes, 5);
     assert_eq!(counts.sgdb_key, SgdbKeyOutcome::Imported);
     assert!(counts.launch_configs_supported);
@@ -81,7 +81,7 @@ async fn an_ordinary_file_imports_games_with_unconfirmed_launch_configs_on_windo
     let summary = core.legacy().apply_at(plan, NOW).await.expect("apply");
     assert_eq!(summary.games.len(), 3);
     assert!(summary.skipped.is_empty());
-    assert_eq!(summary.save_paths_deferred, 1);
+    assert_eq!(summary.backup_configs_added, 1);
     assert_totals(&core, &summary).await;
 
     let starfall = game(&summary, "Starfall Odyssey");
@@ -182,7 +182,8 @@ async fn the_same_file_imported_twice_adds_nothing_the_second_time() {
             .all(|t| t.reason == ThemeSkipReason::NameTaken)
     );
     assert_eq!(second.sgdb_key, SgdbKeyOutcome::KeyExists);
-    assert_eq!(second.save_paths_deferred, 0);
+    assert_eq!(second.backup_configs_added, 0);
+    assert_eq!(second.backup_configs_already_set, 1);
     assert_eq!(
         core.games().list().await.expect("list").len(),
         first.games.len()

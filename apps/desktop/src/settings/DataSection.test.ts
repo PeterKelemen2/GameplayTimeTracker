@@ -250,13 +250,14 @@ describe('import of a GTT export', () => {
       ['Process matchers', '1', '0', '0', '0'],
       ['Sessions', '2', '0', '0', '0'],
       ['Themes', '0', '0', '0', '0'],
+      ['Save backup settings', '0', '0', '0', '0'],
     ])
-    // Launch configs ask on the first Play, and save paths are for a later version.
+    // Launch configs ask on the first Play; snapshots are never in a file.
     expect(content).toContain(
       '2 launch configs added or changed. GTT asks before it starts each one for the first time, so press Play once to confirm it.',
     )
     expect(content).toContain(
-      'Save backup settings are not in an export file yet. They come in a later version of GTT.',
+      'An export file holds the save backup settings, but never the snapshots themselves or the folder where GTT keeps them.',
     )
     expect(content).toContain('Imported games come without images.')
     expect(content).not.toContain('Deleted before the import')
@@ -269,7 +270,14 @@ describe('import of a GTT export', () => {
         outcome: 'imported',
         summary: importSummary({
           mode: 'replace',
-          deleted: { games: 5, launch_configs: 6, matchers: 7, sessions: 1, themes: 0 },
+          deleted: {
+            games: 5,
+            launch_configs: 6,
+            matchers: 7,
+            sessions: 1,
+            themes: 0,
+            games_kept_for_backups: 0,
+          },
         }),
       }),
     )
@@ -755,20 +763,39 @@ describe('import from Gameplay Time Tracker 2', () => {
 
   it('says what was left behind: save paths, the SFTP password, images and v2 itself', async () => {
     commands.legacyImportViaPicker.mockResolvedValue(
-      done(legacySummary({ save_paths_deferred: 4, remote_password_left_behind: true })),
+      done(
+        legacySummary({
+          backup_configs_added: 4,
+          backup_configs_already_set: 2,
+          backup_configs_dropped: [
+            { index: 3, name: 'Hades', reason: 'home' },
+            { index: 5, name: null, reason: 'windows_path' },
+          ],
+          remote_password_left_behind: true,
+        }),
+      ),
     )
     await open()
     await button(LEGACY).trigger('click')
     await flushPromises()
     const content = dataText()
     expect(content).toContain(
-      '4 games had a save folder in v2. Save backup settings come in a later version of GTT, and they are not imported now.',
+      '4 games got save backup settings from the save folders of v2. Where v2 copied saves to an SFTP server after a session, GTT now takes a local snapshot after a session instead.',
     )
+    expect(content).toContain('2 games had save backup settings in GTT already, and kept them.')
+    expect(content).toContain(
+      'The save backup settings of Hades were left out, because its save folder is your home folder, or a folder that holds it.',
+    )
+    expect(content).toContain(
+      'The save backup settings of Entry 6 (no usable name) were left out, because its save folder is a Windows path, which cannot be used on this system.',
+    )
+    expect(content).not.toContain('later version')
     expect(content).toContain(
       'v2 stored an SFTP password in its settings.json. GTT did not import it and does not change that file, so the password is still there.',
     )
     expect(content).toContain('The icons and hero images of v2 are not imported.')
-    expect(content).toContain('it did not uninstall v2')
+    expect(content).toContain('Version 2 has no installer: delete its folder')
+    expect(content).not.toContain('uninstall')
   })
 
   it('does not mention save paths or an SFTP password that were not there', async () => {

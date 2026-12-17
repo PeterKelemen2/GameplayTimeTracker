@@ -2,6 +2,7 @@
 // sentence here is the UI's own. Text that comes from a file (game and theme names) is never part of these words: the
 // templates show it as interpolated text only.
 import type {
+  ConfigDropReason,
   ImportKind,
   LegacySkipReason,
   NoSessionReason,
@@ -25,6 +26,7 @@ const KINDS: Record<ImportKind, readonly [one: string, many: string]> = {
   matcher: ['process matcher', 'process matchers'],
   session: ['session', 'sessions'],
   theme: ['theme', 'themes'],
+  backup_config: ['save backup setting', 'save backup settings'],
 }
 
 /** `3 sessions` for a kind of entry that an import counts. */
@@ -47,6 +49,26 @@ export const SKIP_REASONS: Record<SkipReason, string> = {
   longer_than_7_days: 'longer than 7 days',
   ends_in_future: 'the end is in the future',
   builtin_theme: 'the ID belongs to a built-in theme',
+  not_reviewed:
+    'it was not in the review that you approved, because your data changed while the review was open',
+}
+
+/** Why a save backup setting of an import was left out. Each fits after "left out because". */
+export const CONFIG_DROP_REASONS: Record<ConfigDropReason, string> = {
+  invalid_path:
+    'its save folder is not a plain absolute path on a local drive (or it holds characters that GTT cannot use)',
+  root: 'its save folder is the root of a drive',
+  home: 'its save folder is your home folder, or a folder that holds it',
+  user_folder: 'its save folder is a folder such as Documents, which holds much more than one game',
+  system_folder: 'its save folder is a system folder',
+  shared_folder: 'its save folder is a folder that many programs share',
+  wine_prefix:
+    'its save folder is a user folder of a Wine prefix, which holds much more than one game',
+  gtt_data: 'its save folder is the data or backups folder of GTT itself',
+  windows_path: 'its save folder is a Windows path, which cannot be used on this system',
+  invalid_value: 'one of its values in v2 is not valid',
+  not_reviewed:
+    'it was not in the review that you approved, because your data changed while the review was open',
 }
 
 /** What an imported theme repair means. The built-in value replaced the one in the file. */
@@ -83,6 +105,8 @@ export const PATH_ISSUES: Record<PathIssue, string> = {
   empty: 'v2 had no program path for it',
   invalid: 'its program path cannot be used (it is not a plain path to an .exe file on a drive)',
   invalid_arguments: 'its launch arguments cannot be used, so GTT left the launch config out',
+  not_reviewed:
+    'its program was not in the review that you approved, because your library changed while the review was open',
 }
 
 /** Why a v2 setting was not imported. */

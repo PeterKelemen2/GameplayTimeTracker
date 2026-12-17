@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// What a JSON import did (desktop.md § Export, import and database backup, ADR 0024): counts, what was skipped and
-// why, and the notes that matter after an import. Every sentence is the UI's own words for a code of the core. The
+// What a JSON import did (desktop.md § Export, import and database backup, ADR 0024, ADR 0031): counts, what was
+// skipped and why, the save backup settings that were left out, the games kept for their backups, and the notes that
+// matter after an import. Every sentence is the UI's own words for a code of the core. The
 // summary holds no name from the file, only the IDs' kinds and counts, and it is shown as text only.
 import { computed } from 'vue'
 import type { ImportKind, ImportSummary_Serialize as ImportSummary } from '../bindings'
 import SummaryBox from './SummaryBox.vue'
-import { count, countOf, SKIP_REASONS, THEME_REPAIRS } from './words'
+import { CONFIG_DROP_REASONS, count, countOf, SKIP_REASONS, THEME_REPAIRS } from './words'
 
 const props = defineProps<{ summary: ImportSummary; level: 2 | 3 | 4 }>()
 
@@ -15,6 +16,7 @@ const ROWS: readonly { kind: ImportKind; label: string }[] = [
   { kind: 'matcher', label: 'Process matchers' },
   { kind: 'session', label: 'Sessions' },
   { kind: 'theme', label: 'Themes' },
+  { kind: 'backup_config', label: 'Save backup settings' },
 ]
 
 const KEYS = {
@@ -23,6 +25,7 @@ const KEYS = {
   matcher: 'matchers',
   session: 'sessions',
   theme: 'themes',
+  backup_config: 'backup_configs',
 } as const satisfies Record<ImportKind, keyof ImportSummary>
 
 const rows = computed(() =>
@@ -48,6 +51,29 @@ const deleted = computed(() => {
   ]
   return `Deleted before the import: ${parts.join(', ')}.`
 })
+
+/** Games that a replace kept, hidden, because they have save snapshots. */
+const kept = computed(() => props.summary.deleted?.games_kept_for_backups ?? 0)
+const keptCleared = computed(() => props.summary.kept_for_backups.length)
+
+/** The save backup settings that were left out, grouped by reason. */
+const dropped = computed(() => {
+  const groups = new Map<string, number>()
+  for (const entry of props.summary.backup_configs_dropped) {
+    const reason =
+      CONFIG_DROP_REASONS[entry.reason] ?? 'of a reason that this version of GTT has no words for'
+    groups.set(reason, (groups.get(reason) ?? 0) + 1)
+  }
+  return [...groups.entries()].map(
+    ([reason, n]) => `${countOf(n, 'backup_config')} left out, because ${reason}.`,
+  )
+})
+const unlistedDropped = computed(() =>
+  Math.max(
+    0,
+    props.summary.backup_configs_dropped_total - props.summary.backup_configs_dropped.length,
+  ),
+)
 
 /** The skipped entries, grouped by kind and reason, in the order they first appear. */
 const skipped = computed(() => {
@@ -87,6 +113,15 @@ const launchNote = computed(() => {
   <SummaryBox title="Import finished" :level="level">
     <p role="status">{{ headline }}</p>
     <p v-if="deleted">{{ deleted }}</p>
+    <p v-if="kept > 0">
+      {{ count(kept, 'game was', 'games were') }} kept, hidden, because
+      {{ kept === 1 ? 'it has' : 'they have' }} save snapshots. Their snapshots and save backup
+      settings are still there.
+      <template v-if="keptCleared > 0">
+        {{ keptCleared }} of them lost {{ keptCleared === 1 ? 'its' : 'their' }} link to a Gameplay
+        Time Tracker 2 game or a SteamGridDB game, because a game of the file has it now.
+      </template>
+    </p>
 
     <table class="table">
       <caption class="visually-hidden">
@@ -118,6 +153,17 @@ const launchNote = computed(() => {
         <li v-for="line in skipped" :key="line">{{ line }}</li>
         <li v-if="unlisted > 0">
           {{ count(unlisted, 'more entry', 'more entries') }} skipped, not listed here.
+        </li>
+      </ul>
+    </div>
+
+    <div v-if="summary.backup_configs_dropped_total > 0">
+      <p class="part-title">Save backup settings left out</p>
+      <p>The games were imported without them. Choose their save folders on each game's page.</p>
+      <ul class="notes">
+        <li v-for="line in dropped" :key="line">{{ line }}</li>
+        <li v-if="unlistedDropped > 0">
+          {{ count(unlistedDropped, 'more setting', 'more settings') }} left out, not listed here.
         </li>
       </ul>
     </div>
@@ -154,7 +200,8 @@ const launchNote = computed(() => {
     <ul class="notes">
       <li>{{ launchNote }}</li>
       <li>
-        Save backup settings are not in an export file yet. They come in a later version of GTT.
+        An export file holds the save backup settings, but never the snapshots themselves or the
+        folder where GTT keeps them.
       </li>
       <li v-if="summary.games.new > 0">
         Imported games come without images. GTT gets them in the background, as for a new game.

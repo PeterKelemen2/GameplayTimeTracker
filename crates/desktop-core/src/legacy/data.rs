@@ -17,7 +17,9 @@
 //! other fields the importer reads must have v2's types when they are present: `lastPlay` an
 //! `int[3]` of non-negative integers, `lastPlayDate`, `arguments` and `localSavePath` strings
 //! (each may also be missing or `null`). Other fields are ignored without being read into memory:
-//! `iconPath` and `heroPath` are never looked at.
+//! `iconPath` and `heroPath` are never looked at. The three other save backup fields
+//! (`isRemoteSaveEnabled`, `remoteSaveAfterMinutes`, `retainSaveForDays`) are kept as text: a
+//! value of the wrong type drops only the entry's backup config ([ADR 0032]).
 //!
 //! **Minutes or seconds of 60 or more.** v2 never writes them, but they still have a meaning:
 //! `[1, 90, 0]` is 2.5 hours. They are accepted, and counted as what they say.
@@ -26,16 +28,21 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use super::{
     LegacyFailure, LegacySkipReason, MAX_ENTRIES, NoSessionReason, PathIssue, legacy_key,
     session_id,
 };
+use crate::backups::save_path::SavePathContext;
+use crate::backups::{MAX_KEEP_DAYS, MAX_MIN_SESSION_MINUTES};
 use crate::games::NewLaunchConfig;
 use crate::games::validate::{self, Platform};
 use crate::model::{LaunchKind, MatcherKind, Timestamp};
 use crate::sessions::{MANUAL_EARLIEST_START, MANUAL_MAX_DURATION_S};
+use crate::transfer::ConfigDropReason;
+use crate::transfer::review::check_imported_save_path;
 
 /// The most playtime of one entry: 100 000 hours, the cloud's limit for an offset
 /// ([sync.md § Sessions](../../../../docs/architecture/sync.md#sessions)). An entry above it is
@@ -62,6 +69,96 @@ pub(super) struct RawEntry {
     pub(super) arguments: Option<String>,
     #[serde(rename = "localSavePath", default)]
     pub(super) local_save_path: Option<String>,
+    #[serde(rename = "isRemoteSaveEnabled", default)]
+    pub(super) is_remote_save_enabled: Option<Box<RawValue>>,
+    #[serde(rename = "remoteSaveAfterMinutes", default)]
+    pub(super) remote_save_after_minutes: Option<Box<RawValue>>,
+    #[serde(rename = "retainSaveForDays", default)]
+    pub(super) retain_save_for_days: Option<Box<RawValue>>,
+}
+
+/// v2's defaults of the save backup fields (v2.0.0, `Entry.cs`).
+const V2_MIN_SESSION_MINUTES: i64 = 60;
+const V2_RETAIN_DAYS: i64 = 30;
+/// v2 itself set a `retainSaveForDays` below 7 to 7.
+const V2_MIN_RETAIN_DAYS: i64 = 7;
+
+/// The backup config an entry becomes ([ADR 0032] § Mapping).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlannedBackup {
+    /// `localSavePath`, trimmed, after the save path check.
+    pub(super) save_path: String,
+    /// `isRemoteSaveEnabled`: now a local auto snapshot.
+    pub(super) auto_enabled: bool,
+    /// `remoteSaveAfterMinutes`, clamped to 0–1440.
+    pub(super) min_session_minutes: i64,
+    /// `retainSaveForDays`, clamped to 7–3650.
+    pub(super) auto_keep_days: i64,
+}
+
+/// A whole number of a save backup field: `None` for a value that is no whole number. A number
+/// beyond `i64` counts as its sign's end: it is clamped anyway.
+fn whole_number(raw: &RawValue) -> Option<i64> {
+    serde_json::from_str::<i64>(raw.get()).ok().or_else(|| {
+        serde_json::from_str::<u64>(raw.get())
+            .ok()
+            .map(|_| i64::MAX)
+    })
+}
+
+/// The backup config of an entry ([ADR 0032] § Mapping): `None` when `localSavePath` is missing
+/// or blank, the reason when the config is dropped. Pure: the save path check works on the text,
+/// with the folders of `context`. With the Unix rules every path is dropped: v2's paths are
+/// Windows paths.
+///
+/// [ADR 0032]: ../../../../docs/decisions/0032-v2-import-re-run-fills-save-backup-settings.md
+pub(super) fn plan_backup(
+    entry: &RawEntry,
+    context: &SavePathContext,
+) -> Option<Result<PlannedBackup, ConfigDropReason>> {
+    let path = entry.local_save_path.as_deref()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    if context.known.platform != Platform::Windows {
+        return Some(Err(ConfigDropReason::WindowsPath));
+    }
+    let auto_enabled = match &entry.is_remote_save_enabled {
+        None => false,
+        Some(raw) => match serde_json::from_str::<bool>(raw.get()) {
+            Ok(on) => on,
+            Err(_) => return Some(Err(ConfigDropReason::InvalidValue)),
+        },
+    };
+    let number = |raw: &Option<Box<RawValue>>, missing: i64, min: i64, max: i64| match raw {
+        None => Some(missing),
+        Some(raw) => whole_number(raw).map(|n| n.clamp(min, max)),
+    };
+    let Some(min_session_minutes) = number(
+        &entry.remote_save_after_minutes,
+        V2_MIN_SESSION_MINUTES,
+        0,
+        MAX_MIN_SESSION_MINUTES,
+    ) else {
+        return Some(Err(ConfigDropReason::InvalidValue));
+    };
+    let Some(auto_keep_days) = number(
+        &entry.retain_save_for_days,
+        V2_RETAIN_DAYS,
+        V2_MIN_RETAIN_DAYS,
+        MAX_KEEP_DAYS,
+    ) else {
+        return Some(Err(ConfigDropReason::InvalidValue));
+    };
+    if let Err(reason) = check_imported_save_path(path, context) {
+        return Some(Err(reason));
+    }
+    Some(Ok(PlannedBackup {
+        save_path: path.to_owned(),
+        auto_enabled,
+        min_session_minutes,
+        auto_keep_days,
+    }))
 }
 
 /// Parses `data.json`. An empty file (or one with only white space) has no entries: v2 reads it
@@ -131,8 +228,9 @@ pub(super) struct PlannedGame {
     pub(super) exe_name: Option<String>,
     /// Why the entry has no launch config although the platform makes them.
     pub(super) path_issue: Option<PathIssue>,
-    /// v2 had a save path for it (`localSavePath`), which M4 imports.
-    pub(super) has_save_path: bool,
+    /// The backup config, or why it is dropped; `None` without a save path. Filled in by the
+    /// plan, which knows the folders of the save path check ([`plan_backup`]).
+    pub(super) backup: Option<Result<PlannedBackup, ConfigDropReason>>,
 }
 
 /// What an entry becomes: a game, or a reason to skip it.
@@ -202,10 +300,7 @@ pub(super) fn plan_entry(index: u32, entry: &RawEntry, rules: Rules<'_>) -> Entr
         target_key,
         exe_name: exe_name(&entry.exe_path),
         path_issue,
-        has_save_path: entry
-            .local_save_path
-            .as_deref()
-            .is_some_and(|path| !path.trim().is_empty()),
+        backup: None,
     }))
 }
 

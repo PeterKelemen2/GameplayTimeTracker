@@ -283,6 +283,7 @@ impl Core {
             themes.clone(),
             assets.clone(),
             db_backups.clone(),
+            data_folder.clone(),
         );
         let legacy = Legacy::new(
             pool.clone(),
@@ -293,6 +294,7 @@ impl Core {
             secrets.clone(),
             db_backups.clone(),
             assets.clone(),
+            data_folder.clone(),
         );
         let backups = Backups::new(
             pool.clone(),

@@ -3,7 +3,9 @@
 //! - `round_trip`: export, then import into another core
 //! - `merge` and `replace`: the two modes
 //! - `hostile`: files that must be refused, or whose bad entries must be skipped
+//! - `backups`: version 2, backup configs, the import review and the reviewed set
 
+mod backups;
 mod hostile;
 mod merge;
 mod replace;
@@ -208,9 +210,19 @@ pub(super) fn payload(error: &CoreError) -> ErrorPayload {
     ErrorPayload::from(error)
 }
 
+/// The context of the save path check in the tests: the Unix rules with the folders of
+/// [`review::test_known_folders`], whatever the platform.
+pub(super) fn context() -> crate::backups::save_path::SavePathContext {
+    crate::backups::save_path::SavePathContext {
+        known: review::test_known_folders(crate::games::validate::Platform::Unix),
+        data_folder: "/data/gtt".to_owned(),
+        backups_root: "/data/gtt/backups".to_owned(),
+    }
+}
+
 /// The check of the file alone, without a database.
 pub(super) fn checked(file: &Value) -> CoreResult<check::Checked> {
-    check::check(&bytes(file))
+    check::check(&bytes(file), &context())
 }
 
 /// The error of a file that the check refuses; fails if it passes.
@@ -430,7 +442,7 @@ fn the_confirmation_shows_counts_and_never_a_name() {
     let mut summary = ImportSummary::empty(ImportMode::Merge);
     summary.games.new = 3;
     summary.unconfirmed_launch_configs = 2;
-    let request = confirm_request(&summary);
+    let request = confirm_request(&summary, &Review::default());
     assert_eq!(request.title, "Import this file?");
     assert_eq!(request.approve, "Import");
     assert!(request.message.contains("Games: 3 new, 0 changed"));
@@ -442,7 +454,7 @@ fn the_confirmation_shows_counts_and_never_a_name() {
         "tracking.poll_interval_ms".to_owned(),
         "Program: /usr/bin/evil".to_owned(),
     ];
-    let request = confirm_request(&summary);
+    let request = confirm_request(&summary, &Review::default());
     assert!(request.message.contains("Settings: 2 change, 0 skipped"));
     assert!(
         request
@@ -468,7 +480,7 @@ fn the_confirmation_shows_counts_and_never_a_name() {
         sessions: 70,
         ..DeletedCounts::default()
     });
-    let request = confirm_request(&summary);
+    let request = confirm_request(&summary, &Review::default());
     assert_eq!(request.approve, "Replace");
     assert!(request.title.contains("Replace all data"));
     assert!(request.message.contains("ALL games, sessions"));

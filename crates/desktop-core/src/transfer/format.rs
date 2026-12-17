@@ -1,4 +1,5 @@
-//! The export format, version 1 ([ADR 0024]): the records of each array, as serde types.
+//! The export format, versions 1 ([ADR 0024]) and 2 ([ADR 0031]): the records of each array, as
+//! serde types. Version 2 is version 1 plus the entries of `backup_configs`.
 //!
 //! Each record refuses unknown fields, so a field this version does not know (a `confirmed_hash`,
 //! an `icon_path`, a secret) makes the whole file invalid instead of being dropped. The
@@ -6,6 +7,7 @@
 //! ([`Record`]), so that an error can name the field that failed without repeating its value.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -21,13 +23,17 @@ use uuid::Uuid;
 use super::check::{
     MAX_GAMES, MAX_LAUNCH_CONFIGS, MAX_PROCESSES, MAX_SESSIONS, MAX_SETTING_KEYS, MAX_THEMES,
 };
+use crate::backups::{KeepRule, MAX_GLOBS};
 use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
 
 /// The `format` of every export file.
 pub const FORMAT: &str = "gtt-export";
 
 /// The newest format version this build reads and the one it writes.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
+
+/// The most entries of `backup_configs` in a version 2 file: one for each game at most.
+pub(crate) const MAX_BACKUP_CONFIGS: usize = MAX_GAMES;
 
 /// A UUID in the one spelling the format allows: lower-case, hyphenated
 /// (`01890a5d-ac96-774b-bcce-b302099a8057`). Braces, upper case, a URN or the simple form are
@@ -155,6 +161,66 @@ record!(
     }
 );
 
+record!(
+    /// An entry of `backup_configs` (version 2): a game's save backup config, the columns of
+    /// `game_backup_config`. A glob list stops at entry [`MAX_GLOBS`] + 1, so a long list costs
+    /// no more than that.
+    BackupConfigV2 {
+        game_id: Id,
+        save_path: String,
+        include_globs: Option<Globs>,
+        exclude_globs: Option<Globs>,
+        auto_enabled: bool,
+        min_session_minutes: i64,
+        auto_keep_last: Option<i64>,
+        auto_keep_days: Option<i64>,
+        auto_keep_rule: KeepRule,
+        manual_keep_last: Option<i64>,
+        manual_keep_days: Option<i64>,
+        manual_keep_rule: KeepRule,
+        created_at: Timestamp,
+        updated_at: Option<Timestamp>,
+    }
+);
+
+/// A glob list of a backup config: at most [`MAX_GLOBS`] strings. Entry `MAX_GLOBS + 1` is an
+/// error at once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Globs(pub(crate) Vec<String>);
+
+impl Serialize for Globs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Globs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GlobsVisitor;
+
+        impl<'de> Visitor<'de> for GlobsVisitor {
+            type Value = Globs;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "an array of at most {MAX_GLOBS} strings")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Globs, A::Error> {
+                let mut globs = Vec::new();
+                while let Some(glob) = seq.next_element::<String>()? {
+                    if globs.len() == MAX_GLOBS {
+                        return Err(de::Error::custom("too many globs"));
+                    }
+                    globs.push(glob);
+                }
+                Ok(Globs(globs))
+            }
+        }
+
+        deserializer.deserialize_seq(GlobsVisitor)
+    }
+}
+
 /// The top-level fields, in file order.
 pub(crate) const TOP_FIELDS: &[&str] = &[
     "format",
@@ -170,11 +236,13 @@ pub(crate) const TOP_FIELDS: &[&str] = &[
     "settings",
 ];
 
-/// A version 1 file as the reader sees it first: the top level checked, each entry still text.
-/// Each array stops at its cap ([`Entries`]); `backup_configs` must be empty in version 1.
+/// A file as the reader sees it first: the top level checked, each entry still text. Each array
+/// stops at its cap ([`Entries`]). `BACKUP_MAX` is the cap of `backup_configs`: 0 for version 1,
+/// where it must be empty, and [`MAX_BACKUP_CONFIGS`] for version 2. Versions 1 and 2 have the
+/// same top-level fields.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawFileV1<'a> {
+pub(crate) struct RawFile<'a, const BACKUP_MAX: usize> {
     pub(crate) format: String,
     pub(crate) version: u64,
     pub(crate) exported_at: Timestamp,
@@ -187,9 +255,8 @@ pub(crate) struct RawFileV1<'a> {
     pub(crate) processes: Entries<'a, MAX_PROCESSES>,
     #[serde(borrow)]
     pub(crate) sessions: Entries<'a, MAX_SESSIONS>,
-    /// Read only to refuse an entry: its cap is 0.
-    #[serde(borrow, rename = "backup_configs")]
-    pub(crate) _backup_configs: Entries<'a, 0>,
+    #[serde(borrow)]
+    pub(crate) backup_configs: Entries<'a, BACKUP_MAX>,
     #[serde(borrow)]
     pub(crate) themes: Entries<'a, MAX_THEMES>,
     #[serde(borrow)]
@@ -340,9 +407,9 @@ impl<'de: 'a, 'a> Deserialize<'de> for Settings<'a> {
     }
 }
 
-/// A version 1 file as the export writes it.
+/// A version 2 file as the export writes it.
 #[derive(Debug, Serialize)]
-pub(crate) struct FileV1 {
+pub(crate) struct FileV2 {
     pub(crate) format: &'static str,
     pub(crate) version: u64,
     pub(crate) exported_at: Timestamp,
@@ -351,10 +418,7 @@ pub(crate) struct FileV1 {
     pub(crate) launch_configs: Vec<LaunchConfigV1>,
     pub(crate) processes: Vec<ProcessV1>,
     pub(crate) sessions: Vec<SessionV1>,
-    /// Always empty in version 1 ([ADR 0024]).
-    ///
-    /// [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
-    pub(crate) backup_configs: Vec<Value>,
+    pub(crate) backup_configs: Vec<BackupConfigV2>,
     pub(crate) themes: Vec<ThemeV1>,
     pub(crate) settings: BTreeMap<String, Value>,
 }
@@ -404,6 +468,22 @@ mod tests {
                        "game_id":"01890a5d-ac96-774b-bcce-b302099a8057",
                        "match_kind":"exe_name","value":"a.exe","extra":1}"#;
         assert!(serde_json::from_str::<ProcessV1>(text).is_err());
+    }
+
+    #[test]
+    fn a_glob_list_stops_at_its_cap() {
+        let at_cap = serde_json::to_string(&vec!["*.sav"; MAX_GLOBS]).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<Globs>(&at_cap)
+                .map(|g| g.0.len())
+                .ok(),
+            Some(MAX_GLOBS)
+        );
+        let over = serde_json::to_string(&vec!["*.sav"; MAX_GLOBS + 1]).unwrap_or_default();
+        assert!(serde_json::from_str::<Globs>(&over).is_err());
+        assert!(serde_json::from_str::<Globs>("[1]").is_err());
+        assert!(BackupConfigV2::field_parses("include_globs", "null"));
+        assert!(!BackupConfigV2::field_parses("auto_keep_rule", "\"xor\""));
     }
 
     #[test]

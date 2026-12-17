@@ -42,7 +42,7 @@ fn a_file_of_tiny_entries_costs_at_most_four_times_its_size_in_memory() {
     }
     text.push_str(r#"0],"backup_configs":[],"themes":[],"settings":{}}"#);
     let before = peak_rss_mib();
-    let error = check::check(text.as_bytes()).expect_err("over the session cap");
+    let error = check::check(text.as_bytes(), &context()).expect_err("over the session cap");
     let grown = peak_rss_mib().saturating_sub(before);
     assert_eq!(error.code(), "transfer.invalid_file");
     assert!(
@@ -64,7 +64,7 @@ fn a_huge_setting_value_costs_at_most_four_times_its_size_in_memory() {
     }
     text.push_str("[]]}}");
     let before = peak_rss_mib();
-    let error = check::check(text.as_bytes()).expect_err("not a layout");
+    let error = check::check(text.as_bytes(), &context()).expect_err("not a layout");
     let grown = peak_rss_mib().saturating_sub(before);
     assert_eq!(error.code(), "transfer.invalid_file");
     assert!(

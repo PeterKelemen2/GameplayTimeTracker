@@ -179,7 +179,7 @@ describe('Import…', () => {
       imported(
         legacySummary({
           games: [importedGame({ name: 'Hades', total_seconds: 3600 }), importedGame({ id: 'g2' })],
-          save_paths_deferred: 1,
+          backup_configs_added: 1,
           remote_password_left_behind: true,
         }),
         'deleted',
@@ -193,7 +193,7 @@ describe('Import…', () => {
     expect(statuses()).toEqual(['Imported 2 games, with 13 h 5 m of playtime in all.'])
     const content = text()
     expect(content).toContain('Import from Gameplay Time Tracker 2 finished')
-    expect(content).toContain('1 game had a save folder in v2.')
+    expect(content).toContain('1 game got save backup settings from the save folders of v2.')
     expect(content).toContain('v2 stored an SFTP password in its settings.json.')
     expect(content).toContain(
       'You deleted the shortcut that starts Gameplay Time Tracker 2 at login.',

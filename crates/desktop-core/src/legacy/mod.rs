@@ -6,10 +6,12 @@
 //! 1. **Plan** ([`Legacy::plan_detected`], [`Legacy::plan_picked`]). Reads `data.json` and
 //!    `settings.json` from the folder ([`files`]: regular files only, at most 16 MiB each),
 //!    checks the v2.0.0 format, and works out what each entry and setting becomes. It writes
-//!    nothing. [`LegacyPlan::counts`] has the numbers for the native confirmation.
+//!    nothing. [`LegacyPlan::confirm_text`] is the native import review ([ADR 0031]): the counts,
+//!    then the programs and save folders that the import adds.
 //! 2. **Apply** ([`Legacy::apply`]). Makes a pre-import database backup ([ADR 0026]), then writes
-//!    every game, launch config, matcher, session, theme and setting in one transaction, and sets
-//!    `legacy.imported_at`. The duplicate checks run again inside the transaction. After the
+//!    every game, launch config, matcher, session, backup config, theme and setting in one
+//!    transaction, and sets `legacy.imported_at`. The duplicate checks run again inside the
+//!    transaction, and a program or save folder that the review did not show is skipped. After the
 //!    commit it stores the SGDB key (only if none is stored yet), emits `games-changed`,
 //!    `settings-changed` and `theme-changed` as needed, and starts the asset pipeline for the new
 //!    games in the background.
@@ -20,9 +22,13 @@
 //! id is `UUIDv5(legacy_key, "last-session")`. The same file therefore gives the same ids on any
 //! PC, in any time zone.
 //!
-//! **What is never imported** in M3: save backup settings (M4, counted in the summary), image files
-//! and image paths, the SFTP remote and its password, and a launch config on Linux. Imported launch
-//! configs are never confirmed.
+//! **Save backup settings** ([ADR 0032]). An entry with a `localSavePath` gets a backup config,
+//! after the save path check. An entry whose `legacy_key` a game has already (an earlier import,
+//! also of a deleted game) creates nothing else: it only gives that game a backup config, and only
+//! when the game has none. So the import, run again after M3, fills the save backup settings.
+//!
+//! **What is never imported**: image files and image paths, the SFTP remote and its password, and
+//! on Linux a launch config or a save path. Imported launch configs are never confirmed.
 //!
 //! **Internal state.** `legacy.imported_at` and `legacy.offer_dismissed_at` live in
 //! `application_settings` as epoch milliseconds. They are not in the settings registry, so
@@ -31,12 +37,15 @@
 //! [ADR 0009]: ../../../docs/decisions/0009-legacy-import-v2-only-with-last-session.md
 //! [ADR 0026]: ../../../docs/decisions/0026-database-backup.md
 //! [ADR 0027]: ../../../docs/decisions/0027-v2-importer-in-m3.md
+//! [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0032]: ../../../docs/decisions/0032-v2-import-re-run-fills-save-backup-settings.md
 
 mod data;
 pub(crate) mod files;
 mod platform;
 mod settings_file;
 mod store;
+mod text;
 
 #[cfg(test)]
 mod tests;
@@ -60,6 +69,7 @@ pub use self::platform::{STARTUP_SHORTCUT_NAME, V2_FOLDER_NAME};
 use self::settings_file::PlannedSettings;
 pub use self::settings_file::wpf_to_css;
 use crate::assets::Assets;
+use crate::backups::save_path::KnownFolders;
 use crate::db;
 use crate::db_backup::DbBackups;
 use crate::error::{CoreError, CoreResult};
@@ -70,6 +80,8 @@ use crate::model::Timestamp;
 use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::themes::Themes;
+use crate::transfer::ConfigDropReason;
+use crate::transfer::review::{self, Review, ReviewEntry};
 
 /// The namespace of every `legacy_key` (legacy-import.md § Stable IDs). Fixed for good: changing it
 /// would make an import on another PC count the same playtime twice in the cloud.
@@ -231,6 +243,8 @@ pub enum PathIssue {
     /// `arguments` fail the checks of `launch_configs_create` (a line break, for example). The
     /// launch config is dropped rather than imported without them.
     InvalidArguments,
+    /// The program was not in the import review: the library changed while the review was open.
+    NotReviewed,
 }
 
 /// What happened to `settings.json`.
@@ -348,6 +362,16 @@ pub struct ImportedGame {
     pub matcher: bool,
 }
 
+/// A save backup config of v2 that was not imported. The game (new or already there) is
+/// imported without it. The name is shown only when it is a valid game name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LegacyDroppedConfig {
+    /// The entry's place in `data.json`, from 0.
+    pub index: u32,
+    pub name: Option<String>,
+    pub reason: ConfigDropReason,
+}
+
 /// What the import did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct LegacySummary {
@@ -355,8 +379,13 @@ pub struct LegacySummary {
     pub skipped: Vec<LegacySkippedEntry>,
     /// `false` on Linux: v2's paths are Windows paths, so no launch config was made.
     pub launch_configs_supported: bool,
-    /// Games that had a save path in v2. Save backup settings are imported in M4.
-    pub save_paths_deferred: u32,
+    /// Save backup configs added: to new games, and to games of an earlier import that had none.
+    /// `isRemoteSaveEnabled` became a local auto snapshot.
+    pub backup_configs_added: u32,
+    /// Games of an earlier import that have a backup config already: they keep their own.
+    pub backup_configs_already_set: u32,
+    /// Save backup configs that were dropped, each with its reason.
+    pub backup_configs_dropped: Vec<LegacyDroppedConfig>,
     pub settings_status: SettingsStatus,
     /// The new keys of the settings that were written.
     pub settings_imported: Vec<String>,
@@ -389,7 +418,13 @@ pub struct LegacyCounts {
     /// Games that will have no launch config because their path or arguments fail the checks.
     pub dropped_paths: u32,
     pub launch_configs_supported: bool,
-    pub save_paths_deferred: u32,
+    /// Save backup configs that will be added (to new games, and to imported games that have
+    /// none).
+    pub backup_configs: u32,
+    /// Imported games that have a backup config already, and keep it.
+    pub backup_configs_already_set: u32,
+    /// Save backup configs that will be dropped: their save path or a value fails the checks.
+    pub backup_configs_dropped: u32,
     pub settings_status: SettingsStatus,
     /// Settings that will be written.
     pub settings: u32,
@@ -421,6 +456,8 @@ pub struct LegacyDetection {
 /// The result of an import command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+// Returned once per import, straight to IPC: the size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum LegacyImportOutcome {
     /// The user confirmed, and the import ran.
     Imported {
@@ -441,6 +478,8 @@ pub struct LegacyPlan {
     settings_status: SettingsStatus,
     settings: Option<PlannedSettings>,
     counts: LegacyCounts,
+    /// The programs and save folders the import adds: the review, and the set the write checks.
+    review: Review,
 }
 
 impl fmt::Debug for LegacyPlan {
@@ -464,6 +503,14 @@ impl LegacyPlan {
     #[must_use]
     pub const fn source(&self) -> LegacySource {
         self.source
+    }
+
+    /// The title and text of the native import review ([ADR 0031]).
+    ///
+    /// [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+    #[must_use]
+    pub fn confirm_text(&self) -> (String, String) {
+        text::confirm_text(&self.counts, &self.review)
     }
 }
 
@@ -535,6 +582,8 @@ pub struct Legacy {
     secrets: Secrets,
     db_backups: DbBackups,
     assets: Assets,
+    /// GTT's data folder, for the save path check.
+    data_folder: PathBuf,
 }
 
 impl fmt::Debug for Legacy {
@@ -546,7 +595,7 @@ impl fmt::Debug for Legacy {
 impl Legacy {
     /// One handle per service it uses, as [`crate::Core`] builds them.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn new(
+    pub(crate) fn new(
         pool: SqlitePool,
         local_user_id: LocalUserId,
         events: EventBus,
@@ -555,6 +604,7 @@ impl Legacy {
         secrets: Secrets,
         db_backups: DbBackups,
         assets: Assets,
+        data_folder: PathBuf,
     ) -> Self {
         Self {
             pool,
@@ -565,6 +615,7 @@ impl Legacy {
             secrets,
             db_backups,
             assets,
+            data_folder,
         }
     }
 
@@ -679,12 +730,13 @@ impl Legacy {
         let folder = default_folder().ok_or(CoreError::Legacy {
             failure: LegacyFailure::NotFound,
         })?;
+        let known = review::known_folders_from_os().await?;
         self.plan_with(
             folder,
             LegacySource::DefaultLocation,
             &TimeZone::system(),
             self.sessions.wall_now(),
-            Platform::NATIVE,
+            known,
         )
         .await
     }
@@ -718,27 +770,34 @@ impl Legacy {
                 "The folder is a link: pick the folder it points to",
             ));
         }
+        let known = review::known_folders_from_os().await?;
         self.plan_with(
             folder.to_owned(),
             LegacySource::PickedFolder,
             &TimeZone::system(),
             self.sessions.wall_now(),
-            Platform::NATIVE,
+            known,
         )
         .await
     }
 
     /// The plan with every outside input given: the zone of a date without an offset, now, and
-    /// the platform whose rules decide about launch configs.
+    /// the known folders of the save path check, whose platform also decides about launch
+    /// configs and save paths.
     pub(crate) async fn plan_with(
         &self,
         folder: PathBuf,
         source: LegacySource,
         zone: &TimeZone,
         now: Timestamp,
-        platform: Platform,
+        known: KnownFolders,
     ) -> CoreResult<LegacyPlan> {
         tracing::debug!(folder = %folder.display(), "planning a v2 import");
+        let platform = known.platform;
+        let context = {
+            let mut conn = self.pool.acquire().await?;
+            review::save_path_context(&mut conn, &self.data_folder, known).await?
+        };
         let files = blocking(move || read_files(&folder)).await?;
         let entries = data::parse(&files.data)?;
         let rules = Rules {
@@ -750,7 +809,10 @@ impl Legacy {
         let mut skipped = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             match data::plan_entry(index(i), entry, rules) {
-                EntryPlan::Game(game) => games.push(*game),
+                EntryPlan::Game(mut game) => {
+                    game.backup = data::plan_backup(entry, &context);
+                    games.push(*game);
+                }
                 EntryPlan::Skipped {
                     index,
                     name,
@@ -787,25 +849,58 @@ impl Legacy {
                 skipped: 0,
                 dropped_paths: 0,
                 launch_configs_supported: platform == Platform::Windows,
-                save_paths_deferred: 0,
+                backup_configs: 0,
+                backup_configs_already_set: 0,
+                backup_configs_dropped: 0,
                 settings_status,
                 settings: 0,
                 themes: 0,
                 sgdb_key: SgdbKeyOutcome::None,
             },
+            review: Review::default(),
         };
-        plan.counts = self.preview(&plan).await?;
+        let (counts, review) = self.preview(&plan).await?;
+        plan.counts = counts;
+        plan.review = review;
         Ok(plan)
     }
 
-    /// The counts of `plan` against the database as it is now. Reads only.
-    async fn preview(&self, plan: &LegacyPlan) -> CoreResult<LegacyCounts> {
+    /// The counts and the review of `plan` against the database as it is now. Reads only.
+    async fn preview(&self, plan: &LegacyPlan) -> CoreResult<(LegacyCounts, Review)> {
         let mut conn = self.pool.acquire().await?;
         let mut duplicates = Duplicates::default();
         let mut counts = plan.counts;
+        let mut review = Review::default();
         counts.skipped = count(plan.skipped.len());
         for game in &plan.games {
-            if duplicates.reason(&mut conn, game).await?.is_some() {
+            let reason = duplicates.reason(&mut conn, game).await?;
+            let backup = match reason {
+                Some(LegacySkipReason::AlreadyImported) => {
+                    match store::game_by_legacy_key(&mut conn, game.legacy_key).await? {
+                        Some(existing) => {
+                            store::backup_action(&mut conn, game, Some(existing)).await?
+                        }
+                        None => BackupAction::None,
+                    }
+                }
+                Some(_) => BackupAction::None,
+                None => {
+                    if let Some(entry) = program_entry(game) {
+                        review.push(entry);
+                    }
+                    store::backup_action(&mut conn, game, None).await?
+                }
+            };
+            match backup {
+                BackupAction::None => {}
+                BackupAction::AlreadySet => counts.backup_configs_already_set += 1,
+                BackupAction::Dropped(_) => counts.backup_configs_dropped += 1,
+                BackupAction::Add(backup) => {
+                    counts.backup_configs += 1;
+                    review.push(save_folder_entry(game, backup));
+                }
+            }
+            if reason.is_some() {
                 counts.duplicates += 1;
                 continue;
             }
@@ -813,7 +908,6 @@ impl Legacy {
             counts.total_seconds = counts.total_seconds.saturating_add(game.total_seconds);
             counts.sessions += u32::from(game.session.is_some());
             counts.dropped_paths += u32::from(game.path_issue.is_some());
-            counts.save_paths_deferred += u32::from(game.has_save_path);
         }
         drop(conn);
         if let Some(settings) = &plan.settings {
@@ -829,7 +923,7 @@ impl Legacy {
                 },
             };
         }
-        Ok(counts)
+        Ok((counts, review))
     }
 
     /// Runs the import (after the user confirmed): see the module documentation. Starts the asset
@@ -862,6 +956,7 @@ impl Legacy {
             skipped,
             settings_status,
             settings,
+            review,
             ..
         } = plan;
         let (settings, sgdb_key) = match settings {
@@ -873,7 +968,7 @@ impl Legacy {
         };
         let user = self.local_user_id;
         let written = crate::games::write_tx(&self.pool, async |conn| {
-            store::write(conn, user, &games, settings.as_ref(), now).await
+            store::write(conn, user, &games, settings.as_ref(), &review, now).await
         })
         .await?;
 
@@ -882,7 +977,9 @@ impl Legacy {
         summary_skipped.extend(written.skipped);
         summary_skipped.sort_by_key(|entry| entry.index);
         let summary = LegacySummary {
-            save_paths_deferred: written.save_paths_deferred,
+            backup_configs_added: count(written.backup_configs.len()),
+            backup_configs_already_set: written.backup_configs_already_set,
+            backup_configs_dropped: written.backup_configs_dropped,
             games: written.games,
             skipped: summary_skipped,
             launch_configs_supported,
@@ -915,6 +1012,10 @@ impl Legacy {
             self.events.emit(SettingsChanged {
                 keys: summary.settings_imported.clone(),
             });
+        }
+        for game_id in &written.backup_configs {
+            self.events
+                .emit(crate::events::BackupsChanged { game_id: *game_id });
         }
         if written.pin_changed {
             self.themes.emit_changed().await;
@@ -966,6 +1067,39 @@ impl Legacy {
                 }
             }
         }
+    }
+}
+
+/// What the import does with an entry's backup config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackupAction<'a> {
+    /// The entry has no save path, or it is skipped for a reason other than its `legacy_key`.
+    None,
+    /// The game exists and has a config: it keeps its own.
+    AlreadySet,
+    /// The config is dropped.
+    Dropped(ConfigDropReason),
+    /// The config is added.
+    Add(&'a data::PlannedBackup),
+}
+
+/// The review entry of a new game's launch config, if it has one. The owner is the entry's
+/// `legacy_key`, the same in both passes.
+fn program_entry(game: &PlannedGame) -> Option<ReviewEntry> {
+    game.launch_config
+        .as_ref()
+        .map(|config| ReviewEntry::Program {
+            owner: game.legacy_key,
+            target: config.target.clone(),
+            arguments: config.launch_arguments.clone(),
+        })
+}
+
+/// The review entry of an entry's save folder.
+fn save_folder_entry(game: &PlannedGame, backup: &data::PlannedBackup) -> ReviewEntry {
+    ReviewEntry::SaveFolder {
+        owner: game.legacy_key,
+        path: backup.save_path.clone(),
     }
 }
 

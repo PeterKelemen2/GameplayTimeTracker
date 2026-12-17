@@ -134,7 +134,8 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
         Import the games, playtime, settings and themes of Gameplay Time Tracker 2.0.0. Choose the
         folder that holds its <code>data.json</code> and <code>settings.json</code>. On Windows, the
         picker starts where version 2 keeps them. GTT only reads the files, and asks you in a dialog
-        before it imports.
+        before it imports. Run it again for games that are already imported, and it adds their save
+        backup settings and nothing else.
       </p>
       <div class="form-actions">
         <button

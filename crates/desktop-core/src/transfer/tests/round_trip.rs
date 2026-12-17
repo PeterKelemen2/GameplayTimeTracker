@@ -281,7 +281,7 @@ async fn the_export_leaves_out_what_is_never_exported() {
     keys_sorted.sort_unstable();
     assert_eq!(keys_sorted, expected);
     assert_eq!(file["format"], "gtt-export");
-    assert_eq!(file["version"], 1);
+    assert_eq!(file["version"], 2);
     assert_eq!(file["backup_configs"], json!([]));
     let hades = file["games"]
         .as_array()

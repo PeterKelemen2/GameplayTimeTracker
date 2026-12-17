@@ -1306,7 +1306,10 @@ The v2 import asks one more question, on Windows only, after it has written: whe
     another import runs), or `null` (the picker was cancelled, or another native dialog is open). The summary has the
     counts per kind (new, changed, unchanged, skipped), the skipped entries with their reason (at most 100 listed),
     the settings that changed and the setting keys that were skipped (at most 20 listed), the theme repairs (at most
-    20 listed), and for replace what was deleted.
+    20 listed), and for replace what was deleted. It also counts the save backup configs (`backup_config` is a kind),
+    lists the dropped ones with their reason (at most 100), and for replace counts the games kept for their backups
+    and lists those that lost their `legacy_key` or `sgdb_id`. An entry that the second plan skips because the
+    review did not show it has the reason `not_reviewed`.
   - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
     `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
     `transfer.backup_failed`. Nothing is written in any of these cases.

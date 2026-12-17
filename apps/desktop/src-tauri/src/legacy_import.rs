@@ -3,8 +3,10 @@
 //! The core plans the import and writes it; this module asks the user in between, in native
 //! dialogs that the page can neither show nor answer:
 //!
-//! 1. The confirmation before anything is written. It shows counts only, never a name or a path
-//!    from the files, so nothing from the file can pose as a line of the dialog.
+//! 1. The import review before anything is written ([ADR 0031]): the core writes its text
+//!    ([`LegacyPlan::confirm_text`]): the counts, then each program and save folder that the
+//!    import adds. It never shows a game name, and every path in it passed checks that refuse
+//!    control and format characters, so nothing from the file can pose as a line of the dialog.
 //! 2. On Windows, after a successful import, the offer to delete v2's Startup shortcut. The core
 //!    finds it through the Known Folders API and deletes only a regular file of exactly that name;
 //!    the page cannot trigger this dialog on its own.
@@ -14,12 +16,11 @@
 //! over its dialogs. A command that cannot claim the slot is declined without a dialog.
 //!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 
 use desktop_core::Core;
 use desktop_core::error::CoreResult;
-use desktop_core::legacy::{
-    LegacyCounts, LegacyImportOutcome, LegacyPlan, SettingsStatus, SgdbKeyOutcome, ShortcutOutcome,
-};
+use desktop_core::legacy::{LegacyImportOutcome, LegacyPlan, ShortcutOutcome};
 use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -31,6 +32,12 @@ const CANCEL: &str = "Cancel";
 /// The labels of the Startup shortcut dialog. Only **Delete** deletes.
 const DELETE: &str = "Delete";
 const KEEP: &str = "Keep";
+
+/// The text of the Startup shortcut dialog. v2.0.0 shipped as an archive with no installer, so
+/// there is nothing to uninstall: its folder is deleted by hand.
+const SHORTCUT_TEXT: &str = "Gameplay Time Tracker 2 still starts at login through its shortcut \
+     in the Startup folder, next to this app. Delete the shortcut? Gameplay Time Tracker 2 itself \
+     stays where it is: it has no installer, so delete its folder when you no longer need it.";
 
 /// The title of the folder picker of `legacy_import_via_picker`.
 pub(crate) const PICKER_TITLE: &str = "Choose the Gameplay Time Tracker 2 folder";
@@ -44,7 +51,7 @@ pub(crate) async fn run(
     plan: LegacyPlan,
     _slot: &crate::picker::OpenGuard,
 ) -> CoreResult<LegacyImportOutcome> {
-    let (title, text) = confirmation_text(plan.counts());
+    let (title, text) = plan.confirm_text();
     if !ask(
         window,
         &title,
@@ -72,10 +79,7 @@ async fn offer_shortcut_delete(window: &WebviewWindow<Wry>) -> ShortcutOutcome {
     let Some(path) = desktop_core::legacy::old_startup_shortcut() else {
         return ShortcutOutcome::None;
     };
-    let text = "Gameplay Time Tracker 2 still starts at login through its shortcut in the \
-                Startup folder, next to this app. Delete the shortcut? Gameplay Time Tracker 2 \
-                itself stays installed; you can uninstall it in the system settings."
-        .to_owned();
+    let text = SHORTCUT_TEXT.to_owned();
     let delete = ask(
         window,
         "Delete the shortcut that starts Gameplay Time Tracker 2 at login?",
@@ -125,164 +129,13 @@ async fn ask(
     matches!(rx.await, Ok(MessageDialogResult::Custom(label)) if label == yes)
 }
 
-/// `H h M min` for a playtime in seconds.
-fn playtime(seconds: i64) -> String {
-    let minutes = seconds.max(0) / 60;
-    format!("{} h {} min", minutes / 60, minutes % 60)
-}
-
-/// The title and text of the confirmation: counts only.
-fn confirmation_text(counts: &LegacyCounts) -> (String, String) {
-    let mut lines = vec![
-        "Gameplay Time Tracker 2 data was found. This is what the import adds:".to_owned(),
-        String::new(),
-        format!(
-            "Games: {} (playtime {})",
-            counts.games,
-            playtime(counts.total_seconds)
-        ),
-        format!("Last sessions, added as sessions: {}", counts.sessions),
-    ];
-    if counts.duplicates > 0 {
-        lines.push(format!(
-            "Games already in the library, skipped: {}",
-            counts.duplicates
-        ));
-    }
-    if counts.skipped > 0 {
-        lines.push(format!(
-            "Entries that cannot be imported, skipped: {}",
-            counts.skipped
-        ));
-    }
-    if !counts.launch_configs_supported {
-        lines.push(
-            "Program paths are not imported on this system: they are Windows paths. The games \
-             are still tracked by their program's file name."
-                .to_owned(),
-        );
-    } else if counts.dropped_paths > 0 {
-        lines.push(format!(
-            "Games without a launch path, because the path or its arguments were refused: {}",
-            counts.dropped_paths
-        ));
-    }
-    if counts.save_paths_deferred > 0 {
-        lines.push(format!(
-            "Save backup settings are not imported yet (a later version adds them): {} games",
-            counts.save_paths_deferred
-        ));
-    }
-    lines.push(match counts.settings_status {
-        SettingsStatus::Imported => {
-            format!("Settings: {}, themes: {}", counts.settings, counts.themes)
-        }
-        SettingsStatus::Missing => {
-            "There is no settings.json: settings and themes are not imported.".to_owned()
-        }
-        SettingsStatus::Unsupported
-        | SettingsStatus::Damaged
-        | SettingsStatus::TooLarge
-        | SettingsStatus::Unreadable => {
-            "settings.json cannot be used: settings and themes are not imported.".to_owned()
-        }
-    });
-    match counts.sgdb_key {
-        SgdbKeyOutcome::None => {}
-        SgdbKeyOutcome::Imported => lines.push("The SteamGridDB API key is saved.".to_owned()),
-        SgdbKeyOutcome::KeyExists => lines
-            .push("The SteamGridDB API key is not imported: a key is already saved.".to_owned()),
-        SgdbKeyOutcome::Refused => lines.push(
-            "The SteamGridDB API key in the file is not valid, so it is not imported.".to_owned(),
-        ),
-        SgdbKeyOutcome::Failed => lines.push(
-            "The SteamGridDB API key cannot be imported: the system keyring did not answer."
-                .to_owned(),
-        ),
-    }
-    lines.push(String::new());
-    lines.push(
-        "A backup of the database is made first. The old files are not changed. Each imported \
-         program asks once before it starts the first time."
-            .to_owned(),
-    );
-    (
-        "Import Gameplay Time Tracker 2 data?".to_owned(),
-        lines.join("\n"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn counts() -> LegacyCounts {
-        LegacyCounts {
-            games: 12,
-            total_seconds: 100 * 3600 + 5 * 60 + 59,
-            sessions: 10,
-            duplicates: 0,
-            skipped: 0,
-            dropped_paths: 0,
-            launch_configs_supported: true,
-            save_paths_deferred: 0,
-            settings_status: SettingsStatus::Imported,
-            settings: 4,
-            themes: 3,
-            sgdb_key: SgdbKeyOutcome::None,
-        }
-    }
-
     #[test]
-    fn the_confirmation_shows_the_counts() {
-        let (title, text) = confirmation_text(&counts());
-        assert_eq!(title, "Import Gameplay Time Tracker 2 data?");
-        let lines: Vec<&str> = text.lines().collect();
-        assert!(
-            lines.contains(&"Games: 12 (playtime 100 h 5 min)"),
-            "{text}"
-        );
-        assert!(lines.contains(&"Last sessions, added as sessions: 10"));
-        assert!(lines.contains(&"Settings: 4, themes: 3"));
-        assert!(!text.contains("skipped"));
-        assert!(!text.contains("SteamGridDB"));
-    }
-
-    #[test]
-    fn the_confirmation_names_what_is_skipped_or_left_out() {
-        let mut c = counts();
-        c.duplicates = 2;
-        c.skipped = 1;
-        c.dropped_paths = 3;
-        c.save_paths_deferred = 4;
-        c.sgdb_key = SgdbKeyOutcome::KeyExists;
-        c.settings_status = SettingsStatus::Unsupported;
-        let (_, text) = confirmation_text(&c);
-        assert!(
-            text.contains("already in the library, skipped: 2"),
-            "{text}"
-        );
-        assert!(text.contains("cannot be imported, skipped: 1"));
-        assert!(text.contains("arguments were refused: 3"));
-        assert!(text.contains("(a later version adds them): 4 games"));
-        assert!(text.contains("a key is already saved"));
-        assert!(text.contains("settings.json cannot be used"));
-    }
-
-    #[test]
-    fn on_linux_the_confirmation_says_no_paths_are_imported() {
-        let mut c = counts();
-        c.launch_configs_supported = false;
-        c.dropped_paths = 0;
-        let (_, text) = confirmation_text(&c);
-        assert!(text.contains("Program paths are not imported on this system"));
-    }
-
-    #[test]
-    fn playtime_is_hours_and_minutes() {
-        assert_eq!(playtime(0), "0 h 0 min");
-        assert_eq!(playtime(3599), "0 h 59 min");
-        assert_eq!(playtime(360_000_000), "100000 h 0 min");
-        assert_eq!(playtime(-5), "0 h 0 min");
+    fn the_shortcut_text_does_not_send_the_user_to_an_uninstaller() {
+        assert!(!SHORTCUT_TEXT.contains("uninstall"));
+        assert!(SHORTCUT_TEXT.contains("delete its folder"));
     }
 }

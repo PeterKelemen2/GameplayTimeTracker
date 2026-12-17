@@ -1,11 +1,20 @@
 //! The plan of an import: what merge or replace does with a checked file and the database as it
 //! is, without writing ([ADR 0024] § Merge, § Replace).
 //!
-//! The plan runs twice: in a read transaction for the counts of the native confirmation, and
-//! again inside the write transaction, where its result is applied. The database can change
-//! while the dialog is open, so the second plan is the one that counts.
+//! The plan runs twice: in a read transaction for the import review, and again inside the write
+//! transaction, where its result is applied. The database can change while the dialog is open,
+//! so the second plan is the one that counts. The second plan gets the [`Review`] of the first,
+//! and skips every program, address or save path that it would add or change and that is not in
+//! it ([ADR 0031]).
+//!
+//! **Replace and save snapshots** ([ADR 0028] § Deleted games and the replace import). A game
+//! that has a snapshot cannot be hard-deleted. When the file does not have its ID, it stays as a
+//! soft-deleted game with its config and snapshots, and loses its `legacy_key` or `sgdb_id` when a
+//! game of the file has it. When the file has its ID, the file's row replaces it as for any game.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+//! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -14,20 +23,22 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use super::check::{
-    At, Checked, CheckedConfig, CheckedGame, CheckedMatcher, CheckedSession, CheckedTheme,
-    invalid_at,
+    At, Checked, CheckedBackupConfig, CheckedConfig, CheckedGame, CheckedMatcher, CheckedSession,
+    CheckedTheme, invalid_at,
 };
+use super::review::{Review, ReviewEntry};
 use super::{
-    DeletedCounts, ImportCounts, ImportKind, ImportMode, ImportSummary, MAX_LISTED, SkipReason,
-    SkippedEntry, ThemeRepair,
+    DeletedCounts, DroppedConfig, ImportCounts, ImportKind, ImportMode, ImportSummary,
+    KeptForBackups, MAX_LISTED, SkipReason, SkippedEntry, ThemeRepair,
 };
+use crate::backups::BackupConfig;
 use crate::error::{CoreError, CoreResult};
 use crate::games::{
     LaunchConfig, MAX_CMDLINE_MATCHERS, MAX_LAUNCH_CONFIGS_PER_GAME, MAX_MATCHERS_PER_GAME,
     validate,
 };
 use crate::ids::{GameId, LaunchConfigId, LocalUserId, MatcherId, SessionId, ThemeProfileId};
-use crate::model::{MatcherKind, Timestamp};
+use crate::model::{LaunchKind, MatcherKind, Timestamp};
 use crate::sessions::{MANUAL_EARLIEST_START, MANUAL_MAX_DURATION_S};
 use crate::settings::{self, REGISTRY, STARTUP_LAUNCH_ON_LOGIN, SettingDef, SettingScope};
 use crate::themes::{self, DARK_ID, LIGHT_ID, MAX_CUSTOM_THEMES, MAX_THEME_NAME_CHARS};
@@ -38,8 +49,11 @@ use crate::tracker::UnwrittenSession;
 pub(crate) struct Plan<'a> {
     pub(crate) summary: ImportSummary,
     pub(crate) mode: ImportMode,
-    /// Replace: every game in the database before the import, deleted with all it has.
+    /// Replace: every game in the database before the import that is deleted with all it has,
+    /// or whose row the file replaces. Their image folders are removed after the commit.
     pub(crate) deleted_games: Vec<GameId>,
+    /// Replace: the games kept as soft-deleted games for their snapshots, with what they lose.
+    pub(crate) kept_games: Vec<KeptForBackups>,
     pub(crate) game_inserts: Vec<&'a CheckedGame>,
     pub(crate) game_updates: Vec<&'a CheckedGame>,
     pub(crate) config_inserts: Vec<&'a CheckedConfig>,
@@ -50,6 +64,8 @@ pub(crate) struct Plan<'a> {
     /// against the state the ones before it leave.
     pub(crate) matchers: Vec<(&'a CheckedMatcher, bool)>,
     pub(crate) session_inserts: Vec<&'a CheckedSession>,
+    /// Backup configs to insert, or to write over the game's config.
+    pub(crate) backup_configs: Vec<&'a CheckedBackupConfig>,
     /// With the name each gets: a number is added when another theme has the name.
     pub(crate) theme_inserts: Vec<(&'a CheckedTheme, String)>,
     pub(crate) theme_updates: Vec<(&'a CheckedTheme, String)>,
@@ -57,6 +73,8 @@ pub(crate) struct Plan<'a> {
     pub(crate) settings: Vec<(&'static SettingDef, &'a Value)>,
     /// Every game whose row, configs, matchers or sessions the import changes.
     pub(crate) touched: BTreeSet<GameId>,
+    /// The programs, addresses and save paths that the import adds or changes.
+    pub(crate) review: Review,
 }
 
 /// A game row as the plan compares it.
@@ -122,8 +140,50 @@ impl Tally {
             ImportKind::Matcher => &mut self.summary.matchers,
             ImportKind::Session => &mut self.summary.sessions,
             ImportKind::Theme => &mut self.summary.themes,
+            ImportKind::BackupConfig => &mut self.summary.backup_configs,
         }
     }
+}
+
+/// Whether a launch config adds or changes a program or an address: it is new, or its kind, its
+/// target or (for a program) its arguments differ.
+fn changes_what_runs(db: Option<&LaunchConfig>, config: &CheckedConfig) -> bool {
+    db.is_none_or(|db| {
+        db.kind != config.kind
+            || db.target != config.target
+            || (config.kind == LaunchKind::Executable
+                && db.launch_arguments != config.launch_arguments)
+    })
+}
+
+/// The review entry of a launch config.
+fn review_entry(config: &CheckedConfig) -> ReviewEntry {
+    match config.kind {
+        LaunchKind::Executable => ReviewEntry::Program {
+            owner: config.id.as_uuid(),
+            target: config.target.clone(),
+            arguments: config.launch_arguments.clone(),
+        },
+        LaunchKind::Uri => ReviewEntry::Address {
+            owner: config.id.as_uuid(),
+            uri: config.target.clone(),
+        },
+    }
+}
+
+/// Whether two backup configs hold the same values. The timestamps are not compared.
+fn same_backup_config(a: &BackupConfig, b: &BackupConfig) -> bool {
+    a.save_path == b.save_path
+        && a.include_globs == b.include_globs
+        && a.exclude_globs == b.exclude_globs
+        && a.auto_enabled == b.auto_enabled
+        && a.min_session_minutes == b.min_session_minutes
+        && a.auto_keep_last == b.auto_keep_last
+        && a.auto_keep_days == b.auto_keep_days
+        && a.auto_keep_rule == b.auto_keep_rule
+        && a.manual_keep_last == b.manual_keep_last
+        && a.manual_keep_days == b.manual_keep_days
+        && a.manual_keep_rule == b.manual_keep_rule
 }
 
 /// Why a session is out of bounds, if it is: the cloud's bounds, and no end after `now`. The
@@ -170,7 +230,9 @@ fn count(value: usize) -> u32 {
 }
 
 /// Plans the import of `checked` in `mode`. `now` and `unwritten` come from the sessions
-/// service, read under the tracker's lock.
+/// service, read under the tracker's lock. `reviewed` is `None` for the plan of the review, and
+/// the review of that plan for the plan that is written: then a program, address or save path
+/// that is not in it is skipped (`not_reviewed`).
 ///
 /// # Errors
 ///
@@ -187,6 +249,7 @@ pub(crate) async fn plan<'a>(
     mode: ImportMode,
     now: Timestamp,
     unwritten: &[UnwrittenSession],
+    reviewed: Option<&Review>,
 ) -> CoreResult<Plan<'a>> {
     let replace = mode == ImportMode::Replace;
     let mut tally = Tally {
@@ -196,6 +259,7 @@ pub(crate) async fn plan<'a>(
         summary: ImportSummary::empty(mode),
         mode,
         deleted_games: Vec::new(),
+        kept_games: Vec::new(),
         game_inserts: Vec::new(),
         game_updates: Vec::new(),
         config_inserts: Vec::new(),
@@ -203,11 +267,15 @@ pub(crate) async fn plan<'a>(
         defaults: Vec::new(),
         matchers: Vec::new(),
         session_inserts: Vec::new(),
+        backup_configs: Vec::new(),
         theme_inserts: Vec::new(),
         theme_updates: Vec::new(),
         settings: Vec::new(),
         touched: BTreeSet::new(),
+        review: Review::default(),
     };
+    // Replace: the games that have snapshots, which are not hard-deleted.
+    let mut with_snapshots: Vec<DbGame> = Vec::new();
 
     if replace {
         let running: bool =
@@ -220,6 +288,12 @@ pub(crate) async fn plan<'a>(
         plan.deleted_games = sqlx::query_scalar("SELECT id FROM game ORDER BY id")
             .fetch_all(&mut *conn)
             .await?;
+        with_snapshots = sqlx::query_as(
+            "SELECT id, name, sgdb_id, imported_seconds, legacy_key, is_deleted FROM game
+             WHERE id IN (SELECT game_id FROM backup_snapshot) ORDER BY id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
         let (games, launch_configs, matchers, sessions, themes): (i64, i64, i64, i64, i64) =
             sqlx::query_as(
                 "SELECT (SELECT count(*) FROM game),
@@ -239,6 +313,7 @@ pub(crate) async fn plan<'a>(
             matchers: as_u32(matchers),
             sessions: as_u32(sessions),
             themes: as_u32(themes),
+            games_kept_for_backups: 0,
         });
     }
 
@@ -308,6 +383,37 @@ pub(crate) async fn plan<'a>(
         .map(|g| g.id)
         .filter(|id| !skipped_games.contains(id))
         .collect();
+    if replace {
+        // A game with snapshots that the file does not have stays, soft-deleted; it gives up a
+        // `legacy_key` or an SGDB ID that a game of the file claims.
+        let imported = || checked.games.iter().filter(|g| file_games.contains(&g.id));
+        let file_keys: HashSet<Uuid> = imported().filter_map(|g| g.legacy_key).collect();
+        let file_sgdb: HashSet<i64> = imported().filter_map(|g| g.sgdb_id).collect();
+        for game in &with_snapshots {
+            if file_games.contains(&game.id) {
+                continue;
+            }
+            plan.kept_games.push(KeptForBackups {
+                game_id: game.id,
+                legacy_key_cleared: game.legacy_key.is_some_and(|k| file_keys.contains(&k)),
+                sgdb_id_cleared: game.sgdb_id.is_some_and(|s| file_sgdb.contains(&s)),
+            });
+            plan.touched.insert(game.id);
+        }
+        let kept: HashSet<GameId> = plan.kept_games.iter().map(|k| k.game_id).collect();
+        plan.deleted_games.retain(|id| !kept.contains(id));
+        if let Some(deleted) = &mut tally.summary.deleted {
+            deleted.games = count(plan.deleted_games.len());
+            deleted.games_kept_for_backups = count(plan.kept_games.len());
+        }
+        tally.summary.kept_for_backups = plan
+            .kept_games
+            .iter()
+            .filter(|k| k.legacy_key_cleared || k.sgdb_id_cleared)
+            .take(MAX_LISTED)
+            .copied()
+            .collect();
+    }
     // A reference: a game of the file that is imported, or a game of the database (merge).
     // `None` means "skip with its game"; an unknown game refuses the file.
     let resolve = |game_id: GameId, at: At<'_>| -> CoreResult<bool> {
@@ -353,11 +459,20 @@ pub(crate) async fn plan<'a>(
             tally.skip(ImportKind::LaunchConfig, id, SkipReason::GameSkipped);
             continue;
         }
-        match db_configs.get(&config.id) {
-            Some(db) if db.game_id != config.game_id => {
-                tally.skip(ImportKind::LaunchConfig, id, SkipReason::OtherGame);
+        let existing = db_configs.get(&config.id);
+        if existing.is_some_and(|db| db.game_id != config.game_id) {
+            tally.skip(ImportKind::LaunchConfig, id, SkipReason::OtherGame);
+            continue;
+        }
+        if changes_what_runs(existing, config) {
+            let entry = review_entry(config);
+            if reviewed.is_some_and(|reviewed| !reviewed.contains(&entry)) {
+                tally.skip(ImportKind::LaunchConfig, id, SkipReason::NotReviewed);
                 continue;
             }
+            plan.review.push(entry);
+        }
+        match existing {
             Some(db)
                 if db.name == config.name
                     && db.kind == config.kind
@@ -528,6 +643,68 @@ pub(crate) async fn plan<'a>(
         tally.summary.sessions.new += 1;
         plan.session_inserts.push(session);
         plan.touched.insert(session.game_id);
+    }
+
+    // Backup configs, matched by game. In replace mode the file decides every config of its
+    // games. A dropped config is listed; it still needs a game that exists.
+    for dropped in &checked.dropped_backup_configs {
+        let at = At::entry("backup_configs", dropped.index);
+        if !resolve(dropped.game_id, at)? {
+            tally.skip(
+                ImportKind::BackupConfig,
+                dropped.game_id.as_uuid(),
+                SkipReason::GameSkipped,
+            );
+            continue;
+        }
+        tally.summary.backup_configs_dropped_total += 1;
+        if tally.summary.backup_configs_dropped.len() < MAX_LISTED {
+            tally.summary.backup_configs_dropped.push(DroppedConfig {
+                game_id: dropped.game_id,
+                reason: dropped.reason,
+            });
+        }
+    }
+    for entry in &checked.backup_configs {
+        let at = At::entry("backup_configs", entry.index);
+        let config = &entry.config;
+        let id = config.game_id.as_uuid();
+        if !resolve(config.game_id, at)? {
+            tally.skip(ImportKind::BackupConfig, id, SkipReason::GameSkipped);
+            continue;
+        }
+        let existing = if replace {
+            None
+        } else {
+            crate::backups::load_config(&mut *conn, config.game_id).await?
+        };
+        if existing
+            .as_ref()
+            .is_none_or(|db| db.save_path != config.save_path)
+        {
+            let review_entry = ReviewEntry::SaveFolder {
+                owner: id,
+                path: config.save_path.clone(),
+            };
+            if reviewed.is_some_and(|reviewed| !reviewed.contains(&review_entry)) {
+                tally.skip(ImportKind::BackupConfig, id, SkipReason::NotReviewed);
+                continue;
+            }
+            plan.review.push(review_entry);
+        }
+        match existing {
+            Some(db) if same_backup_config(&db, config) => {
+                tally.summary.backup_configs.unchanged += 1;
+            }
+            Some(_) => {
+                tally.summary.backup_configs.changed += 1;
+                plan.backup_configs.push(entry);
+            }
+            None => {
+                tally.summary.backup_configs.new += 1;
+                plan.backup_configs.push(entry);
+            }
+        }
     }
 
     // Themes. In replace mode only the built-in ones stay.

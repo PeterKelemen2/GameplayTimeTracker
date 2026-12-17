@@ -5,8 +5,11 @@
 //!   `target_key` is computed here, as `launch_configs_create` does.
 //! - Imported games get no image paths and no `icon_source`; an updated game keeps its own.
 //! - Imported sessions get `last_activity_at = ended_at`, and belong to the local user.
+//! - A replace never hard-deletes a game that has snapshots ([ADR 0028]): it is kept as a
+//!   soft-deleted game, or the file's row replaces its row.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+//! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
 use sqlx::SqliteConnection;
 
@@ -26,11 +29,22 @@ fn target_key(kind: LaunchKind, target: &str) -> Option<String> {
     }
 }
 
-/// Deletes what a replace import replaces: every game with its sessions, launch configs and
-/// matchers, every custom theme of the user, and the rows of the exported settings. Keeps the
-/// local user, the built-in themes, `startup.launch_on_login`, the internal state and the
-/// secrets (which are not in the database).
-async fn delete_for_replace(conn: &mut SqliteConnection, user: LocalUserId) -> CoreResult<()> {
+/// Deletes what a replace import replaces: every game with its sessions, launch configs,
+/// matchers and backup config, every custom theme of the user, and the rows of the exported
+/// settings. Keeps the local user, the built-in themes, `startup.launch_on_login`, the internal
+/// state and the secrets (which are not in the database).
+///
+/// A game with snapshots is not deleted (`backup_snapshot.game_id` is ON DELETE RESTRICT). Its
+/// sessions, launch configs and matchers go as for any game. When the file does not have it, it
+/// becomes a soft-deleted game with its config, and gives up a `legacy_key` or SGDB ID that a game
+/// of the file claims. When the file has it, its config goes, and the insert writes the file's
+/// row over it.
+async fn delete_for_replace(
+    conn: &mut SqliteConnection,
+    user: LocalUserId,
+    plan: &Plan<'_>,
+    now: Timestamp,
+) -> CoreResult<()> {
     // Sessions first: `game_session.game_id` is ON DELETE RESTRICT.
     sqlx::query("DELETE FROM game_session")
         .execute(&mut *conn)
@@ -41,7 +55,32 @@ async fn delete_for_replace(conn: &mut SqliteConnection, user: LocalUserId) -> C
     sqlx::query("DELETE FROM game_processes")
         .execute(&mut *conn)
         .await?;
-    sqlx::query("DELETE FROM game").execute(&mut *conn).await?;
+    // The file decides the config of each of its games (a game with snapshots stays).
+    for game in &plan.game_inserts {
+        sqlx::query("DELETE FROM game_backup_config WHERE game_id = ?1")
+            .bind(game.id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // The configs of the other games go with them (ON DELETE CASCADE).
+    sqlx::query("DELETE FROM game WHERE id NOT IN (SELECT game_id FROM backup_snapshot)")
+        .execute(&mut *conn)
+        .await?;
+    // Before the inserts: `legacy_key` and `sgdb_id` are unique.
+    for kept in &plan.kept_games {
+        sqlx::query(
+            "UPDATE game SET is_deleted = 1, updated_at = ?2,
+                             legacy_key = CASE WHEN ?3 THEN NULL ELSE legacy_key END,
+                             sgdb_id = CASE WHEN ?4 THEN NULL ELSE sgdb_id END
+             WHERE id = ?1",
+        )
+        .bind(kept.game_id)
+        .bind(now)
+        .bind(kept.legacy_key_cleared)
+        .bind(kept.sgdb_id_cleared)
+        .execute(&mut *conn)
+        .await?;
+    }
     // The foreign key sets the active theme to NULL (System mode) if it was one of these.
     sqlx::query("DELETE FROM theme_profile WHERE local_user_id = ?1 AND is_builtin = 0")
         .bind(user)
@@ -85,14 +124,22 @@ pub(crate) async fn apply(
             .await?
             .flatten();
     if plan.mode == ImportMode::Replace {
-        delete_for_replace(conn, user).await?;
+        delete_for_replace(conn, user, plan, now).await?;
     }
 
     for game in &plan.game_inserts {
+        // In a replace, a game kept for its snapshots can have the ID: the file's row replaces
+        // its row, with no image paths, as for a new game.
         sqlx::query(
             "INSERT INTO game (id, name, sgdb_id, imported_seconds, legacy_key, is_deleted,
                                added_by_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (id) DO UPDATE SET
+                 name = excluded.name, sgdb_id = excluded.sgdb_id,
+                 imported_seconds = excluded.imported_seconds, legacy_key = excluded.legacy_key,
+                 is_deleted = excluded.is_deleted, added_by_id = excluded.added_by_id,
+                 created_at = excluded.created_at, updated_at = excluded.updated_at,
+                 icon_path = NULL, hero_path = NULL, icon_source = NULL",
         )
         .bind(game.id)
         .bind(&game.name)
@@ -225,6 +272,55 @@ pub(crate) async fn apply(
         .bind(session.visibility)
         .bind(session.created_at)
         .bind(session.updated_at)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    // Backup configs: the file wins for every field, the timestamps too.
+    for entry in &plan.backup_configs {
+        let config = &entry.config;
+        let globs = |globs: Option<&Vec<String>>| {
+            globs.map(serde_json::to_string).transpose().map_err(|e| {
+                crate::error::CoreError::Internal {
+                    detail: e.to_string(),
+                }
+            })
+        };
+        sqlx::query(
+            "INSERT INTO game_backup_config (game_id, save_path, include_globs, exclude_globs,
+                 auto_enabled, min_session_minutes, auto_keep_last, auto_keep_days,
+                 auto_keep_rule, manual_keep_last, manual_keep_days, manual_keep_rule,
+                 created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT (game_id) DO UPDATE SET
+                 save_path = excluded.save_path,
+                 include_globs = excluded.include_globs,
+                 exclude_globs = excluded.exclude_globs,
+                 auto_enabled = excluded.auto_enabled,
+                 min_session_minutes = excluded.min_session_minutes,
+                 auto_keep_last = excluded.auto_keep_last,
+                 auto_keep_days = excluded.auto_keep_days,
+                 auto_keep_rule = excluded.auto_keep_rule,
+                 manual_keep_last = excluded.manual_keep_last,
+                 manual_keep_days = excluded.manual_keep_days,
+                 manual_keep_rule = excluded.manual_keep_rule,
+                 created_at = excluded.created_at,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(config.game_id)
+        .bind(&config.save_path)
+        .bind(globs(config.include_globs.as_ref())?)
+        .bind(globs(config.exclude_globs.as_ref())?)
+        .bind(config.auto_enabled)
+        .bind(config.min_session_minutes)
+        .bind(config.auto_keep_last)
+        .bind(config.auto_keep_days)
+        .bind(config.auto_keep_rule.as_str())
+        .bind(config.manual_keep_last)
+        .bind(config.manual_keep_days)
+        .bind(config.manual_keep_rule.as_str())
+        .bind(config.created_at)
+        .bind(config.updated_at)
         .execute(&mut *conn)
         .await?;
     }

@@ -1,14 +1,20 @@
-//! The text of the native import confirmation ([ADR 0024] § Confirmation and backup).
+//! The text of the native import review ([ADR 0024] § Confirmation and backup, [ADR 0031] § The
+//! import review).
 //!
-//! The text holds counts and fixed words only: no game, config or theme name, no path, no URI.
-//! A hostile file therefore cannot put a line of its own into the dialog, reorder its text or
-//! push the real counts out of view. The settings that change are named by their registry key
-//! (`data.backup_db_on_exit`): each key is looked up in the fixed registry and the registry's own
-//! text is shown, so a file can turn off a backup or slow tracking only in plain view. Their
-//! values and the skipped keys are not shown.
+//! The counts come first, in fixed words: no game, config or theme name. The settings that change
+//! are named by their registry key (`data.backup_db_on_exit`): each key is looked up in the fixed
+//! registry and the registry's own text is shown, so a file can turn off a backup or slow
+//! tracking only in plain view. Their values and the skipped keys are not shown.
+//!
+//! Then the sections of the [`Review`]: the programs, addresses and save folders that the import
+//! adds or changes. These are values from the file, each of which passed checks that refuse
+//! control characters, line breaks and format characters; the review escapes any that slipped
+//! through, and cuts each line to 120 characters. Game names are never shown.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 
+use super::review::Review;
 use super::{ImportCounts, ImportMode, ImportSummary};
 use crate::settings;
 
@@ -35,9 +41,9 @@ fn counts_line(label: &str, counts: &ImportCounts, with_changed: bool) -> String
     format!("{label}: {}", parts.join(", "))
 }
 
-/// The request for a summary.
+/// The request for the summary of the first plan and its review.
 #[must_use]
-pub fn confirm_request(summary: &ImportSummary) -> ImportConfirmRequest {
+pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfirmRequest {
     let mut lines = Vec::new();
     let (title, approve) = match summary.mode {
         ImportMode::Merge => {
@@ -65,6 +71,13 @@ pub fn confirm_request(summary: &ImportSummary) -> ImportConfirmRequest {
                     deleted.matchers,
                     deleted.themes
                 ));
+                if deleted.games_kept_for_backups > 0 {
+                    lines.push(format!(
+                        "Kept for their save backups: {} games. They are hidden, and keep their \
+                         snapshots and backup settings.",
+                        deleted.games_kept_for_backups
+                    ));
+                }
             }
             ("Replace all data with this file?", "Replace")
         }
@@ -75,6 +88,17 @@ pub fn confirm_request(summary: &ImportSummary) -> ImportConfirmRequest {
     lines.push(counts_line("Process matchers", &summary.matchers, true));
     lines.push(counts_line("Sessions", &summary.sessions, false));
     lines.push(counts_line("Themes", &summary.themes, true));
+    lines.push(counts_line(
+        "Save backup settings",
+        &summary.backup_configs,
+        true,
+    ));
+    if summary.backup_configs_dropped_total > 0 {
+        lines.push(format!(
+            "Save backup settings left out, because their save folder is not allowed: {}",
+            summary.backup_configs_dropped_total
+        ));
+    }
     // Registry keys only: a key the registry does not know is neither counted nor shown.
     let changed: Vec<&'static str> = summary
         .settings_changed
@@ -89,6 +113,7 @@ pub fn confirm_request(summary: &ImportSummary) -> ImportConfirmRequest {
     if !changed.is_empty() {
         lines.push(format!("Settings that change: {}", changed.join(", ")));
     }
+    lines.extend(review.lines());
     lines.push(String::new());
     if summary.unconfirmed_launch_configs > 0 {
         lines.push(format!(

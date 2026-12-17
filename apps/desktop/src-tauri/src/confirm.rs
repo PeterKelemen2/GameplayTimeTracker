@@ -340,13 +340,16 @@ mod tests {
     }
 }
 
-/// The JSON import's confirmation ([ADR 0024]), as a native dialog over the main window.
+/// The JSON import's review ([ADR 0024], [ADR 0031]), as a native dialog over the main window.
 ///
-/// The core writes the text ([`desktop_core::transfer::confirm_request`]): counts and fixed words
-/// only, never a name, a path or a URI from the file, so a hostile file cannot put text of its own
-/// into the dialog. Only the button with the core's approve label (`Import` or `Replace`) approves.
+/// The core writes the text ([`desktop_core::transfer::confirm_request`]): the counts in fixed
+/// words, then the programs, addresses and save folders that the import adds or changes. Those
+/// values passed checks that refuse control and format characters, and the core escapes any that
+/// slipped through; game names are never shown. Only the button with the core's approve label
+/// (`Import` or `Replace`) approves.
 ///
 /// [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+/// [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 pub(crate) struct NativeImportConfirmer {
     window: WebviewWindow<Wry>,
 }
@@ -399,7 +402,7 @@ fn shown_import_text(text: &str) -> String {
 
 #[cfg(test)]
 mod import_tests {
-    use desktop_core::transfer::{ImportMode, ImportSummary, confirm_request};
+    use desktop_core::transfer::{ImportMode, ImportSummary, Review, confirm_request};
 
     use super::*;
 
@@ -413,6 +416,10 @@ mod import_tests {
             "matchers": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "sessions": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "themes": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "backup_configs": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "backup_configs_dropped": [],
+            "backup_configs_dropped_total": 0,
+            "kept_for_backups": [],
             "unconfirmed_launch_configs": 0,
             "settings_changed": [],
             "settings_skipped": [],
@@ -424,7 +431,7 @@ mod import_tests {
             "deleted": null,
         }))
         .expect("summary");
-        let request = confirm_request(&summary);
+        let request = confirm_request(&summary, &Review::default());
         assert_eq!(request.mode, ImportMode::Replace);
         assert_eq!(shown_import_text(&request.message), request.message);
     }

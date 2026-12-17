@@ -1,0 +1,174 @@
+[
+  {
+    "gameName": "Starfall Odyssey",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "C:\\Games\\Starfall\\starfall.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "C:\\Users\\player\\Saved Games\\Starfall",
+    "isRemoteSaveEnabled": true,
+    "remoteSaveAfterMinutes": -5,
+    "retainSaveForDays": 3
+  },
+  {
+    "gameName": "Moonlit Harbor",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Harbor\\Harbor.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "  D:\\Saves\\Harbor  ",
+    "remoteSaveAfterMinutes": 5000,
+    "retainSaveForDays": 99999
+  },
+  {
+    "gameName": "Pixel Kart Rush",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Kart\\kart.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "C:\\Users\\player",
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30
+  },
+  {
+    "gameName": "Bad Type",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Bad\\bad.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "D:\\Saves\\Bad",
+    "isRemoteSaveEnabled": "yes",
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30
+  },
+  {
+    "gameName": "Network Saves",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Net\\net.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "\\\\server\\share\\saves",
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30
+  },
+  {
+    "gameName": "No Saves",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\None\\none.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "",
+    "isRemoteSaveEnabled": false,
+    "remoteSaveAfterMinutes": 60,
+    "retainSaveForDays": 30
+  },
+  {
+    "gameName": "Old Defaults",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Old\\old.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "D:\\Saves\\Old"
+  },
+  {
+    "gameName": "Float Minutes",
+    "TotalPlay": [
+      2,
+      0,
+      0
+    ],
+    "lastPlay": [
+      0,
+      0,
+      0
+    ],
+    "exePath": "D:\\Games\\Float\\float.exe",
+    "arguments": null,
+    "iconPath": "Assets/DefaultIcon.png",
+    "heroPath": "Assets/DefaultHero.png",
+    "lastPlayDate": "0001-01-01T00:00:00",
+    "localSavePath": "D:\\Saves\\Float",
+    "isRemoteSaveEnabled": true,
+    "remoteSaveAfterMinutes": 60.5,
+    "retainSaveForDays": 30
+  }
+]

@@ -195,6 +195,9 @@ A user who imported in M3 has the games but no save backup settings. Running the
 - On Linux every save path is dropped and listed, because it is a Windows path.
 - The review lists every save folder that the run adds. The summary counts the configs added, already set and
   dropped, each dropped one with its reason.
+- The write checks the duplicates again. A program or save folder that it would add and that the review did not show
+  (the library changed while the dialog was open) is left out: the game comes without its launch config (path issue
+  `not_reviewed`), or the config is dropped with the reason `not_reviewed`.
 
 ## `settings.json` → settings and themes
 

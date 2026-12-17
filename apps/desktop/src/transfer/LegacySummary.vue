@@ -12,6 +12,7 @@ import type {
 import { formatDuration } from '../format'
 import SummaryBox from './SummaryBox.vue'
 import {
+  CONFIG_DROP_REASONS,
   count,
   LEGACY_SKIP_REASONS,
   NO_SESSION_REASONS,
@@ -83,6 +84,27 @@ const skipped = computed(() =>
   }),
 )
 
+/** The save backup settings of v2 that were left out, one line each. */
+const droppedConfigs = computed(() =>
+  props.summary.backup_configs_dropped.map((entry) => {
+    const who =
+      entry.name === null || entry.name === undefined
+        ? `Entry ${entry.index + 1} (no usable name)`
+        : entry.name
+    const reason = CONFIG_DROP_REASONS[entry.reason] ?? 'of a reason that GTT has no words for'
+    return {
+      key: entry.index,
+      text: `The save backup settings of ${who} were left out, because ${reason}.`,
+    }
+  }),
+)
+const hasBackupNews = computed(
+  () =>
+    props.summary.backup_configs_added > 0 ||
+    props.summary.backup_configs_already_set > 0 ||
+    droppedConfigs.value.length > 0,
+)
+
 const settingsProblem = computed(() => {
   const status = props.summary.settings_status
   return status === 'imported' ? null : SETTINGS_PROBLEMS[status]
@@ -150,6 +172,22 @@ const shortcutText = computed(() =>
       </ul>
     </div>
 
+    <div v-if="hasBackupNews">
+      <p class="part-title">Save backups</p>
+      <ul class="notes">
+        <li v-if="summary.backup_configs_added > 0">
+          {{ count(summary.backup_configs_added, 'game') }} got save backup settings from the save
+          folders of v2. Where v2 copied saves to an SFTP server after a session, GTT now takes a
+          local snapshot after a session instead.
+        </li>
+        <li v-if="summary.backup_configs_already_set > 0">
+          {{ count(summary.backup_configs_already_set, 'game') }} had save backup settings in GTT
+          already, and kept them.
+        </li>
+        <li v-for="line in droppedConfigs" :key="line.key">{{ line.text }}</li>
+      </ul>
+    </div>
+
     <div>
       <p class="part-title">Settings and themes</p>
       <ul class="notes">
@@ -192,18 +230,14 @@ const shortcutText = computed(() =>
           in the background: from SteamGridDB when you have saved a key, and otherwise a game shows
           the default images until you choose one.
         </li>
-        <li v-if="summary.save_paths_deferred > 0">
-          {{ count(summary.save_paths_deferred, 'game') }} had a save folder in v2. Save backup
-          settings come in a later version of GTT, and they are not imported now.
-        </li>
         <li v-if="summary.remote_password_left_behind">
           v2 stored an SFTP password in its settings.json. GTT did not import it and does not change
           that file, so the password is still there. Delete it from the file if you do not need it.
         </li>
         <li v-if="shortcutText">{{ shortcutText }}</li>
         <li>
-          GTT only read the files of v2. It did not change or delete them, and it did not uninstall
-          v2: you can do that when you no longer need it.
+          GTT only read the files of v2. It did not change or delete them. Version 2 has no
+          installer: delete its folder when you no longer need it.
         </li>
       </ul>
     </div>

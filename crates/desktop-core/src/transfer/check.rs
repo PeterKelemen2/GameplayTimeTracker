@@ -4,8 +4,8 @@
 //! 1. The reader takes at most [`MAX_FILE_BYTES`] + 1 bytes from a regular file, so a huge file
 //!    or an endless stream costs no more than that, and is refused before anything is parsed.
 //! 2. A first pass reads only `format` and `version`. A newer version is refused with
-//!    `transfer.unsupported_version`; an older one would be converted here (only version 1
-//!    exists).
+//!    `transfer.unsupported_version`. Version 1 is read as version 2 with an empty
+//!    `backup_configs` ([ADR 0031]).
 //! 3. The version's reader checks the top level and the counts, then each entry: unknown fields
 //!    are refused, and every value gets the check of the IPC command that would create it. Each
 //!    entry stays a slice of the file until it is parsed, and an array stops at its cap + 1, so
@@ -15,7 +15,12 @@
 //! field, never the value. Session bounds, references and caps need the database: the plan
 //! checks them.
 //!
+//! A backup config gets the checks of `backups_config_update`; a value out of range refuses the
+//! file. Its save path gets the typed-path checks and the save path check, on the text only: a
+//! path that fails drops the config, which is listed, and the file is still imported.
+//!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+//! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -27,9 +32,12 @@ use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use super::format::{
-    self, FORMAT, GameV1, Header, LaunchConfigV1, ProcessV1, RawFileV1, Record, SessionV1,
-    TOP_FIELDS, ThemeV1, VERSION,
+    self, BackupConfigV2, FORMAT, GameV1, Header, LaunchConfigV1, MAX_BACKUP_CONFIGS, ProcessV1,
+    RawFile, Record, SessionV1, TOP_FIELDS, ThemeV1, VERSION,
 };
+use super::review::{ConfigDropReason, check_imported_save_path};
+use crate::backups::save_path::SavePathContext;
+use crate::backups::{BackupConfig, BackupConfigPatch};
 use crate::error::{CoreError, CoreResult};
 use crate::games::validate::{self, Platform};
 use crate::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
@@ -281,6 +289,23 @@ pub(crate) struct CheckedTheme {
     pub(crate) updated_at: Option<Timestamp>,
 }
 
+/// A backup config of the file, checked: the values as `backups_config_update` would store
+/// them, with a save path that passed the save path check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckedBackupConfig {
+    pub(crate) index: usize,
+    pub(crate) config: BackupConfig,
+}
+
+/// A backup config of the file that was dropped: its save path failed. The game imports without
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DroppedBackupConfig {
+    pub(crate) index: usize,
+    pub(crate) game_id: GameId,
+    pub(crate) reason: ConfigDropReason,
+}
+
 /// A file that passed every check that needs no database.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Checked {
@@ -288,6 +313,8 @@ pub(crate) struct Checked {
     pub(crate) configs: Vec<CheckedConfig>,
     pub(crate) matchers: Vec<CheckedMatcher>,
     pub(crate) sessions: Vec<CheckedSession>,
+    pub(crate) backup_configs: Vec<CheckedBackupConfig>,
+    pub(crate) dropped_backup_configs: Vec<DroppedBackupConfig>,
     pub(crate) themes: Vec<CheckedTheme>,
     /// Registry settings to set, in file order.
     pub(crate) settings: Vec<(&'static SettingDef, Value)>,
@@ -296,14 +323,30 @@ pub(crate) struct Checked {
     pub(crate) skipped_settings: Vec<String>,
 }
 
-/// Checks the bytes of an export file: see the module docs.
+/// Checks the bytes of an export file: see the module docs. `context` is the context of the
+/// save path check.
 ///
 /// # Errors
 ///
 /// `transfer.invalid_file` or `transfer.unsupported_version`.
-pub(crate) fn check(bytes: &[u8]) -> CoreResult<Checked> {
+pub(crate) fn check(bytes: &[u8], context: &SavePathContext) -> CoreResult<Checked> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| invalid_file("The file is not a GTT export: it is not UTF-8 text"))?;
+    match version_gate(text, VERSION)? {
+        // Version 1 is version 2 with an empty `backup_configs`: its reader caps it at 0.
+        1 => check_file::<0>(text, 1, context),
+        _ => check_file::<MAX_BACKUP_CONFIGS>(text, 2, context),
+    }
+}
+
+/// The first look at a file: its `format` and its `version`. Returns the version, or refuses a
+/// version newer than `supported` with `transfer.unsupported_version` before anything else of
+/// the file is read. A build reads every version up to its own.
+///
+/// # Errors
+///
+/// `transfer.invalid_file` or `transfer.unsupported_version`.
+pub(crate) fn version_gate(text: &str, supported: u64) -> CoreResult<u64> {
     let header: Header = serde_json::from_str(text).map_err(|_| {
         invalid_file("The file is not a GTT export: it is not a complete JSON object")
     })?;
@@ -319,14 +362,13 @@ pub(crate) fn check(bytes: &[u8]) -> CoreResult<Checked> {
         .and_then(Value::as_u64)
         .filter(|v| *v > 0)
         .ok_or_else(|| invalid_at(At::top("version"), "is missing or not a version number"))?;
-    if version > VERSION {
+    if version > supported {
         return Err(CoreError::TransferUnsupportedVersion {
             found: version,
-            supported: VERSION,
+            supported,
         });
     }
-    // Each older version gets a conversion to the next one here. Version 1 is the first.
-    check_v1(text)
+    Ok(version)
 }
 
 /// Parses each entry of an array as its record, with the location of the first failure.
@@ -365,8 +407,8 @@ fn locate<T: Record>(at: At<'_>, raw: &RawValue) -> CoreError {
     invalid_at(at, "is not valid (a field may appear twice)")
 }
 
-/// The error for a top level that did not parse.
-fn locate_top(text: &str) -> CoreError {
+/// The error for a top level of a file of `version` that did not parse.
+fn locate_top(text: &str, version: u64) -> CoreError {
     let Ok(map) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) else {
         return invalid_file("The file is not a GTT export: it is not a complete JSON object");
     };
@@ -383,7 +425,7 @@ fn locate_top(text: &str) -> CoreError {
     for field in TOP_FIELDS {
         match map.get(*field) {
             None => return invalid_at(At::top(field), "is missing"),
-            Some(value) if over_cap(field, value) => return too_many(field),
+            Some(value) if over_cap(field, value, version) => return too_many(field, version),
             Some(value) if !format::top_field_parses(field, value.get()) => {
                 return invalid_at(At::top(field), "has the wrong type or form");
             }
@@ -405,14 +447,15 @@ fn optional_timestamp(at: At<'_>, value: Option<Timestamp>) -> CoreResult<()> {
     value.map_or(Ok(()), |value| timestamp(at, value))
 }
 
-/// The most entries of a top-level array or of `settings`.
-const fn cap(field: &str) -> Option<usize> {
+/// The most entries of a top-level array or of `settings`, in a file of `version`.
+const fn cap(field: &str, version: u64) -> Option<usize> {
     Some(match field.as_bytes() {
         b"games" => MAX_GAMES,
         b"launch_configs" => MAX_LAUNCH_CONFIGS,
         b"processes" => MAX_PROCESSES,
         b"sessions" => MAX_SESSIONS,
-        b"backup_configs" => 0,
+        b"backup_configs" if version == 1 => 0,
+        b"backup_configs" => MAX_BACKUP_CONFIGS,
         b"themes" => MAX_THEMES,
         b"settings" => MAX_SETTING_KEYS,
         _ => return None,
@@ -420,13 +463,13 @@ const fn cap(field: &str) -> Option<usize> {
 }
 
 /// Whether the top-level field has more entries than its cap. Counted without keeping any.
-fn over_cap(field: &str, raw: &RawValue) -> bool {
-    cap(field).is_some_and(|max| format::has_more_than(raw.get().as_bytes(), max))
+fn over_cap(field: &str, raw: &RawValue, version: u64) -> bool {
+    cap(field, version).is_some_and(|max| format::has_more_than(raw.get().as_bytes(), max))
 }
 
 /// The error for a top-level field over its cap.
-fn too_many(field: &'static str) -> CoreError {
-    match cap(field) {
+fn too_many(field: &'static str, version: u64) -> CoreError {
+    match cap(field, version) {
         Some(0) => invalid_at(
             At::top(field),
             "must be empty in version 1: the file needs a newer GTT",
@@ -453,24 +496,144 @@ fn checked<T>(at: At<'_>, result: CoreResult<T>) -> CoreResult<T> {
     result.map_err(|_| invalid_at(at, "is not allowed"))
 }
 
-fn check_v1(text: &str) -> CoreResult<Checked> {
-    let raw: RawFileV1<'_> = serde_json::from_str(text).map_err(|_| locate_top(text))?;
-    if raw.format != FORMAT || raw.version != 1 {
-        return Err(invalid_file("The file is not a GTT export of version 1"));
+/// Reads a file of `version` (1 or 2), whose `backup_configs` has at most `BACKUP_MAX` entries.
+fn check_file<const BACKUP_MAX: usize>(
+    text: &str,
+    version: u64,
+    context: &SavePathContext,
+) -> CoreResult<Checked> {
+    let raw: RawFile<'_, BACKUP_MAX> =
+        serde_json::from_str(text).map_err(|_| locate_top(text, version))?;
+    if raw.format != FORMAT || raw.version != version {
+        return Err(invalid_file("The file is not a GTT export of this version"));
     }
     // Informational only: never branched on.
     tracing::debug!(app_version = %safe_key(&raw.app_version), "reading an export file");
     timestamp(At::top("exported_at"), raw.exported_at)?;
-    // The caps and the empty `backup_configs` are checked while the top level is read: a file
-    // over a cap fails there, and `locate_top` names the field.
+    // The caps and the empty `backup_configs` of version 1 are checked while the top level is
+    // read: a file over a cap fails there, and `locate_top` names the field.
+    let (backup_configs, dropped_backup_configs) =
+        check_backup_configs(entries("backup_configs", &raw.backup_configs.0)?, context)?;
     Ok(Checked {
         games: check_games(entries("games", &raw.games.0)?)?,
         configs: check_configs(entries("launch_configs", &raw.launch_configs.0)?)?,
         matchers: check_matchers(entries("processes", &raw.processes.0)?)?,
         sessions: check_sessions(entries("sessions", &raw.sessions.0)?)?,
+        backup_configs,
+        dropped_backup_configs,
         themes: check_themes(entries("themes", &raw.themes.0)?)?,
         ..check_settings(raw.settings)?
     })
+}
+
+/// Checks the backup configs: at most one for each game, every value as `backups_config_update`
+/// checks it (each field alone, so that an error names it), and the save path. A config whose save
+/// path fails is dropped and returned on its own.
+fn check_backup_configs(
+    configs: Vec<BackupConfigV2>,
+    context: &SavePathContext,
+) -> CoreResult<(Vec<CheckedBackupConfig>, Vec<DroppedBackupConfig>)> {
+    let mut games = HashSet::new();
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for (index, entry) in configs.into_iter().enumerate() {
+        let at = At::entry("backup_configs", index);
+        let game_id = GameId::from_uuid(entry.game_id.0);
+        if !games.insert(game_id) {
+            return Err(invalid_at(
+                at.field("game_id"),
+                "names a game that an earlier backup config has",
+            ));
+        }
+        timestamp(at.field("created_at"), entry.created_at)?;
+        optional_timestamp(at.field("updated_at"), entry.updated_at)?;
+        let mut config = BackupConfig::new(game_id, entry.save_path, entry.created_at);
+        config.updated_at = entry.updated_at;
+        let fields: [(&str, BackupConfigPatch); 10] = [
+            (
+                "include_globs",
+                BackupConfigPatch {
+                    include_globs: Some(entry.include_globs.map(|g| g.0)),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "exclude_globs",
+                BackupConfigPatch {
+                    exclude_globs: Some(entry.exclude_globs.map(|g| g.0)),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "auto_enabled",
+                BackupConfigPatch {
+                    auto_enabled: Some(entry.auto_enabled),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "min_session_minutes",
+                BackupConfigPatch {
+                    min_session_minutes: Some(entry.min_session_minutes),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "auto_keep_last",
+                BackupConfigPatch {
+                    auto_keep_last: Some(entry.auto_keep_last),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "auto_keep_days",
+                BackupConfigPatch {
+                    auto_keep_days: Some(entry.auto_keep_days),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "auto_keep_rule",
+                BackupConfigPatch {
+                    auto_keep_rule: Some(entry.auto_keep_rule),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "manual_keep_last",
+                BackupConfigPatch {
+                    manual_keep_last: Some(entry.manual_keep_last),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "manual_keep_days",
+                BackupConfigPatch {
+                    manual_keep_days: Some(entry.manual_keep_days),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+            (
+                "manual_keep_rule",
+                BackupConfigPatch {
+                    manual_keep_rule: Some(entry.manual_keep_rule),
+                    ..BackupConfigPatch::default()
+                },
+            ),
+        ];
+        for (field, patch) in fields {
+            checked(at.field(field), config.apply(patch, Platform::NATIVE))?;
+        }
+        match check_imported_save_path(&config.save_path, context) {
+            Ok(()) => kept.push(CheckedBackupConfig { index, config }),
+            Err(reason) => dropped.push(DroppedBackupConfig {
+                index,
+                game_id,
+                reason,
+            }),
+        }
+    }
+    Ok((kept, dropped))
 }
 
 fn check_games(games: Vec<GameV1>) -> CoreResult<Vec<CheckedGame>> {
