@@ -383,3 +383,5 @@ async fn without_index_html_the_ui_answers_503_with_a_plain_message() {
     assert_eq!(api.status, StatusCode::NOT_FOUND);
     assert!(api.body.contains("not_found"));
 }
+
+mod hardening;

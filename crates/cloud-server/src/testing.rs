@@ -79,11 +79,55 @@ pub(crate) fn hasher(permits: usize) -> Arc<Hasher> {
 /// An app state whose pool never connects: port 1 on the loopback refuses every connection. For the tests of routes
 /// that do not use the database.
 pub(crate) fn state_without_db(assets: impl AssetSource) -> AppState {
-    let config = config();
+    state_without_db_with_config(config(), assets)
+}
+
+/// [`state_without_db`] with this config.
+pub(crate) fn state_without_db_with_config(config: Config, assets: impl AssetSource) -> AppState {
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect_lazy_with(config.database.expose().clone());
     AppState::new(pool, config, hasher(4), assets)
+}
+
+/// Captures the log of the current thread, for tests that check what is logged. Every level, with the span fields.
+/// Works in `#[tokio::test]` and `#[sqlx::test]`, which run on one thread.
+pub(crate) struct LogCapture {
+    buffer: Arc<std::sync::Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+impl LogCapture {
+    pub(crate) fn start() -> Self {
+        let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        Self {
+            buffer,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.buffer.lock().unwrap()).into_owned()
+    }
+}
+
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// An app state on the pool of a DB test.

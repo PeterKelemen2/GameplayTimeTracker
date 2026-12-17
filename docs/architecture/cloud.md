@@ -76,11 +76,18 @@ Limits ([ADR 0039]):
   - upload chunks: `chunk_size` (M7)
   - avatars: 10 MiB (M8)
 - A general rate limiter covers every route: per client IP 600 requests a minute (burst 300), plus per session token
-  300 a minute (burst 120) when a session cookie is sent. Login, setup and invite redemption have stricter limits
+  300 a minute (burst 120) when a session cookie is sent. The token limit keys the cookie value the request
+  presents, valid or not; an IPv6 client is keyed by its /64, as in the login limits. Login, setup and invite redemption have stricter limits
   ([§ Users](#users)); `/oauth/token` gets its own in M6. A refused request gets `429 rate_limited` with
   `Retry-After`.
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
   times each limit.
+
+The middleware order, from the outside in: request log (method and path only), request context (client IP and TLS
+status, then the security headers on the way out), general rate limiter, body limit, CSRF check (API routes only),
+handler. The context comes first because every later step needs it, and so that the headers also cover the `413` and
+`429` answers that no handler writes. The rate limiter comes before the body limit, so a flood is refused before any
+body is read.
 
 ## Transport security
 
@@ -106,9 +113,15 @@ and `X-Forwarded-Proto` only from the IPs and CIDRs in `GTT_TRUSTED_PROXIES`, an
 - The client IP is the rightmost `X-Forwarded-For` entry that is not a trusted proxy. The leftmost entry is set by the
   client and is used only when every entry is a trusted proxy. An entry that does not parse stops the walk, and the
   last trusted hop is used. IPv4-mapped IPv6 peers count as IPv4.
-- If requests arrive with `X-Forwarded-*` headers from an untrusted peer, the server logs a warning once. It usually
-  means `GTT_TRUSTED_PROXIES` is missing, so every client shares the proxy's IP and the per-IP rate limits lock out
-  everyone at once.
+  - All `X-Forwarded-For` headers are joined in order and split at commas; each entry is trimmed.
+  - An entry parses when it is an IP address, optionally with a port: `192.0.2.1`, `192.0.2.1:5000`, `2001:db8::1`,
+    `[2001:db8::1]`, `[2001:db8::1]:5000`. The port is dropped. Anything else does not parse: an empty entry, a host
+    name, `unknown`, an RFC 7239 obfuscated identifier.
+  - The TLS test uses the rightmost value over all `X-Forwarded-Proto` headers, case-insensitive.
+- The standard `Forwarded` header (RFC 7239) and `X-Forwarded-Host` are never read, not even from a trusted proxy.
+- If requests arrive with `Forwarded` or `X-Forwarded-*` headers from an untrusted peer, the headers are ignored and
+  the server logs a warning once per process. It usually means `GTT_TRUSTED_PROXIES` is missing, so every client
+  shares the proxy's IP and the per-IP rate limits lock out everyone at once.
 
 "Reliable over HTTP" also means the protocol tolerates flaky links:
 

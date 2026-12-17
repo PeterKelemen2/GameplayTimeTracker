@@ -51,11 +51,10 @@ pub async fn healthz(State(db): State<PgPool>) -> Response {
 /// - Otherwise a file of the web UI. A path with no file gets `index.html`, so client-side routes work on a reload. A
 ///   path under `/assets/` with no file gets a 404 instead, so a missing script is never answered with HTML.
 pub async fn fallback(State(assets): State<SharedAssets>, method: Method, uri: Uri) -> Response {
-    let segments = decode_segments(uri.path());
-
-    if segments.first().is_some_and(|first| first == API_DIR) {
+    if is_api_path(uri.path()) {
         return ApiError::NotFound.into_response();
     }
+    let segments = decode_segments(uri.path());
     if method != Method::GET && method != Method::HEAD {
         return (
             StatusCode::METHOD_NOT_ALLOWED,
@@ -68,6 +67,14 @@ pub async fn fallback(State(assets): State<SharedAssets>, method: Method, uri: U
         && (segments.len() > 1 || uri.path().ends_with('/'));
     // For HEAD, axum sets Content-Length from the body and then drops the body.
     serve(assets.as_ref(), &segments, under_assets)
+}
+
+/// `true` when the first decoded path segment is `api`: the fallback answers such a path in the API's error shape,
+/// and every response to it gets `Cache-Control: no-store` ([`crate::hardening`]).
+pub(crate) fn is_api_path(path: &str) -> bool {
+    path.split('/')
+        .find(|segment| !segment.is_empty())
+        .is_some_and(|first| percent_decode(first) == API_DIR)
 }
 
 fn serve(assets: &dyn AssetSource, segments: &[String], under_assets: bool) -> Response {

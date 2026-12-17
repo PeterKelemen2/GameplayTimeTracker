@@ -28,7 +28,7 @@ thiserror.workspace = true
 time.workspace = true
 # `io-util`: the healthcheck reads and writes a plain TCP stream.
 tokio = { workspace = true, features = ["net", "io-util"] }
-tower-http = { workspace = true, features = ["trace"] }
+tower-http = { workspace = true, features = ["limit", "trace"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-normalization.workspace = true

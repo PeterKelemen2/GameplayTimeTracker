@@ -3,6 +3,7 @@
 //! This file has the helpers and the tests of setup, login, sessions and the CSRF check; the submodules have the rest.
 
 mod admin;
+mod hardening;
 mod login_limits;
 mod register;
 mod server_info;
@@ -139,6 +140,8 @@ impl Server {
             cookie: None,
             origin: Some(ORIGIN.to_owned()),
             csrf: true,
+            headers: Vec::new(),
+            raw_body: None,
         }
     }
 
@@ -226,9 +229,29 @@ struct Call {
     cookie: Option<String>,
     origin: Option<String>,
     csrf: bool,
+    headers: Vec<(&'static str, String)>,
+    raw_body: Option<Body>,
 }
 
 impl Call {
+    /// Adds a request header.
+    fn header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.push((name, value.to_owned()));
+        self
+    }
+
+    /// Sends this body as it is, instead of JSON, with `Content-Type: application/json`.
+    fn raw_body(mut self, body: Body) -> Self {
+        self.raw_body = Some(body);
+        self
+    }
+
+    /// Sends this `Cookie` header as it is.
+    fn cookie(mut self, cookie: &str) -> Self {
+        self.cookie = Some(cookie.to_owned());
+        self
+    }
+
     fn json(mut self, body: Value) -> Self {
         self.body = Some(body);
         self
@@ -271,12 +294,19 @@ impl Call {
         if self.csrf {
             request = request.header("x-gtt-csrf", "1");
         }
-        let body = match self.body {
-            Some(body) => {
+        for (name, value) in &self.headers {
+            request = request.header(*name, value);
+        }
+        let body = match (self.raw_body, self.body) {
+            (Some(raw), _) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                raw
+            }
+            (None, Some(body)) => {
                 request = request.header(header::CONTENT_TYPE, "application/json");
                 Body::from(body.to_string())
             }
-            None => Body::empty(),
+            (None, None) => Body::empty(),
         };
         let response = self
             .router

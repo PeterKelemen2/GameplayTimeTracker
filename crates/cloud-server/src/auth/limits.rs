@@ -1,11 +1,18 @@
-//! The login, setup and registration rate limits of [ADR 0039], in process, one set per replica.
+//! The rate limits of [ADR 0039], in process, one set per replica.
 //!
 //! | Limit                    | Key                    | Rule                                                              |
 //! |--------------------------|------------------------|-------------------------------------------------------------------|
+//! | General, every route     | client IP              | GCRA: 300 at once, then one more every 100 ms (600 a minute)      |
+//! | General, session cookie  | `sha256` of the cookie | GCRA: 120 at once, then one more every 200 ms (300 a minute)      |
 //! | Login                    | client IP              | GCRA: 20 at once, then one more every 15 s (20 in 5 minutes)      |
 //! | Login failures           | (email, client IP)     | n ≥ 5 failures: `429` until 2^(n−5) s after the last one, ≤ 15 min |
 //! | Login failures           | email, across IPs      | n ≥ 10 failures in 15 minutes: each attempt waits `min(n−9, 5)` s  |
 //! | Setup, register          | client IP              | GCRA: 10 at once, then one more every 90 s (10 in 15 minutes)     |
+//!
+//! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
+//! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
+//! cookie limit keys the session cookie that the request presents (the name for its TLS status), valid or not; a
+//! client that sends a new cookie value each time still meets the per-IP limit.
 //!
 //! The handlers call [`before_login`] and [`before_account_creation`] before any password hashing starts, and
 //! [`after_login`] with the outcome. Keep the call sites where they are: the order "limit, then hash" is what makes a
@@ -36,7 +43,13 @@ use governor::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{AppState, error::ApiError, request_context::RequestContext};
+use axum::{
+    extract::{Request, State},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+
+use crate::{AppState, auth::session, error::ApiError, request_context::RequestContext};
 
 /// Login attempts per client IP: a burst of this many …
 pub const LOGIN_PER_IP_BURST: u32 = 20;
@@ -63,6 +76,15 @@ pub const EMAIL_FREE_FAILURES: usize = 9;
 pub const EMAIL_MAX_DELAY: Duration = Duration::from_secs(5);
 /// The failures kept per email. The delay is the same for any count from here up, so older ones are not needed.
 const EMAIL_KEPT_FAILURES: usize = EMAIL_FREE_FAILURES + 5;
+
+/// General requests per client IP: a burst of this many …
+pub const GENERAL_PER_IP_BURST: u32 = 300;
+/// … then one more each period: 600 a minute.
+pub const GENERAL_PER_IP_PERIOD: Duration = Duration::from_millis(100);
+/// General requests per presented session cookie: a burst of this many …
+pub const GENERAL_PER_COOKIE_BURST: u32 = 120;
+/// … then one more each period: 300 a minute.
+pub const GENERAL_PER_COOKIE_PERIOD: Duration = Duration::from_millis(200);
 
 /// The most keys of each failure map.
 pub const MAX_FAILURE_KEYS: usize = 65_536;
@@ -153,8 +175,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-type KeyedLimiter = RateLimiter<IpAddr, HashMapStateStore<IpAddr>, Clock, NoOpMiddleware<Duration>>;
+type Limiter<K> = RateLimiter<K, HashMapStateStore<K>, Clock, NoOpMiddleware<Duration>>;
+type KeyedLimiter = Limiter<IpAddr>;
 type EmailKey = [u8; 32];
+/// `sha256` of a presented session cookie value.
+type CookieKey = [u8; 32];
 
 /// The failures of one (email, IP) pair.
 #[derive(Debug, Clone, Copy)]
@@ -185,6 +210,8 @@ struct Failures {
 /// The rate limit state of one replica. Shared through the app state.
 pub struct Limits {
     clock: Clock,
+    general_per_ip: KeyedLimiter,
+    general_per_cookie: Limiter<CookieKey>,
     login_per_ip: KeyedLimiter,
     creation_per_ip: KeyedLimiter,
     failures: Mutex<Failures>,
@@ -194,6 +221,8 @@ impl std::fmt::Debug for Limits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Limits")
             .field("clock", &self.clock)
+            .field("general_per_ip_keys", &self.general_per_ip.len())
+            .field("general_per_cookie_keys", &self.general_per_cookie.len())
             .field("login_per_ip_keys", &self.login_per_ip.len())
             .field("creation_per_ip_keys", &self.creation_per_ip.len())
             .finish_non_exhaustive()
@@ -206,7 +235,7 @@ impl Default for Limits {
     }
 }
 
-fn per_ip_quota(burst: u32, period: Duration) -> Quota {
+fn quota(burst: u32, period: Duration) -> Quota {
     Quota::with_period(period)
         .expect("the period is not zero")
         .allow_burst(NonZeroU32::new(burst).expect("the burst is not zero"))
@@ -215,12 +244,20 @@ fn per_ip_quota(burst: u32, period: Duration) -> Quota {
 impl Limits {
     pub fn new(clock: Clock) -> Self {
         Self {
+            general_per_ip: RateLimiter::hashmap_with_clock(
+                quota(GENERAL_PER_IP_BURST, GENERAL_PER_IP_PERIOD),
+                clock.clone(),
+            ),
+            general_per_cookie: RateLimiter::hashmap_with_clock(
+                quota(GENERAL_PER_COOKIE_BURST, GENERAL_PER_COOKIE_PERIOD),
+                clock.clone(),
+            ),
             login_per_ip: RateLimiter::hashmap_with_clock(
-                per_ip_quota(LOGIN_PER_IP_BURST, LOGIN_PER_IP_PERIOD),
+                quota(LOGIN_PER_IP_BURST, LOGIN_PER_IP_PERIOD),
                 clock.clone(),
             ),
             creation_per_ip: RateLimiter::hashmap_with_clock(
-                per_ip_quota(CREATION_PER_IP_BURST, CREATION_PER_IP_PERIOD),
+                quota(CREATION_PER_IP_BURST, CREATION_PER_IP_PERIOD),
                 clock.clone(),
             ),
             clock,
@@ -228,9 +265,33 @@ impl Limits {
         }
     }
 
+    /// The limits with other general quotas, `(burst, period)` per IP and per cookie, so a test needs few requests.
+    #[cfg(test)]
+    pub(crate) fn with_general_quotas(
+        mut self,
+        per_ip: (u32, Duration),
+        per_cookie: (u32, Duration),
+    ) -> Self {
+        self.general_per_ip =
+            RateLimiter::hashmap_with_clock(quota(per_ip.0, per_ip.1), self.clock.clone());
+        self.general_per_cookie =
+            RateLimiter::hashmap_with_clock(quota(per_cookie.0, per_cookie.1), self.clock.clone());
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn clock(&self) -> &Clock {
         &self.clock
+    }
+
+    /// The general limits of one request: per client IP, then per presented session cookie.
+    pub fn check_general(&self, ip: Option<IpAddr>, cookie: Option<&str>) -> Result<(), ApiError> {
+        check(&self.general_per_ip, &self.clock, ip_key(ip))?;
+        if let Some(cookie) = cookie.filter(|value| !value.is_empty()) {
+            let key: CookieKey = Sha256::digest(cookie.as_bytes()).into();
+            check(&self.general_per_cookie, &self.clock, key)?;
+        }
+        Ok(())
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -298,10 +359,16 @@ impl Limits {
     /// Drops what no longer counts: limiter keys back at a fresh state, pair counters [`PAIR_FORGET_AFTER`] after
     /// their last failure, and email failures older than [`EMAIL_WINDOW`].
     pub fn prune(&self) {
-        for limiter in [&self.login_per_ip, &self.creation_per_ip] {
+        for limiter in [
+            &self.general_per_ip,
+            &self.login_per_ip,
+            &self.creation_per_ip,
+        ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();
         }
+        self.general_per_cookie.retain_recent();
+        self.general_per_cookie.shrink_to_fit();
         let now = self.clock.elapsed();
         let mut failures = lock(&self.failures);
         failures
@@ -318,6 +385,12 @@ impl Limits {
         });
         failures.pairs.shrink_to_fit();
         failures.emails.shrink_to_fit();
+    }
+
+    /// The number of keys of the general limiters: per IP, per cookie.
+    #[cfg(test)]
+    pub(crate) fn general_sizes(&self) -> [usize; 2] {
+        [self.general_per_ip.len(), self.general_per_cookie.len()]
     }
 
     /// The number of keys in each map: login per IP, creation per IP, pairs, emails.
@@ -375,7 +448,11 @@ fn make_room<K: std::hash::Hash + Eq + Clone, V>(
     });
 }
 
-fn check(limiter: &KeyedLimiter, clock: &Clock, key: IpAddr) -> Result<(), ApiError> {
+fn check<K: std::hash::Hash + Eq + Clone>(
+    limiter: &Limiter<K>,
+    clock: &Clock,
+    key: K,
+) -> Result<(), ApiError> {
     limiter
         .check_key(&key)
         .map_err(|not_until| rate_limited(not_until.wait_time_from(clock.now())))
@@ -413,6 +490,25 @@ fn ip_key(ip: Option<IpAddr>) -> IpAddr {
 
 fn email_key(email: &str) -> EmailKey {
     Sha256::digest(email.as_bytes()).into()
+}
+
+/// The general rate limiter of [ADR 0039], a middleware on every route. It runs inside
+/// [`crate::request_context::layer`], which it needs for the client IP and the cookie name.
+///
+/// [ADR 0039]: ../../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+pub async fn general(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let Some(context) = request.extensions().get::<RequestContext>().copied() else {
+        return ApiError::internal(anyhow::anyhow!("the request context layer is missing"))
+            .into_response();
+    };
+    let cookie = session::read_cookie(request.headers(), context.tls);
+    match state
+        .limits()
+        .check_general(context.client_ip, cookie.as_deref())
+    {
+        Ok(()) => next.run(request).await,
+        Err(error) => error.into_response(),
+    }
 }
 
 /// Called before a login attempt is processed, with the normalized email. Refuses with `429 rate_limited` and
@@ -495,6 +591,41 @@ mod tests {
         limits.clock().advance(Duration::from_secs(1));
         assert!(limits.check_login(IP, "x@example.com").is_ok());
         assert!(limits.check_login(IP, "x@example.com").is_err());
+    }
+
+    #[test]
+    fn the_general_limits_key_the_ip_and_the_cookie() {
+        let limits = limits()
+            .with_general_quotas((3, Duration::from_secs(10)), (2, Duration::from_secs(20)));
+        // The cookie limit: two per cookie value, from any IP.
+        limits.check_general(IP, Some("a")).unwrap();
+        limits.check_general(ip(1), Some("a")).unwrap();
+        match limits.check_general(ip(2), Some("a")) {
+            Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 20),
+            other => panic!("{other:?}"),
+        }
+        // Another cookie value is another key; an empty value is no cookie.
+        limits.check_general(ip(3), Some("b")).unwrap();
+        limits.check_general(ip(3), Some("")).unwrap();
+        // The IP limit: IP has used one; two more, then refused, cookie or not.
+        limits.check_general(IP, None).unwrap();
+        limits.check_general(IP, Some("c")).unwrap();
+        match limits.check_general(IP, Some("d")) {
+            Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 10),
+            other => panic!("{other:?}"),
+        }
+        // An IPv6 client is keyed by its /64.
+        let a: IpAddr = "2001:db8::1".parse().unwrap();
+        let b: IpAddr = "2001:db8::2".parse().unwrap();
+        for _ in 0..3 {
+            limits.check_general(Some(a), None).unwrap();
+        }
+        assert!(limits.check_general(Some(b), None).is_err());
+        assert_eq!(limits.general_sizes(), [5, 3]);
+
+        limits.clock().advance(Duration::from_secs(60));
+        limits.prune();
+        assert_eq!(limits.general_sizes(), [0, 0]);
     }
 
     #[test]

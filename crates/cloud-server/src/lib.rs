@@ -13,6 +13,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
 pub mod request_context;
@@ -22,11 +23,20 @@ mod testing;
 pub mod users;
 mod web;
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
-use axum::{Router, extract::FromRef, http::Request, middleware, routing::get};
+use axum::{
+    Router,
+    extract::{DefaultBodyLimit, FromRef},
+    http::Request,
+    middleware,
+    routing::get,
+};
 use sqlx::PgPool;
-use tower_http::trace::{DefaultOnResponse, TraceLayer};
+use tower_http::{
+    limit::RequestBodyLimitLayer,
+    trace::{DefaultOnResponse, TraceLayer},
+};
 use tracing::Level;
 
 pub use assets::{Asset, AssetSource, Embedded};
@@ -42,6 +52,8 @@ pub struct AppState {
     hasher: Arc<Hasher>,
     limits: Arc<Limits>,
     assets: web::SharedAssets,
+    /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
+    proxy_warning_sent: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -54,6 +66,7 @@ impl AppState {
             hasher,
             limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
+            proxy_warning_sent: Arc::default(),
         }
     }
 
@@ -84,6 +97,10 @@ impl AppState {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub(crate) fn proxy_warning_sent(&self) -> &AtomicBool {
+        &self.proxy_warning_sent
     }
 }
 
@@ -118,12 +135,30 @@ pub fn app(state: AppState) -> Router {
         })
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
+    // The layers, from the outside in. axum runs the last `.layer` first.
+    //
+    // 1. trace: the request span (method and path).
+    // 2. request context: the client IP and the TLS status ([ADR 0039]), which every layer below needs. It is the
+    //    outermost of ours, so the security headers and the JSON 413 cover every response, also the 413 and 429
+    //    that the layers below answer without a handler.
+    // 3. general rate limiter: cheap, and before anything reads a body, so a flood (also of oversized bodies) is
+    //    refused at once. It needs the client IP from 2.
+    // 4. body limit, 64 KiB: `RequestBodyLimitLayer` refuses a large `Content-Length` before any handler runs and
+    //    caps a streamed body; `DefaultBodyLimit` is the extractors' limit ([`hardening::BODY_LIMIT`] on M7 routes).
+    // 5. CSRF, on the API routes only (`route_layer` in [`api::router`]), then the handlers.
+    //
+    // [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
     Router::new()
         .route("/healthz", get(web::healthz))
         .merge(api::router(state.clone()))
         // Everything else: a 404 for an unknown `/api/...` path, otherwise the web UI.
         .fallback(web::fallback)
-        // Runs before every route: the TLS status and the client IP, and the refreshed session cookie.
+        .layer(DefaultBodyLimit::max(hardening::BODY_LIMIT))
+        .layer(RequestBodyLimitLayer::new(hardening::BODY_LIMIT))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::limits::general,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             request_context::layer,
