@@ -11,7 +11,8 @@ jiff.workspace = true
 keyring.workspace = true
 pelite.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value`: the import keeps each entry of an export file as text until it checks it (transfer).
+serde_json = { workspace = true, features = ["raw_value"] }
 sgdb.workspace = true
 sha2.workspace = true
 # `serde_json1` gives `serde_json::Value` a TypeScript type, for `ErrorPayload::details`.

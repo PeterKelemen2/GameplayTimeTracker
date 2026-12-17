@@ -40,7 +40,7 @@ use crate::model::{LaunchKind, MatcherKind};
 /// The longest game name, in characters.
 pub(crate) const MAX_GAME_NAME_CHARS: usize = 200;
 /// The longest launch config name, in characters.
-pub(super) const MAX_CONFIG_NAME_CHARS: usize = 100;
+pub(crate) const MAX_CONFIG_NAME_CHARS: usize = 100;
 /// The longest `exe_name` value, in characters. The Windows limit for a path (`MAX_PATH`).
 pub(super) const MAX_EXE_NAME_CHARS: usize = 260;
 /// The longest `exe_path` or `cmdline_contains` value, in characters. The tracker compares every
@@ -254,7 +254,7 @@ fn windows_absolute(field: &str, value: &str) -> CoreResult<()> {
 
 /// An optional absolute path. `None`, an empty string and a blank string all mean "not set". Any
 /// other value is returned as typed.
-pub(super) fn optional_path(field: &str, value: Option<&str>) -> CoreResult<Option<String>> {
+pub(crate) fn optional_path(field: &str, value: Option<&str>) -> CoreResult<Option<String>> {
     match value {
         Some(value) if !value.trim().is_empty() => {
             absolute_path(field, value)?;
@@ -280,7 +280,7 @@ pub(crate) fn arguments(value: Option<&str>) -> CoreResult<Option<String>> {
 /// The target of a launch config, by kind: an absolute path (existing or not: the launcher's
 /// "Locate…" flow handles a missing file) or a URI that [`uri`] accepts. On Windows an
 /// executable target must end in `.exe`.
-pub(super) fn launch_target(kind: LaunchKind, value: &str) -> CoreResult<String> {
+pub(crate) fn launch_target(kind: LaunchKind, value: &str) -> CoreResult<String> {
     launch_target_on(kind, value, Platform::NATIVE)
 }
 
@@ -378,7 +378,7 @@ pub(crate) fn is_valid_scheme(scheme: &str) -> bool {
 ///   trimming
 ///
 /// No kind allows a character that [`plain_text`] refuses.
-pub(super) fn matcher(kind: MatcherKind, value: &str) -> CoreResult<String> {
+pub(crate) fn matcher(kind: MatcherKind, value: &str) -> CoreResult<String> {
     matcher_on(kind, value, Platform::NATIVE)
 }
 
@@ -532,7 +532,7 @@ fn same_folder_on(a: &str, b: &str, platform: Platform) -> bool {
 
 /// Whether two matcher values are the same on this platform: ignoring case on Windows, whose file
 /// systems ignore it, and exact elsewhere. The tracker uses the same rule to match processes.
-pub(super) fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     same_with(a, b, Platform::NATIVE.ignores_case())
 }
 
@@ -556,7 +556,7 @@ fn same_with(a: &str, b: &str, ignore_case: bool) -> bool {
 /// - On Windows `/` counts as `\`, the trailing dots and spaces of the last component are dropped
 ///   (Windows drops them when it opens the file), and case is ignored.
 #[must_use]
-pub(super) fn target_key(path: &str) -> String {
+pub(crate) fn target_key(path: &str) -> String {
     target_key_on(path, Platform::NATIVE)
 }
 

@@ -333,3 +333,92 @@ mod tests {
         assert_eq!(short.chars().count(), MAX_VALUE_CHARS);
     }
 }
+
+/// The JSON import's confirmation ([ADR 0024]), as a native dialog over the main window.
+///
+/// The core writes the text ([`desktop_core::transfer::confirm_request`]): counts and fixed words
+/// only, never a name, a path or a URI from the file, so a hostile file cannot put text of its own
+/// into the dialog. Only the button with the core's approve label (`Import` or `Replace`) approves.
+///
+/// [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+pub(crate) struct NativeImportConfirmer {
+    window: WebviewWindow<Wry>,
+}
+
+impl NativeImportConfirmer {
+    pub(crate) const fn new(window: WebviewWindow<Wry>) -> Self {
+        Self { window }
+    }
+}
+
+impl desktop_core::transfer::ImportConfirmer for NativeImportConfirmer {
+    /// As [`NativeConfirmer::confirm`]: the dialog runs on the main thread and this task only
+    /// awaits a channel.
+    async fn confirm(
+        &self,
+        request: &desktop_core::transfer::ImportConfirmRequest,
+    ) -> Confirmation {
+        let kind = match request.mode {
+            desktop_core::transfer::ImportMode::Replace => MessageDialogKind::Warning,
+            desktop_core::transfer::ImportMode::Merge => MessageDialogKind::Info,
+        };
+        let approve = request.approve.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .dialog()
+            .message(shown_import_text(&request.message))
+            .title(shown_import_text(&request.title))
+            .kind(kind)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                request.approve.clone(),
+                request.cancel.clone(),
+            ))
+            .parent(&self.window)
+            .show_with_result(move |result| {
+                let _ = tx.send(result);
+            });
+        match rx.await {
+            Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
+            _ => Confirmation::Declined,
+        }
+    }
+}
+
+/// The import text with any character that could reorder or hide text replaced, line by line.
+/// The core's text holds none; this is the same second guard as [`shown`].
+fn shown_import_text(text: &str) -> String {
+    text.split('\n').map(shown).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod import_tests {
+    use desktop_core::transfer::{ImportMode, ImportSummary, confirm_request};
+
+    use super::*;
+
+    #[test]
+    fn the_import_text_keeps_its_lines_and_drops_hidden_characters() {
+        assert_eq!(shown_import_text("a\nb\u{202e}c"), "a\nb\u{FFFD}c");
+        let summary: ImportSummary = serde_json::from_value(serde_json::json!({
+            "mode": "replace",
+            "games": { "new": 1, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "launch_configs": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "matchers": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "sessions": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "themes": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "unconfirmed_launch_configs": 0,
+            "settings_changed": [],
+            "settings_skipped": [],
+            "settings_skipped_total": 0,
+            "skipped": [],
+            "skipped_total": 0,
+            "theme_repairs": [],
+            "theme_repairs_total": 0,
+            "deleted": null,
+        }))
+        .expect("summary");
+        let request = confirm_request(&summary);
+        assert_eq!(request.mode, ImportMode::Replace);
+        assert_eq!(shown_import_text(&request.message), request.message);
+    }
+}

@@ -47,6 +47,8 @@
     "allow-sessions-list",
     "allow-sessions-add-manual",
     "allow-sessions-delete",
+    "allow-transfer-export-via-picker",
+    "allow-transfer-import-via-picker",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

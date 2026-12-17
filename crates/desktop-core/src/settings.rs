@@ -443,7 +443,7 @@ impl Settings {
 }
 
 /// The stored value if it parses and validates, otherwise the default (with a warning).
-fn effective(def: &SettingDef, stored: Option<&str>) -> Value {
+pub(crate) fn effective(def: &SettingDef, stored: Option<&str>) -> Value {
     let Some(text) = stored else {
         return def.kind.default_value();
     };

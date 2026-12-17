@@ -22,6 +22,7 @@ use crate::stats::Stats;
 use crate::themes::Themes;
 use crate::tracker::{Clocks, ProcessSource, SysinfoSource, SystemClocks};
 use crate::tracking::Tracking;
+use crate::transfer::Transfer;
 
 /// How to open the core. Build it with [`CoreConfig::new`]; later milestones add fields (the images
 /// and backups roots) with defaults.
@@ -133,6 +134,7 @@ struct Inner {
     assets: Assets,
     db_backups: DbBackups,
     stats: Stats,
+    transfer: Transfer,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -234,6 +236,15 @@ impl Core {
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         let stats = Stats::new(pool.clone(), local_user_id);
+        let transfer = Transfer::new(
+            pool.clone(),
+            local_user_id,
+            events.clone(),
+            sessions.clone(),
+            themes.clone(),
+            assets.clone(),
+            db_backups.clone(),
+        );
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -249,6 +260,7 @@ impl Core {
                 assets,
                 db_backups,
                 stats,
+                transfer,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -319,6 +331,12 @@ impl Core {
     #[must_use]
     pub fn stats(&self) -> &Stats {
         &self.inner.stats
+    }
+
+    /// The JSON export and import (desktop.md § Export, import and database backup).
+    #[must_use]
+    pub fn transfer(&self) -> &Transfer {
+        &self.inner.transfer
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

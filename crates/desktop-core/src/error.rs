@@ -217,6 +217,39 @@ pub enum CoreError {
     /// [ADR 0026]: ../../docs/decisions/0026-database-backup.md
     #[error("The database could not be backed up, so nothing was imported")]
     BackupFailed { detail: String },
+
+    /// An export file cannot be imported: it is no GTT export, it is damaged, or a value in it
+    /// breaks a rule ([ADR 0024]). `details` name the array, the index and the field, never the
+    /// value; the message is a fixed text with that location. Nothing was written.
+    ///
+    /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    #[error("{message}")]
+    TransferInvalid {
+        message: String,
+        details: Option<serde_json::Value>,
+    },
+
+    /// An export file is larger than the import reads ([ADR 0024]).
+    ///
+    /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    #[error("The file is larger than {max_mib} MiB, so it cannot be an export of GTT")]
+    TransferTooLarge { max_mib: u64 },
+
+    /// An export file has a newer format version than this build reads ([ADR 0024]).
+    ///
+    /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    #[error(
+        "The file uses export format version {found}, and this version of GTT reads up to \
+         version {supported}. Update GTT to import it"
+    )]
+    TransferUnsupportedVersion { found: u64, supported: u64 },
+
+    /// A replace import was asked while a game runs ([ADR 0024]): it would delete the game under
+    /// the tracker.
+    ///
+    /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    #[error("A game is running. Close it, then replace the data")]
+    TransferSessionRunning,
 }
 
 impl From<sgdb::SgdbError> for CoreError {
@@ -285,6 +318,10 @@ impl CoreError {
             Self::NoImage { .. } => "assets.no_image".to_owned(),
             Self::AssetsUnsupported { .. } => "assets.unsupported".to_owned(),
             Self::BackupFailed { .. } => "transfer.backup_failed".to_owned(),
+            Self::TransferInvalid { .. } => "transfer.invalid_file".to_owned(),
+            Self::TransferTooLarge { .. } => "transfer.too_large".to_owned(),
+            Self::TransferUnsupportedVersion { .. } => "transfer.unsupported_version".to_owned(),
+            Self::TransferSessionRunning => "transfer.session_running".to_owned(),
         }
     }
 
@@ -357,6 +394,11 @@ impl CoreError {
                 "source": session_source,
             })),
             Self::SessionRunning { id } => Some(serde_json::json!({ "id": id })),
+            Self::TransferInvalid { details, .. } => details.clone(),
+            Self::TransferUnsupportedVersion { found, supported } => Some(serde_json::json!({
+                "found": found,
+                "supported": supported,
+            })),
             Self::Sgdb(sgdb::SgdbError::RateLimited {
                 retry_after: Some(after),
             }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
@@ -587,6 +629,28 @@ mod tests {
             (
                 CoreError::BackupFailed { detail: "x".into() },
                 "transfer.backup_failed",
+            ),
+            (
+                CoreError::TransferInvalid {
+                    message: "x".into(),
+                    details: None,
+                },
+                "transfer.invalid_file",
+            ),
+            (
+                CoreError::TransferTooLarge { max_mib: 32 },
+                "transfer.too_large",
+            ),
+            (
+                CoreError::TransferUnsupportedVersion {
+                    found: 2,
+                    supported: 1,
+                },
+                "transfer.unsupported_version",
+            ),
+            (
+                CoreError::TransferSessionRunning,
+                "transfer.session_running",
             ),
         ];
         for (error, code) in &cases {

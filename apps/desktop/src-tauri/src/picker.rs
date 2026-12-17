@@ -159,3 +159,67 @@ pub(crate) async fn pick_image_file(
         }
     }
 }
+
+/// Lets the user choose where to save a JSON export (`transfer_export_via_picker`), in a save
+/// dialog that is modal to `window`. It offers `file_name` (`gtt-export-<UTC date>.json`, from the
+/// core) and shows JSON files. The page sets no option.
+///
+/// Returns the one-picker guard with the path, so that the caller holds the slot until the file
+/// is written; `None` when the user cancels, when a picker is already open, or when the picker
+/// returned no local path.
+pub(crate) async fn pick_export_target(
+    window: &WebviewWindow<Wry>,
+    file_name: &str,
+) -> Option<(OpenGuard, PathBuf)> {
+    let guard = begin()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_title("Export all data")
+        .set_parent(window)
+        .set_file_name(file_name)
+        .add_filter("JSON file", &["json"])
+        .save_file(move |picked| {
+            // The receiver is gone if the command was dropped: nothing to do.
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some((guard, path)),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}
+
+/// Lets the user pick a JSON export to import (`transfer_import_via_picker`), in a picker that
+/// is modal to `window` and shows JSON files. The page sets no option.
+///
+/// Returns the one-picker guard with the path: the caller holds it through the confirmation and
+/// the import, so that the page cannot open a second dialog meanwhile. `None` as in
+/// [`pick_export_target`].
+pub(crate) async fn pick_export_to_import(
+    window: &WebviewWindow<Wry>,
+) -> Option<(OpenGuard, PathBuf)> {
+    let guard = begin()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_title("Import data")
+        .set_parent(window)
+        .add_filter("JSON file", &["json"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some((guard, path)),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}

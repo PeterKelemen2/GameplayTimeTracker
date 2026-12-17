@@ -152,6 +152,23 @@ export const commands = {
 	 * `games-changed`. There is no undo: the page asks first (ADR 0025).
 	 */
 	sessionsDelete: (id: SessionId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("sessions_delete", { id }, options)),
+	/**
+	 * Opens the native save dialog over the window and writes all data as a JSON export to the
+	 * place the user picks (ADR 0024): a temporary file, then a rename, so a failure leaves no
+	 * partial file. The offered name is `gtt-export-<UTC date>.json`. Returns `false` when the user
+	 * cancels, or when a picker is already open; `true` when the file is written. The page never
+	 * learns the path. Running sessions are left out of the file.
+	 */
+	transferExportViaPicker: (options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_export_via_picker", undefined, options)),
+	/**
+	 * Opens the native file picker over the window, checks the picked JSON export, shows a native
+	 * confirmation with the counts (for `replace`: that all data is replaced and a backup is made
+	 * first), then makes a database backup and imports in one transaction (ADR 0024). Returns the
+	 * summary, `declined` when the user did not approve (or another import runs), or `null` when the
+	 * user cancels the picker or a picker is already open. The page sends only the mode: it never
+	 * supplies a path and cannot answer the dialog.
+	 */
+	transferImportViaPicker: (mode: ImportMode, options?: InvokeOptions) => typedError<ImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_import_via_picker", { mode }, options)),
 };
 
 /** Events */
@@ -262,6 +279,15 @@ export type DayPlaytime = {
 	date: string,
 	/**  The milliseconds played on that day. The UI rounds only when it shows them. */
 	ms: number,
+};
+
+/**  What a replace deleted. */
+export type DeletedCounts = {
+	games: number,
+	launch_configs: number,
+	matchers: number,
+	sessions: number,
+	themes: number,
 };
 
 /**
@@ -466,6 +492,110 @@ export type ImageKind =
 "icon" | 
 /**  The wide banner at the top of the game page. */
 "hero";
+
+/**  What an import did with the entries of one kind. */
+export type ImportCounts = {
+	new: number,
+	changed: number,
+	unchanged: number,
+	skipped: number,
+};
+
+/**  The kinds of entries an import counts. */
+export type ImportKind = "game" | "launch_config" | "matcher" | "session" | "theme";
+
+/**  What an import does with the data that is already there. */
+export type ImportMode = 
+/**  Rows are matched by ID, and the file wins for the fields it carries. */
+"merge" | 
+/**
+ *  Every game, session, launch config, matcher, custom theme and exported setting is
+ *  deleted first.
+ */
+"replace";
+
+/**
+ *  What `transfer_import_via_picker` returns when the user did not cancel the picker. In JSON:
+ *  `{ "outcome": "imported", "summary": { … } }` or `{ "outcome": "declined" }`.
+ */
+export type ImportOutcome = ImportOutcome_Serialize | ImportOutcome_Deserialize;
+
+/**
+ *  What `transfer_import_via_picker` returns when the user did not cancel the picker. In JSON:
+ *  `{ "outcome": "imported", "summary": { … } }` or `{ "outcome": "declined" }`.
+ */
+export type ImportOutcome_Deserialize = { outcome: "imported"; summary: ImportSummary_Deserialize } | 
+/**  The user declined the confirmation, or another import was running. Nothing was written. */
+{ outcome: "declined" };
+
+/**
+ *  What `transfer_import_via_picker` returns when the user did not cancel the picker. In JSON:
+ *  `{ "outcome": "imported", "summary": { … } }` or `{ "outcome": "declined" }`.
+ */
+export type ImportOutcome_Serialize = { outcome: "imported"; summary: ImportSummary_Serialize } | 
+/**  The user declined the confirmation, or another import was running. Nothing was written. */
+{ outcome: "declined" };
+
+/**  The result of an import, and the counts the confirmation shows. */
+export type ImportSummary = ImportSummary_Serialize | ImportSummary_Deserialize;
+
+/**  The result of an import, and the counts the confirmation shows. */
+export type ImportSummary_Deserialize = {
+	mode: ImportMode,
+	games: ImportCounts,
+	launch_configs: ImportCounts,
+	matchers: ImportCounts,
+	/**  Sessions are new or skipped: an ID that is already here is skipped. */
+	sessions: ImportCounts,
+	themes: ImportCounts,
+	/**  Launch configs that are new or changed, so the launcher asks before it first starts them. */
+	unconfirmed_launch_configs: number,
+	/**  The registry settings whose value changes. */
+	settings_changed: string[],
+	/**
+	 *  Setting keys of the file that were skipped (unknown, internal, or
+	 *  `startup.launch_on_login`), made safe and cut, at most [`MAX_REPAIRS`].
+	 */
+	settings_skipped: string[],
+	settings_skipped_total: number,
+	/**  At most [`MAX_LISTED`] entries. */
+	skipped: SkippedEntry[],
+	skipped_total: number,
+	/**  At most [`MAX_REPAIRS`] entries. */
+	theme_repairs: ThemeRepair[],
+	theme_repairs_total: number,
+	/**  Replace only: what was deleted. */
+	deleted?: DeletedCounts | null,
+};
+
+/**  The result of an import, and the counts the confirmation shows. */
+export type ImportSummary_Serialize = {
+	mode: ImportMode,
+	games: ImportCounts,
+	launch_configs: ImportCounts,
+	matchers: ImportCounts,
+	/**  Sessions are new or skipped: an ID that is already here is skipped. */
+	sessions: ImportCounts,
+	themes: ImportCounts,
+	/**  Launch configs that are new or changed, so the launcher asks before it first starts them. */
+	unconfirmed_launch_configs: number,
+	/**  The registry settings whose value changes. */
+	settings_changed: string[],
+	/**
+	 *  Setting keys of the file that were skipped (unknown, internal, or
+	 *  `startup.launch_on_login`), made safe and cut, at most [`MAX_REPAIRS`].
+	 */
+	settings_skipped: string[],
+	settings_skipped_total: number,
+	/**  At most [`MAX_LISTED`] entries. */
+	skipped: SkippedEntry[],
+	skipped_total: number,
+	/**  At most [`MAX_REPAIRS`] entries. */
+	theme_repairs: ThemeRepair[],
+	theme_repairs_total: number,
+	/**  Replace only: what was deleted. */
+	deleted: DeletedCounts | null,
+};
 
 /**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
 export type ImportedTheme = ImportedTheme_Serialize | ImportedTheme_Deserialize;
@@ -868,6 +998,40 @@ export type SgdbCandidate_Serialize = {
 	verified: boolean,
 };
 
+/**  Why an entry of the file was not imported. */
+export type SkipReason = 
+/**  Another game has the game's `legacy_key` (ADR 0010). */
+"legacy_key_taken" | 
+/**  Another game has the game's SteamGridDB ID (ADR 0005). */
+"sgdb_id_taken" | 
+/**  Its game was skipped. */
+"game_skipped" | 
+/**  The ID belongs to a launch config or matcher of another game. */
+"other_game" | 
+/**  The game already has a matcher of this kind and value. */
+"duplicate_matcher" | 
+/**  A session with this ID is already here. */
+"already_present" | 
+/**  The session overlaps a session of the same game (ADR 0025). */
+"overlap" | 
+/**  The session starts before 2000-01-01. */
+"starts_before_2000" | 
+/**  The session ends before it starts. */
+"ends_before_start" | 
+/**  The session is longer than 7 days. */
+"longer_than_7_days" | 
+/**  The session ends after now. */
+"ends_in_future" | 
+/**  The theme has the ID of a built-in theme. */
+"builtin_theme";
+
+/**  One entry that was not imported. */
+export type SkippedEntry = {
+	kind: ImportKind,
+	id: string,
+	reason: SkipReason,
+};
+
 /**  The result of `stats_totals`: every game that is not deleted, and their sum. */
 export type StatsTotals = {
 	total_seconds: number,
@@ -976,6 +1140,14 @@ export type ThemeProfile_Serialize = {
 	document: Value,
 	created_at: number,
 	updated_at: number | null,
+};
+
+/**  A value of an imported theme that the theme validator replaced. */
+export type ThemeRepair = {
+	theme_id: ThemeProfileId,
+	/**  The dotted path of the value, made safe by the validator. */
+	path: string,
+	code: ThemeIssueCode,
 };
 
 /**  A theme in the list, without its document. */

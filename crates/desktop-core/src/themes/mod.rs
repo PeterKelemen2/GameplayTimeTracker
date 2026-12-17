@@ -193,7 +193,7 @@ macro_rules! select_row {
 
 /// A stored document, validated again. A row that does not validate any more (edited by hand, or
 /// written by a newer version) reads as `Dark`, and the problem goes to the log.
-fn stored_document(id: ThemeProfileId, settings: &str) -> Validated {
+pub(crate) fn stored_document(id: ThemeProfileId, settings: &str) -> Validated {
     match validate_text(settings.as_bytes()) {
         Ok(validated) => {
             if !validated.issues.is_empty() {
@@ -229,7 +229,7 @@ impl Row {
 }
 
 /// The text to store for a validated document: compact JSON.
-fn document_text(document: &Value) -> CoreResult<String> {
+pub(crate) fn document_text(document: &Value) -> CoreResult<String> {
     serde_json::to_string(document).map_err(|e| CoreError::Internal {
         detail: e.to_string(),
     })
@@ -247,7 +247,7 @@ const fn is_bidi_control(c: char) -> bool {
 /// A theme name, checked like a game name: 1 to [`MAX_THEME_NAME_CHARS`] characters after
 /// trimming, and no control characters, bidi controls or line separators. Other format
 /// characters (the zero-width joiner of emoji sequences) are allowed. Returns the trimmed name.
-fn checked_name(value: &str) -> CoreResult<String> {
+pub(crate) fn checked_name(value: &str) -> CoreResult<String> {
     let name = value.trim();
     let chars = name.chars().count();
     if chars == 0 || chars > MAX_THEME_NAME_CHARS {
@@ -269,7 +269,7 @@ fn checked_name(value: &str) -> CoreResult<String> {
 }
 
 /// The key two names clash on.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.to_lowercase()
 }
 

@@ -103,7 +103,8 @@ An export file can come from someone else, and a script in the webview can call 
   - references: every `game_id` names a game in the file or in the database; IDs are unique within each array; each
     game has at most one default launch config
 - Session bounds are the cloud's: `ended_at >= started_at`, at most 7 days long, `started_at` not before
-  2000-01-01, `ended_at` at most 5 minutes after now. The tracker can write a session that breaks them (a game left
+  2000-01-01, `ended_at` not after now (stricter than the cloud's 5 minutes of slack: the
+  overlap rule of [ADR 0025] needs it). The tracker can write a session that breaks them (a game left
   running for 8 days), so a session out of bounds is **skipped and listed**, not refused.
 - Any other failure refuses the whole file with `transfer.invalid_file`. The details name the array, the index and
   the field, never the value. Nothing has been written at that point.

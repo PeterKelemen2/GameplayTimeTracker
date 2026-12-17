@@ -21,6 +21,7 @@ pub mod shortcuts;
 pub mod stats;
 pub mod themes;
 pub mod tracker;
+pub mod transfer;
 
 mod core;
 mod tracking;

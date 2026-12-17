@@ -207,6 +207,17 @@ impl Sessions {
         &self.unwritten
     }
 
+    /// `now` on the clock of manual sessions, and a copy of the tracker's unwritten sessions, both
+    /// read under the tracker's lock, as [`plan_manual`](Self::plan_manual) reads them. For the
+    /// JSON import (`transfer`), which checks its sessions with the same overlap rule.
+    pub(crate) fn now_and_unwritten(&self) -> (Timestamp, Vec<UnwrittenSession>) {
+        let list = self.unwritten.lock();
+        let now = self.clock.now();
+        let copy = list.clone();
+        drop(list);
+        (now, copy)
+    }
+
     /// Reads `now` for manual sessions from `clocks`: the tracker's clocks, or fakes in tests.
     pub(crate) fn use_clocks(&self, clocks: Arc<dyn Clocks>) {
         self.clock.set(clocks);

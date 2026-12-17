@@ -1047,7 +1047,7 @@ The format, the limits and the merge and replace rules are in [ADR 0024]; the da
 - **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a regular file of at most
   32 MiB, with limits per kind. Every value gets the checks of the IPC command that would create it: names, the
   typed-path checks for launch targets and matchers, the URI checks, the theme validator, the settings registry, and
-  the session bounds of the cloud. Then a **native** confirmation from Rust shows the counts, the core makes a
+  the session bounds of the cloud, with no session that ends after now. Then a **native** confirmation from Rust shows the counts, the core makes a
   pre-import database backup, and it imports in one transaction.
   - *merge*: rows are matched by id, and the file wins. A launch config that the file changes loses its launch
     confirmation; one that it leaves unchanged keeps it. Sessions that are already present are skipped, and so are
@@ -1058,6 +1058,20 @@ The format, the limits and the merge and replace rules are in [ADR 0024]; the da
     the commit.
   - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]). Imported games have no
     images; the asset pipeline gets them as for a new game.
+  - The confirmation text holds counts and fixed words only: no name, path or URI from the file. The core writes it
+    (`transfer::confirm_request`), and the shell shows it.
+  - The core plans the import twice: once for the counts of the confirmation, and again inside the write
+    transaction, on the state it then writes to. The result can differ a little from the counts that the user saw.
+  - A matcher that repeats the kind and value of another matcher of its game (with the platform's case rule) is
+    skipped and listed. IDs must be unique within each array; the same ID in two arrays is allowed.
+  - Timestamps outside the sessions (`created_at`, `updated_at`, `exported_at`) must be from 1970 to 9999.
+  - The command returns `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve, or
+    another import runs), or `null` (the picker was cancelled). The summary has the counts per kind (new, changed,
+    unchanged, skipped), the skipped entries with their reason (at most 100 listed), the settings that changed and
+    the setting keys that were skipped, the theme repairs (at most 20 listed), and for replace what was deleted.
+  - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
+    `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
+    `transfer.backup_failed`. Nothing is written in any of these cases.
 - **Import review (M4).** An export file can come from someone else. In M3 the confirmation shows counts only, so a
   hostile file can still plant launch configs that ask before they start, change matchers, settings and themes, and
   add playtime ([ADR 0024] lists it all). The M4 review lists, before the import writes anything:

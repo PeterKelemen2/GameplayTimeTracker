@@ -12,7 +12,8 @@
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
-//! [`themes_export_via_picker`] and [`assets_set_custom_via_picker`].
+//! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`]
+//! and [`transfer_import_via_picker`].
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -95,6 +96,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         sessions_list,
         sessions_add_manual,
         sessions_delete,
+        transfer_export_via_picker,
+        transfer_import_via_picker,
     ]
 }
 
@@ -559,6 +562,59 @@ pub(crate) async fn sessions_add_manual(
 #[tauri::command]
 pub(crate) async fn sessions_delete(core: State<'_, Core>, id: SessionId) -> IpcResult<()> {
     ipc(core.sessions().delete(id).await)
+}
+
+/// Opens the native save dialog over the window and writes all data as a JSON export to the
+/// place the user picks (ADR 0024): a temporary file, then a rename, so a failure leaves no
+/// partial file. The offered name is `gtt-export-<UTC date>.json`. Returns `false` when the user
+/// cancels, or when a picker is already open; `true` when the file is written. The page never
+/// learns the path. Running sessions are left out of the file.
+#[tauri::command]
+pub(crate) async fn transfer_export_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<bool> {
+    let file_name = desktop_core::transfer::export_file_name(desktop_core::db::now());
+    let Some((_guard, path)) = crate::picker::pick_export_target(&window, &file_name).await else {
+        return Ok(false);
+    };
+    // Built after the pick, so it holds the data as it is when the file is written.
+    let export = ipc(core.transfer().export().await)?;
+    tracing::debug!(path = %path.display(), "writing an export");
+    let written = tokio::task::spawn_blocking(move || {
+        crate::theme_files::write_atomic(&path, export.text.as_bytes())
+    })
+    .await
+    .map_err(|e| {
+        ErrorPayload::from(CoreError::Internal {
+            detail: e.to_string(),
+        })
+    })?;
+    ipc(written.map(|()| true).map_err(CoreError::from))
+}
+
+/// Opens the native file picker over the window, checks the picked JSON export, shows a native
+/// confirmation with the counts (for `replace`: that all data is replaced and a backup is made
+/// first), then makes a database backup and imports in one transaction (ADR 0024). Returns the
+/// summary, `declined` when the user did not approve (or another import runs), or `null` when the
+/// user cancels the picker or a picker is already open. The page sends only the mode: it never
+/// supplies a path and cannot answer the dialog.
+#[tauri::command]
+pub(crate) async fn transfer_import_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    mode: desktop_core::transfer::ImportMode,
+) -> IpcResult<Option<desktop_core::transfer::ImportOutcome>> {
+    // The guard stays held through the confirmation and the import: one dialog at a time.
+    let Some((_guard, path)) = crate::picker::pick_export_to_import(&window).await else {
+        return Ok(None);
+    };
+    let confirmer = crate::confirm::NativeImportConfirmer::new(window);
+    ipc(core
+        .transfer()
+        .import_file(&path, mode, &confirmer)
+        .await
+        .map(Some))
 }
 
 #[cfg(test)]

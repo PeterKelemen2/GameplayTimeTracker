@@ -53,4 +53,6 @@ pub const COMMANDS: &[&str] = &[
     "sessions_list",
     "sessions_add_manual",
     "sessions_delete",
+    "transfer_export_via_picker",
+    "transfer_import_via_picker",
 ];

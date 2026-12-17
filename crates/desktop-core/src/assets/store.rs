@@ -153,6 +153,28 @@ impl ImageStore {
         }
         Ok(())
     }
+
+    /// Removes the folder of a game's images with everything in it, for a game that no longer
+    /// exists (a replace import, [ADR 0024]). A missing folder is no error. Blocks.
+    ///
+    /// The folder name is the game's ID, never a stored path. `remove_dir_all` does not follow
+    /// symbolic links: a link in the folder, or a link in place of the folder, is removed itself,
+    /// never its target.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error if the folder exists and cannot be removed.
+    ///
+    /// [ADR 0024]: ../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    pub(crate) fn remove_game(&self, game_id: GameId) -> io::Result<()> {
+        let dir = self.game_dir(game_id);
+        match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&dir),
+            Ok(_) => fs::remove_file(&dir),
+        }
+    }
 }
 
 /// `icon.<hash8>.png` or `hero.<hash8>.png` for these bytes.
