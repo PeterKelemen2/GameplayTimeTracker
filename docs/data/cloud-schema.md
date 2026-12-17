@@ -2,18 +2,21 @@
 
 This schema is based on the original plan. The tables after it list each change and the reason for it.
 
-- All IDs are UUIDv7 and all times are `timestamptz`.
+- All IDs are UUIDv7, made in Rust, and all times are `timestamptz`. Seeded roles and permissions have fixed UUIDs
+  written in the migration.
+- Each milestone adds one migration with its own tables ([§ Migrations and tests](#migrations-and-tests),
+  [ADR 0036]). This file shows the full schema of every milestone.
 - "Ownership-scoped" tables have a `user_id` column, and every query on them filters by it
   ([cloud.md § Roles and permissions](../architecture/cloud.md#roles-and-permissions)).
 
 ```dbml
 Table users {
   id uuid [primary key]
-  email varchar [unique, not null, note: 'stored lower-cased']
-  username varchar [not null, note: 'unique on its NFKC-normalized, lower-cased form']
+  email varchar [unique, not null, note: 'trimmed and stored lower-cased; at most 254 bytes; the login name']
+  username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form']
   password_hash varchar [not null, note: 'Argon2id PHC string']
   display_name varchar
-  profile_picture_blob_id uuid [null]
+  profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; M7 adds it with blobs']
   profile_picture_updated_at timestamptz [null]
   default_visibility varchar [not null, default: 'public', note: 'public | private']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
@@ -99,9 +102,9 @@ Table devices {
 Table auth_sessions {
   id uuid [primary key]
   user_id uuid [not null]
-  device_id uuid [null, note: 'NULL for web sessions']
+  device_id uuid [null, note: 'NULL for web sessions; created in M5 without its foreign key; M6 adds it with devices']
   session_type varchar [not null, note: 'web | device']
-  token_hash varchar [null, note: 'web: cookie token; device: current access token']
+  token_hash varchar [null, note: 'sha256 hex of the secret. web: cookie token; device: current access token']
   access_expires_at timestamptz [null]
   refresh_token_hash varchar [null, note: 'device only; rotated on every use (compare-and-swap)']
   previous_refresh_token_hash varchar [null, note: 'the token replaced by the last rotation; replay detection']
@@ -109,7 +112,7 @@ Table auth_sessions {
   expires_at timestamptz [not null]
   last_used_at timestamptz [note: 'written at most every 5 minutes']
   last_ip inet
-  user_agent varchar
+  user_agent varchar [note: 'stored at login, at most 256 bytes']
   revoked_at timestamptz
   created_at timestamptz [not null]
 
@@ -136,7 +139,7 @@ Table oauth_authorization_codes {
 }
 
 Table server_settings {
-  key varchar [primary key]
+  key varchar [primary key, note: 'M5: registration_mode, setup_token.<sha256 hex>']
   value jsonb [not null]
   updated_at timestamptz
 }
@@ -350,12 +353,12 @@ Table sgdb_cache {
 Table audit_log {
   id uuid [primary key]
   actor_user_id uuid [null]
-  action varchar [not null, note: 'user.create, role.grant, device.revoke, catalog.merge, …']
+  action varchar [not null, note: 'user.create, role.set, invite.create, device.revoke, catalog.merge, …']
   target_type varchar
   target_id uuid
   details jsonb [null, note: 'for example the snapshot ID of an admin download']
   ip inet
-  created_at timestamptz [not null, note: 'append-only: the app role has no UPDATE or DELETE on this table']
+  created_at timestamptz [not null, note: 'append-only: triggers refuse UPDATE, DELETE and TRUNCATE']
 
   indexes {
     created_at
@@ -372,7 +375,7 @@ Ref: invites.role_id > roles.id
 
 Ref: devices.user_id > users.id
 Ref: auth_sessions.user_id > users.id
-Ref: auth_sessions.device_id > devices.id
+Ref: auth_sessions.device_id > devices.id // added by the M6 migration
 Ref: oauth_authorization_codes.user_id > users.id
 
 Ref: game_external_ids.game_id > games.id
@@ -383,7 +386,7 @@ Ref: device_game_mappings.device_id > devices.id
 Ref: device_game_mappings.user_game_id > user_games.id
 
 Ref: blobs.user_id > users.id
-Ref: users.profile_picture_blob_id - blobs.id
+Ref: users.profile_picture_blob_id - blobs.id // added by the M7 migration
 Ref: save_snapshots.user_id > users.id
 Ref: save_snapshots.user_game_id > user_games.id
 Ref: save_snapshots.device_id > devices.id
@@ -414,6 +417,48 @@ Ref: admin_save_unlocks.user_game_id > user_games.id
 Postgres does not index foreign keys on its own. Every foreign key that a delete, a join or a cleanup job uses has an
 index above. Without one, deleting a user or a device scans the whole child table.
 
+## Migrations and tests
+
+The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then the bootstrap, under one
+session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
+in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
+later migration adds tables and foreign keys, not columns to them.
+
+| Migration    | Tables                                                                                                 |
+|--------------|--------------------------------------------------------------------------------------------------------|
+| M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
+| M6 (planned) | `devices`, `oauth_authorization_codes`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`; the foreign key `auth_sessions.device_id` |
+| M7 (planned) | `blobs`, `save_snapshots`, `save_snapshot_entries`, `upload_sessions`, `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id` |
+| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`, `sgdb_cache`                        |
+
+The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move one when it is built.
+
+- **Seed data.** The M5 migration seeds the roles `admin` and `user` and the permissions `users.manage`,
+  `server.settings`, `audit.read`, `catalog.merge`, `stats.view_public`, `files.read_any` and `storage.view`.
+  `admin` gets all of them, `user` gets `stats.view_public`. Later milestones only add grants.
+- **Append-only audit log.** `audit_log` has a `BEFORE UPDATE OR DELETE … FOR EACH ROW` trigger and a
+  `BEFORE TRUNCATE … FOR EACH STATEMENT` trigger that raise an exception. The server uses one database user that owns
+  the tables, so a `REVOKE` would not bind it; the trigger does. It guards against app bugs and SQL injection through
+  the app, not against the owner or a superuser, who can drop it.
+- **Queries** are runtime `sqlx::query` and `query_as` with binds, not the `query!` macros, so the build needs no
+  database.
+- **Pool.** `GTT_DB_MAX_CONNECTIONS` connections (default 10); acquiring one times out after 5 s.
+
+### Running the DB tests
+
+DB tests use `#[sqlx::test]`: each test gets a fresh database, and the tests run in parallel. They need a running
+Postgres named by `DATABASE_URL`. `docker/compose.test.yml` runs the pinned Postgres 17 image, the same one as the
+Linux CI job, on `127.0.0.1:55432`, with its data on a tmpfs. It is for tests only.
+
+```sh
+docker compose -f docker/compose.test.yml up -d
+DATABASE_URL=<the URL that docker/compose.test.yml names> cargo test -p cloud-server
+docker compose -f docker/compose.test.yml down
+```
+
+Without `DATABASE_URL`, the DB tests print a message and skip, so `cargo test` passes without Docker. The Windows CI
+job skips them, because the server runs only on Linux.
+
 ## Changes from the original plan
 
 | Table / column                                     | Change   | Reason                                                                                                 |
@@ -439,7 +484,7 @@ index above. Without one, deleting a user or a device scans the whole child tabl
 | `oauth_authorization_codes.session_id`             | added    | A reused code revokes the session it created (RFC 6749 §4.1.2)                                         |
 | `games.verified_at`                                | added    | Catalog rows that were not checked against SGDB stay out of shared stats                               |
 | `blobs.unreferenced_since`                         | added    | GC grace period, so GC never deletes a blob that a commit is about to reference                        |
-| `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries                                     |
+| `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries. A trigger enforces it ([ADR 0036]) |
 | `private_mode_periods`                             | new      | The server can tell whether private mode covered a session that synced late                            |
 | `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session. Seconds per source, overlaps merged ([ADR 0010]) |
 | `imported_offsets`                                 | new      | Legacy v2 playtime ([ADR 0009]), deduplicated per user by `legacy_key`, so the same data imported on two PCs counts once ([ADR 0010]) |
@@ -450,7 +495,8 @@ index above. Without one, deleting a user or a device scans the whole child tabl
 ## Token format
 
 Web, access and refresh tokens use the format `<session_id>.<256-bit random secret, base64url>`, and only
-`sha256(secret)` is stored.
+`sha256(secret)` is stored, as hex. `session_id` is the hyphenated UUID of the `auth_sessions` row, and the secret is
+32 random bytes in base64url without padding. A malformed token counts as no session ([ADR 0038]).
 
 The session ID prefix makes the lookup a primary-key read. The secret is then compared in constant time:
 
@@ -467,3 +513,5 @@ a session ID could log its user out.
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
+[ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md

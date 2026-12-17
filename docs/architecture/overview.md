@@ -61,7 +61,7 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 | `crates/protocol/`            | Types shared by desktop and cloud                  |
 | `crates/sgdb/`                | SteamGridDB client                                 |
 | `packages/ui/`                | `@gtt/ui`                                          |
-| `docker/`                     | Dockerfile, compose example                        |
+| `docker/`                     | Dockerfile, compose and Caddyfile examples, the test database ([ADR 0040]) |
 | `docs/`                       | This documentation                                 |
 | `Cargo.toml`                  | `[workspace]`                                      |
 | `pnpm-workspace.yaml`         | The pnpm workspace                                 |
@@ -74,17 +74,18 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 | Language (backend)   | Rust (stable), tokio                           |                                                                                               |
 | Desktop shell        | Tauri 2                                        | Plugins in use: single-instance, autostart, dialog. Planned: opener (external links), updater |
 | HTTP server          | axum + tower / tower-http                      |                                                                                               |
-| Database access      | sqlx                                           | SQLite on desktop, Postgres on cloud. Migrations embedded.                                    |
+| Database access      | sqlx                                           | SQLite on desktop, Postgres 17 on cloud. Migrations embedded; runtime queries, no `query!` macros ([ADR 0036]) |
 | Process listing      | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)                                              |
 | Images               | `image` crate, `pelite` for PE icon extraction |                                                                                               |
 | Time zones           | `jiff`                                         | Splits sessions into local days for stats ([ADR 0022])                                        |
 | Secrets on desktop   | `keyring` crate (OS credential store)          | Falls back to a 0600 file with a warning                                                      |
-| Password hashing     | Argon2id                                       | Cloud only                                                                                    |
+| Password hashing     | Argon2id, m = 19 MiB, t = 2, p = 1             | Cloud only, behind a semaphore ([ADR 0037])                                                   |
+| Rate limiting        | `governor`                                     | Cloud only, in process, so the limits apply per replica ([ADR 0039])                          |
 | TS bindings          | `specta` + `tauri-specta`                      | Generated, never hand-written                                                                 |
 | Frontend             | Vue 3, TypeScript, Vite                        | Custom router, own SVG icons ([frontend.md](frontend.md))                                     |
 | Lint / format (TS)   | oxlint, oxfmt                                  |                                                                                               |
 | Lint / format (Rust) | clippy (`-D warnings`), rustfmt                |                                                                                               |
-| Tests                | `cargo test`, vitest                           |                                                                                               |
+| Tests                | `cargo test`, vitest                           | Cloud DB tests: `#[sqlx::test]` against a pinned Postgres 17 ([ADR 0036])                     |
 | Package manager      | pnpm                                           |                                                                                               |
 
 ## Cross-cutting conventions
@@ -131,3 +132,7 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 [ADR 0007]: ../decisions/0007-polling-tracker-timestamp-sessions.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md
+[ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
+[ADR 0037]: ../decisions/0037-accounts-passwords-bootstrap-registration-invites.md
+[ADR 0039]: ../decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+[ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md

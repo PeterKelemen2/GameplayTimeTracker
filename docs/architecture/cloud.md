@@ -13,18 +13,44 @@ It needs a Postgres database and a writable data volume.
 |-----------------|------------------------------------------------|---------------------------------------|
 | `/api/v1/...`   | JSON API for the web UI and desktop clients    | Web: session cookie. Desktop: bearer access token. |
 | `/oauth/...`    | Authorization and token endpoints for desktop pairing | See below                             |
-| `/healthz`      | Liveness and readiness                         | None                                  |
+| `/healthz`      | `200` when the database answers `SELECT 1` within 2 s, else `503` ([ADR 0040]) | None          |
 | `/*`            | SPA assets. Unknown paths return `index.html`. | None                                  |
 
-`GET /api/v1/server-info` is public and returns:
+`GET /api/v1/server-info` is public ([ADR 0039]). Its type lives in the `protocol` crate:
 
-- server version
-- the lowest supported desktop version
-- whether registration is open
-- whether the request came in over TLS, as seen behind the trusted proxies
-- whether the SGDB proxy is enabled
+| Field                 | Value                                                                                  |
+|-----------------------|----------------------------------------------------------------------------------------|
+| `version`             | the server version                                                                     |
+| `min_desktop_version` | the lowest supported desktop version (`"3.0.0"`)                                       |
+| `registration_mode`   | `closed`, `invite` or `open`                                                           |
+| `tls`                 | whether this request came in over TLS, as seen behind the trusted proxies              |
+| `sgdb_proxy`          | whether the SGDB proxy is enabled (`false` until M8)                                   |
+| `setup_required`      | `true` while no user exists, so the web UI can send a visitor to the setup page        |
 
 The desktop calls it first, before it pairs.
+
+### Configuration
+
+The server reads its settings from environment variables. Invalid settings stop the server with a clear error, never
+a panic. A secret given both plainly and as `_FILE` is a startup error. A `_FILE` value loses one trailing newline
+(`\n` or `\r\n`).
+
+| Variable                                  | Default               | Meaning                                                        |
+|-------------------------------------------|-----------------------|----------------------------------------------------------------|
+| `GTT_BIND`                                | `0.0.0.0:8080`        | Address and port to listen on                                  |
+| `GTT_DATABASE_URL` or `_FILE`             | required              | Postgres connection URL                                        |
+| `GTT_PUBLIC_URL`                          | unset                 | Public address: CSRF origin ([ADR 0038]), the setup link       |
+| `GTT_TRUSTED_PROXIES`                     | empty                 | Proxy IPs or CIDRs, comma-separated ([ADR 0039])               |
+| `GTT_DB_MAX_CONNECTIONS`                  | `10`                  | Size of the connection pool ([ADR 0036])                       |
+| `GTT_HASH_CONCURRENCY`                    | available parallelism | Argon2id hashes that may run at once ([ADR 0037])              |
+| `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin ([ADR 0037])                  |
+| `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin                            |
+| `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin                            |
+| `GTT_DATA_DIR`                            | unset                 | The data volume. Documented for M7; M5 does not read it        |
+| `RUST_LOG`                                | unset                 | Log filter (`tracing`)                                         |
+
+Later milestones add the settings named in the sections below (`GTT_DEFAULT_QUOTA_BYTES`, `GTT_SGDB_API_KEY` and
+others).
 
 ### Security headers and request limits
 
@@ -37,18 +63,24 @@ Every response carries:
 - `Referrer-Policy: no-referrer`. The setup and invite pages carry a token in the URL, and the token must not leak to
   other sites through the `Referer` header.
 - `Strict-Transport-Security: max-age=31536000` when the request came over TLS.
+- `Cache-Control: no-store` on every `/api/` response.
 
 No route sends CORS headers, so other origins never get credentialed access to the API.
 
-Limits:
+Limits ([ADR 0039]):
 
-- Every route has an explicit body size limit:
-  - JSON: 64 KiB by default
-  - snapshot manifests: 16 MiB
-  - upload chunks: `chunk_size`
-  - avatars: 10 MiB
-- A general rate limiter covers every route. It counts per token, or per IP for unauthenticated requests. Login,
-  `/oauth/token`, setup and invite redemption have stricter limits.
+- Every route has an explicit body size limit. A body over it gets `413 request.too_large`.
+  - JSON: 64 KiB. In M5 this limit covers every route, as a router layer (`RequestBodyLimitLayer`) plus
+    `DefaultBodyLimit`.
+  - snapshot manifests: 16 MiB (M7, layered on its route)
+  - upload chunks: `chunk_size` (M7)
+  - avatars: 10 MiB (M8)
+- A general rate limiter covers every route: per client IP 600 requests a minute (burst 300), plus per session token
+  300 a minute (burst 120) when a session cookie is sent. Login, setup and invite redemption have stricter limits
+  ([§ Users](#users)); `/oauth/token` gets its own in M6. A refused request gets `429 rate_limited` with
+  `Retry-After`.
+- The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
+  times each limit.
 
 ## Transport security
 
@@ -57,10 +89,12 @@ over TLS:
 
 - The web UI shows a persistent banner saying that passwords and tokens are sent unencrypted.
 - The desktop shows the same warning on the pairing screen, and the user must confirm it once per server.
-- Cookies are set without `Secure`. Over TLS they always carry `Secure`.
+- The session cookie is `gtt_session`, without `Secure`. Over TLS it is `__Host-gtt_session`, always with `Secure`
+  ([ADR 0038]).
 
 The documentation recommends a reverse proxy with TLS (Caddy, Traefik, nginx). The server trusts `X-Forwarded-For`
-and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from nowhere by default.
+and `X-Forwarded-Proto` only from the IPs and CIDRs in `GTT_TRUSTED_PROXIES`, and from nowhere by default
+([ADR 0039]). The request came over TLS when the rightmost `X-Forwarded-Proto` value is `https`.
 
 - `GTT_TRUSTED_PROXIES` should name the proxy's exact address, not a whole Docker range. With a broad range, these
   peers can forge the headers:
@@ -70,7 +104,8 @@ and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from n
 
   With forged headers, a client can spoof its IP to get around rate limits, and fake the TLS status.
 - The client IP is the rightmost `X-Forwarded-For` entry that is not a trusted proxy. The leftmost entry is set by the
-  client and must never be used.
+  client and is used only when every entry is a trusted proxy. An entry that does not parse stops the walk, and the
+  last trusted hop is used. IPv4-mapped IPv6 peers count as IPv4.
 - If requests arrive with `X-Forwarded-*` headers from an untrusted peer, the server logs a warning once. It usually
   means `GTT_TRUSTED_PROXIES` is missing, so every client shares the proxy's IP and the per-IP rate limits lock out
   everyone at once.
@@ -85,59 +120,95 @@ and `X-Forwarded-Proto` only from the CIDRs in `GTT_TRUSTED_PROXIES`, and from n
 
 ### Users
 
-- Passwords are hashed with Argon2id (OWASP parameters at the time of release). The parameters are stored in the hash
-  string, so they can be raised later.
-- **Bootstrap.** On first start with no users, the server prints a one-time setup token to the log. Opening
-  `/setup?token=…` creates the first admin.
-  - The token is single-use and expires after 1 hour. A restart with still no users prints a new one.
-  - The admin is created only if `users` is still empty, checked in the same transaction. Two concurrent setup
-    requests then cannot both create an admin.
+The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessions).
+
+- **Login is by email.** Emails are trimmed, stored lower-cased and unique. The username is a display handle, not a
+  login name.
+- **Passwords** are hashed with Argon2id, m = 19 MiB, t = 2, p = 1 (OWASP). The parameters are stored in the PHC
+  string, so they can be raised later; a login with older parameters stores a new hash. A password has at least 12
+  characters and at most 1024 bytes, with no composition rules.
+- **Bootstrap.** On a start with no users and no env bootstrap, the server makes a one-time setup token and logs the
+  path `/setup?token=…` (with `GTT_PUBLIC_URL` in front when it is set). Opening it creates the first admin.
+  - The token is single-use and expires after 1 hour. Only its SHA-256 is stored, in `server_settings`
+    (`setup_token.<hex>`), so it works on every replica. A restart with still no users prints a new one, and each
+    replica prints its own. Creating the admin deletes every other token.
+  - `POST /api/v1/setup` takes a transaction-level advisory lock, checks that `users` is still empty
+    (`409 setup.already_done`) and consumes the token with one conditional `DELETE … RETURNING`
+    (`403 setup.invalid_token`), all in one transaction. Two concurrent setup requests then cannot both create an
+    admin. On success the admin is logged in.
   - The SPA removes the token from the address bar at once (`history.replaceState`) and sends it in a POST body. The
-    server never logs query strings on `/setup` and `/invite/…`, so the token does not end up in access logs.
-  - For automated deployments, `GTT_BOOTSTRAP_ADMIN_EMAIL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD_FILE` can be set
-    instead. The server reads them only while no user exists, and logs a warning if they are still set after that.
-- **Registration modes**, set by admins: `closed` (admins create users), `invite` (single-use invite links) and
-  `open`. The default is `closed`.
-- **Login rate limits** apply per IP and per `(account, IP)` pair, with exponential backoff.
-  - A plain per-account lock would let anyone lock the admin out by failing logins on purpose. Instead, the
-    per-account counter adds a short delay of a few seconds at most, and never blocks login outright.
+    server never logs query strings, so the token does not end up in access logs. A test covers `/setup` and
+    `/invite`.
+  - For automated deployments, `GTT_BOOTSTRAP_ADMIN_EMAIL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD` (or `_FILE`), with the
+    optional `GTT_BOOTSTRAP_ADMIN_USERNAME` (default `admin`), can be set instead. The server reads them only while no
+    user exists, under the same lock, after the migrations. It then prints no setup token. It logs a warning if they
+    are still set after that.
+- **Registration modes**, set by admins (`server.settings`): `closed` (admins create users), `invite` (single-use
+  invite links) and `open`. The default is `closed`. `POST /api/v1/auth/register` answers `403 registration.closed`
+  in `closed` mode, needs an invite token in `invite` mode, and in `open` mode still consumes a token that is given.
+  A new user gets the role `user`, or the invite's role.
+- **Invites.** An admin creates an invite with a role (`user` or `admin`) and a lifetime of 1 hour to 30 days
+  (default 7 days). The 256-bit token is shown once, as the path `/invite?token=<token>`; only its SHA-256 is stored.
+  An unknown, used or expired token gets the same `403 invite.invalid`. Admins list invites (without tokens) and
+  revoke unused ones.
+- **Login rate limits** ([ADR 0039]) apply per IP (20 in 5 minutes) and per `(email, IP)` pair, with exponential
+  backoff after 5 failures (2^(n−5) s, at most 15 minutes).
+  - A plain per-account lock would let anyone lock the admin out by failing logins on purpose. Instead, after 10
+    failures in 15 minutes the per-email counter delays each attempt by `min(n − 9, 5)` seconds, and never blocks
+    login outright. It is keyed by the lower-cased email string, so unknown emails behave the same.
+  - Setup and invite redemption allow 10 requests per IP in 15 minutes.
   - The rate limit is checked before any password hashing starts.
-- **Hashing cost.** One Argon2id hash uses tens of MiB of memory, so a login flood could exhaust the server's RAM.
-  Hashing runs on the blocking thread pool behind a semaphore (default: one permit per CPU core). When every permit is
-  taken, the server answers `429` at once instead of queueing the request.
-- **No account enumeration.** Every failed login gets the same generic error and takes the same time. For an unknown
-  email, the server still verifies the password against a fixed dummy hash, so the response time does not show which
-  emails exist.
+- **Hashing cost.** One Argon2id hash uses 19 MiB of memory, so a login flood could exhaust the server's RAM.
+  Hashing runs on the blocking thread pool behind a semaphore with `GTT_HASH_CONCURRENCY` permits (default: the
+  available parallelism). When every permit is taken, the server answers `429 auth.busy` with `Retry-After: 1` at
+  once instead of queueing the request.
+- **No account enumeration.** Every failed login gets the same `401 auth.invalid_credentials` and takes the same
+  time. For an unknown email, the server still verifies the password against a dummy hash made at start, so the
+  response time does not show which emails exist. A disabled user's real hash is verified, then the same error is
+  returned. Registration does answer `409 users.email_taken`; it is `closed` by default and rate-limited.
 - **Session revocation.**
-  - Changing a password revokes all of the user's other sessions and devices.
-  - Disabling a user (`is_active = false`) revokes all of them.
-  - The auth middleware also checks `is_active` on every request, so a disabled user is locked out at once, even if a
+  - Changing a password revokes all of the user's other sessions and devices, and keeps the current session.
+  - An admin password reset and disabling a user (`is_active = false`) revoke all of them.
+  - The auth extractor also checks `is_active` on every request, so a disabled user is locked out at once, even if a
     revocation was missed.
-- **Usernames** are compared case-insensitively and after Unicode NFKC normalization (unique index on the normalized
-  value). `Admin` and `admin` cannot both exist on the public feed.
+- **Usernames** are compared case-insensitively and after Unicode NFKC normalization (unique index on
+  `lower(normalize(username, NFKC))`). `Admin` and `admin` cannot both exist on the public feed. A username has 3 to
+  32 characters: letters, digits, `_`, `-` and `.`, with no punctuation at the start or the end.
+- **Admins** create users with a password they choose; such a user gets `must_change_password`. The last active
+  admin cannot be disabled or lose the `admin` role (`409 users.last_admin`), and an admin cannot disable themselves
+  (`409 users.cannot_disable_self`).
 - **Password reset.** The server sends no email and has no SMTP settings. An admin resets a password by hand from the
   admin pages:
   1. The admin sets a temporary password. The server sets `users.must_change_password` and revokes all of the user's
      sessions.
   2. The admin passes the temporary password to the user outside the app.
   3. At the next login, the user must choose a new password before doing anything else. The server enforces this,
-     not only the UI. While `must_change_password` is set, every API call except changing the password and logging
-     out returns `403 auth.password_change_required`.
+     not only the UI. While `must_change_password` is set, every API call returns
+     `403 auth.password_change_required`, except `POST /api/v1/me/password` (which needs the temporary password as
+     `current_password`), `POST /api/v1/auth/logout` and `GET /api/v1/me`. The UI reads `GET /me` after a reload to
+     know that it must show the change form.
 
 ### Web sessions
 
-- Login creates an `auth_sessions` row with `session_type = 'web'`. The browser gets an opaque random token in an
-  `HttpOnly`, `SameSite=Lax` cookie. The database stores only the token's SHA-256 hash.
-- **CSRF.** Mutating requests must carry `X-GTT-CSRF: 1`, and their `Origin` must match the server's own origin. With
-  `SameSite=Lax`, this blocks cross-site form posts.
-  - A request that carries the cookie but has no `Origin` header is rejected.
-  - Login and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim into the
-    attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a plain HTML
-    form.
-- **Expiry.** Sessions expire after a sliding window (default 30 days). Users can revoke their sessions from the
-  profile page.
+- Login creates an `auth_sessions` row with `session_type = 'web'`. The token is `<session_id>.<secret>`
+  ([§ Token format](../data/cloud-schema.md#token-format)); the database stores only the SHA-256 of the secret.
+- **The cookie** is `__Host-gtt_session` (with `Secure`) when the request came over TLS, and `gtt_session` (without
+  `Secure`) over plain HTTP. Both have `HttpOnly; SameSite=Lax; Path=/; Max-Age=<remaining>`. The server reads only
+  the name that matches the request's TLS status. Logout and revocation clear the cookie.
+- **CSRF.** Every mutating request under `/api/` must carry `X-GTT-CSRF: 1`, and its `Origin` must equal the
+  server's own origin; otherwise `403 csrf.rejected`. With `SameSite=Lax`, this blocks cross-site form posts.
+  - **The server's origin** is the origin of `GTT_PUBLIC_URL` when it is set. Otherwise it is
+    `<scheme>://<Host header>`, with the scheme from the request's TLS status. `X-Forwarded-Host` is never read. The
+    server warns at start when `GTT_PUBLIC_URL` is not set.
+  - A request with no `Origin` header is rejected, with or without a cookie.
+  - Login, setup, register and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim
+    into the attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a
+    plain HTML form. M6 exempts requests that carry a bearer token and no cookie.
+- **Expiry.** Sessions expire after a sliding window of 30 days. Users can revoke their sessions from the profile
+  page.
 - **Write throttling.** The server updates `last_used_at`, `last_ip` and the sliding expiry at most once every
-  5 minutes per session. Otherwise every read request would also cause a database write.
+  5 minutes per session, with a conditional `UPDATE`. When it writes, it sends the cookie again with the new
+  `Max-Age`. Otherwise every read request would also cause a database write.
 
 ### Desktop pairing: OAuth 2.0 authorization code with PKCE
 
@@ -195,7 +266,8 @@ Parameters of the `/oauth/authorize` request (step 3):
 - **Redirect validation.** The authorization endpoint accepts only `http://127.0.0.1:<port>/cb` and `http://[::1]:<port>/cb`.
   Any port is allowed, as RFC 8252 §7.3 requires.
 - **Single-use secrets.** Authorization codes, invites and the setup token are each consumed with one conditional
-  statement (`UPDATE … WHERE used_at IS NULL … RETURNING`). Two concurrent requests then cannot both use the same one.
+  statement: `UPDATE … WHERE used_at IS NULL … RETURNING` for codes and invites, `DELETE … WHERE … RETURNING` for the
+  setup token ([ADR 0037]). Two concurrent requests then cannot both use the same one.
   If an authorization code is presented a second time, the server also revokes the session that the first exchange
   created (RFC 6749 §4.1.2).
 - **Loopback listener.** The desktop:
@@ -209,10 +281,13 @@ Parameters of the `/oauth/authorize` request (step 3):
 - **Seeded roles:**
   - `admin`: user management, server settings, the storage overview, and the game catalog.
   - `user`: everything about their own data.
-- Permissions are strings, such as `users.manage`, `server.settings`, `catalog.merge`, `stats.view_public`,
-  `files.read_any`.
-  They are seeded, and roles map to them through `role_permissions`. Handlers declare what they need through an
-  extractor: `RequirePermission<"users.manage">`.
+- Permissions are strings. The first migration seeds all of them: `users.manage`, `server.settings`, `audit.read`,
+  `catalog.merge`, `stats.view_public`, `files.read_any` and `storage.view`. `admin` has all of them, `user` has
+  `stats.view_public` ([ADR 0036]). Roles map to permissions through `role_permissions`.
+- Handlers declare what they need through an extractor whose parameter is a marker type, for example
+  `RequirePermission<UsersManage>`. The marker implements `Permission` with `const NAME: &'static str`, because const
+  `&str` generics are not stable Rust ([ADR 0038]). Not logged in: `401 auth.unauthenticated`; without the permission:
+  `403 auth.forbidden`.
 - **Ownership is not a permission.** Every query for user-owned data is scoped by the authenticated `user_id` inside
   the repository function. Handlers cannot call an unscoped variant, and none exists.
   - The ID-guessing case gets an integration test for every endpoint: user B requests user A's file ID and must get
@@ -225,6 +300,11 @@ Parameters of the `/oauth/authorize` request (step 3):
     `audit_log`. Admins can always see storage usage per user without unlocking.
   - The user is not notified of an unlock, and cannot read the audit entries about their own data. The audit log is
     for admins only.
+- **Audit log.** Every admin write adds one `audit_log` row: the actor, the action, the target, details without
+  secrets, and the IP. M5 writes `user.create`, `user.update` (the changed fields), `user.disable`, `user.enable`,
+  `role.set`, `user.password_reset`, `invite.create`, `invite.revoke`, `settings.registration_mode` and
+  `user.bootstrap`. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
+  ([ADR 0036]).
 
 ### Per-device permissions
 
@@ -517,25 +597,32 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - profile and avatar
   - privacy: default visibility, private session
   - public feed and user profiles
-- **Admin pages:** users (create, disable, roles, password reset), invites, registration mode, storage usage per
-  user, quotas, save access with the confirmation string, audit log, SGDB proxy status, catalog merge.
+- **Account pages (M5):** setup, login, register (open mode and invite), the forced password change, and the profile
+  (display name, password change, active web sessions with revoke) ([ADR 0041]).
+- **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
+  usage per user, quotas, save access with the confirmation string, audit log, SGDB proxy status and catalog merge
+  come later.
 - **Rankings** appear on game pages and on a server-wide leaderboard page.
 
 ## Deployment
+
+The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]).
 
 ```yaml
 # docker/compose.example.yml
 services:
   proxy:
-    image: caddy:2                        # terminates TLS; Caddyfile: reverse_proxy gtt:8080
+    image: caddy:2                        # terminates TLS; docker/Caddyfile.example: reverse_proxy gtt:8080
     ports: [ "80:80", "443:443" ]
     networks: { edge: { ipv4_address: 172.30.0.10 } }
   gtt:
-    image: ghcr.io/<owner>/gtt-cloud:latest
+    # No published image yet: build it yourself from this repository.
+    build: { context: .., dockerfile: docker/Dockerfile }
+    image: gtt-cloud:local
     environment:
       GTT_DATABASE_URL_FILE: /run/secrets/gtt_database_url
       GTT_PUBLIC_URL: https://gtt.example.com
-      GTT_DATA_DIR: /data
+      GTT_DATA_DIR: /data                 # used from M7
       GTT_TRUSTED_PROXIES: 172.30.0.10/32 # the proxy only, never a whole Docker range
       # GTT_SGDB_API_KEY_FILE: /run/secrets/sgdb_api_key
     secrets: [ gtt_database_url ]
@@ -544,7 +631,7 @@ services:
     depends_on: [ db ]
     # No published port: only the proxy reaches it.
   db:
-    image: postgres:17
+    image: postgres:17.12-bookworm
     environment:
       POSTGRES_USER: gtt
       POSTGRES_DB: gtt
@@ -565,14 +652,27 @@ volumes: { gtt-data: {}, gtt-db: {} }
   has a `_FILE` form, and the documentation uses that form. Plain environment variables show up in `docker inspect`
   and in process listings. The example contains no default passwords, because people copy examples as they are.
 - **Without a proxy** (plain HTTP on a LAN), publish `8080:8080` on `gtt` and leave `GTT_TRUSTED_PROXIES` unset.
-
-- **Image.** A multi-stage build produces a small runtime image (distroless or alpine) that runs as a non-root user.
-- **Startup.** On startup, the server runs migrations under a Postgres advisory lock, so several replicas can start
-  at the same time safely.
+- **Image.** A multi-stage build: the web UI with node and pnpm, then `cloud-server` in release mode, then the runtime
+  image `gcr.io/distroless/cc-debian12:nonroot`, pinned by digest. It runs as the nonroot user (uid 65532), owns
+  `/data`, and exposes `8080`. It has no shell and no `curl`. CI builds the image to prove that it works, and pushes
+  nothing.
+- **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`: the subcommand sends
+  `GET http://127.0.0.1:<port of GTT_BIND>/healthz` with a short timeout and exits with 0 or 1. Without arguments
+  (or with `serve`) the binary serves.
+- **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
+  lock, so several replicas can start at the same time safely ([ADR 0036]).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
   operator guide must say this clearly.
+- **Test database.** `docker/compose.test.yml` runs the pinned Postgres 17 on `127.0.0.1:55432` for the DB tests
+  only ([cloud-schema.md § Migrations and tests](../data/cloud-schema.md#migrations-and-tests)).
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
+[ADR 0037]: ../decisions/0037-accounts-passwords-bootstrap-registration-invites.md
+[ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md
+[ADR 0039]: ../decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+[ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
+[ADR 0041]: ../decisions/0041-the-m5-web-ui.md
