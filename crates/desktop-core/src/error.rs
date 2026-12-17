@@ -10,6 +10,7 @@
 
 use serde::Serialize;
 
+use crate::backups::BackupFailure;
 use crate::ids::SessionId;
 use crate::legacy::LegacyFailure;
 use crate::model::{SessionSource, Timestamp};
@@ -257,6 +258,17 @@ pub enum CoreError {
     /// [ADR 0027]: ../../docs/decisions/0027-v2-importer-in-m3.md
     #[error("{}", failure.message())]
     Legacy { failure: LegacyFailure },
+
+    /// A save backup failed or was refused ([ADR 0028]). The message is a fixed text, never a
+    /// path; `details` hold IDs and reason codes only.
+    ///
+    /// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+    #[error("{message}")]
+    Backup {
+        failure: BackupFailure,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
 }
 
 impl From<sgdb::SgdbError> for CoreError {
@@ -330,6 +342,7 @@ impl CoreError {
             Self::TransferUnsupportedVersion { .. } => "transfer.unsupported_version".to_owned(),
             Self::TransferSessionRunning => "transfer.session_running".to_owned(),
             Self::Legacy { failure } => format!("legacy.{}", failure.as_str()),
+            Self::Backup { failure, .. } => format!("backups.{}", failure.as_str()),
         }
     }
 
@@ -411,6 +424,7 @@ impl CoreError {
                 retry_after: Some(after),
             }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
             Self::Legacy { failure } => failure.details(),
+            Self::Backup { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -692,6 +706,30 @@ mod tests {
                 "legacy.unsupported_version",
             ),
         ];
+        let mut cases = cases;
+        for (failure, code) in [
+            (BackupFailure::NoConfig, "backups.no_config"),
+            (BackupFailure::SavePathMissing, "backups.save_path_missing"),
+            (
+                BackupFailure::SavePathRejected,
+                "backups.save_path_rejected",
+            ),
+            (BackupFailure::UnsafePath, "backups.unsafe_path"),
+            (BackupFailure::TooManyFiles, "backups.too_many_files"),
+            (BackupFailure::NothingToBackUp, "backups.nothing_to_back_up"),
+            (BackupFailure::FileChanged, "backups.file_changed"),
+            (BackupFailure::BlobCorrupt, "backups.blob_corrupt"),
+            (BackupFailure::GameRunning, "backups.game_running"),
+            (BackupFailure::Busy, "backups.busy"),
+            (BackupFailure::RootUnavailable, "backups.root_unavailable"),
+            (BackupFailure::WriteFailed, "backups.write_failed"),
+            (
+                BackupFailure::SnapshotNotFound,
+                "backups.snapshot_not_found",
+            ),
+        ] {
+            cases.push((CoreError::from(failure), code));
+        }
         for (error, code) in &cases {
             assert_eq!(error.code(), *code, "{error:?}");
         }

@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use crate::assets::{Assets, ImageStore};
+use crate::backups::Backups;
 use crate::db;
 use crate::db_backup::DbBackups;
 use crate::error::{CoreError, CoreResult};
@@ -97,6 +98,15 @@ impl CoreConfig {
     }
 }
 
+/// GTT's data folder: the folder of the database `db_path` ([ADR 0030]).
+///
+/// [ADR 0030]: ../../docs/decisions/0030-the-backups-root-and-moving-it.md
+fn data_folder(db_path: &std::path::Path) -> PathBuf {
+    db_path
+        .parent()
+        .map_or_else(PathBuf::new, std::path::Path::to_path_buf)
+}
+
 /// `backups/db` next to the database `db_path`.
 fn default_db_backups_root(db_path: &std::path::Path) -> PathBuf {
     db_path.with_file_name("backups").join("db")
@@ -137,6 +147,7 @@ struct Inner {
     stats: Stats,
     transfer: Transfer,
     legacy: Legacy,
+    backups: Backups,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -157,11 +168,13 @@ impl Core {
         let pool = db::open(&config.db_path).await?;
         let images = ImageStore::new(config.effective_images_root());
         let backups = config.effective_db_backups_root();
+        let data_folder = data_folder(&config.db_path);
         Self::start(
             pool,
             Secrets::new(config.secrets_file),
             Some(images),
             backups,
+            data_folder,
             None,
         )
         .await
@@ -174,7 +187,16 @@ impl Core {
     pub async fn open_temporary() -> CoreResult<Self> {
         let (pool, folder) = db::open_temporary().await?;
         let backups = default_db_backups_root(&folder.db_path());
-        Self::start(pool, Secrets::in_memory(), None, backups, Some(folder)).await
+        let data_folder = data_folder(&folder.db_path());
+        Self::start(
+            pool,
+            Secrets::in_memory(),
+            None,
+            backups,
+            data_folder,
+            Some(folder),
+        )
+        .await
     }
 
     /// [`open_temporary`](Self::open_temporary) with images in `images_root`, for tests of the
@@ -183,11 +205,13 @@ impl Core {
         let (pool, folder) = db::open_temporary().await?;
         let images = ImageStore::new(images_root);
         let backups = default_db_backups_root(&folder.db_path());
+        let data_folder = data_folder(&folder.db_path());
         Self::start(
             pool,
             Secrets::in_memory(),
             Some(images),
             backups,
+            data_folder,
             Some(folder),
         )
         .await
@@ -198,9 +222,19 @@ impl Core {
         secrets: Secrets,
         images: Option<ImageStore>,
         db_backups_root: PathBuf,
+        data_folder: PathBuf,
         temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
-        match Self::init(pool.clone(), secrets, images, db_backups_root, temporary).await {
+        match Self::init(
+            pool.clone(),
+            secrets,
+            images,
+            db_backups_root,
+            data_folder,
+            temporary,
+        )
+        .await
+        {
             Ok(core) => Ok(core),
             Err(error) => {
                 pool.close().await;
@@ -214,6 +248,7 @@ impl Core {
         secrets: Secrets,
         images: Option<ImageStore>,
         db_backups_root: PathBuf,
+        data_folder: PathBuf,
         temporary: Option<db::TemporaryDatabase>,
     ) -> CoreResult<Self> {
         db::migrate(&pool).await?;
@@ -257,6 +292,7 @@ impl Core {
             db_backups.clone(),
             assets.clone(),
         );
+        let backups = Backups::new(pool.clone(), events.clone(), data_folder);
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -274,6 +310,7 @@ impl Core {
                 stats,
                 transfer,
                 legacy,
+                backups,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -356,6 +393,14 @@ impl Core {
     #[must_use]
     pub fn legacy(&self) -> &Legacy {
         &self.inner.legacy
+    }
+
+    /// Local save backups: configs, the backups root, snapshots and restores ([ADR 0028]).
+    ///
+    /// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+    #[must_use]
+    pub fn backups(&self) -> &Backups {
+        &self.inner.backups
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

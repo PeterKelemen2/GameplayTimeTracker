@@ -71,6 +71,8 @@ jiff = { version = "1.0.2", default-features = false, features = [
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 # The launcher's confirmation hash (ADR 0018). Already in the tree through Tauri.
 sha2 = "0.11.3"
+# The include and exclude globs of save backups (ADR 0028).
+globset = { version = "0.4.22", default-features = false }
 
 # Shared
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }

@@ -1,8 +1,8 @@
 //! The core's internal event bus. The Tauri shell subscribes and forwards each event to the webview
 //! (docs/architecture/desktop.md § IPC surface).
 //!
-//! The payloads match the events table in desktop.md. Later milestones add `assets-changed`,
-//! `backup-progress` and `sync-status`.
+//! The payloads match the events table in desktop.md. Later milestones add `backup-progress` and
+//! `sync-status`.
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -63,6 +63,15 @@ pub struct AssetsChanged {
     pub game_id: GameId,
 }
 
+/// `backups-changed`: a game's backup config changed, or a snapshot of the game was created or
+/// deleted ([ADR 0028]).
+///
+/// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct BackupsChanged {
+    pub game_id: GameId,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -74,6 +83,7 @@ pub enum CoreEvent {
     SettingsChanged(SettingsChanged),
     ThemeChanged(ThemeChanged),
     AssetsChanged(AssetsChanged),
+    BackupsChanged(BackupsChanged),
 }
 
 impl CoreEvent {
@@ -87,6 +97,7 @@ impl CoreEvent {
             Self::SettingsChanged(_) => "settings-changed",
             Self::ThemeChanged(_) => "theme-changed",
             Self::AssetsChanged(_) => "assets-changed",
+            Self::BackupsChanged(_) => "backups-changed",
         }
     }
 }
@@ -124,6 +135,12 @@ impl From<ThemeChanged> for CoreEvent {
 impl From<AssetsChanged> for CoreEvent {
     fn from(payload: AssetsChanged) -> Self {
         Self::AssetsChanged(payload)
+    }
+}
+
+impl From<BackupsChanged> for CoreEvent {
+    fn from(payload: BackupsChanged) -> Self {
+        Self::BackupsChanged(payload)
     }
 }
 
@@ -241,6 +258,16 @@ mod tests {
             json["payload"]["game_id"],
             "00000000-0000-0000-0000-000000000000"
         );
+        let event = CoreEvent::from(BackupsChanged { game_id });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "backups-changed",
+                "payload": { "game_id": "00000000-0000-0000-0000-000000000000" },
+            })
+        );
+        assert_eq!(json["event"], event.name());
     }
 
     #[tokio::test]

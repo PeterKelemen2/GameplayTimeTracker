@@ -13,7 +13,8 @@
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
 //! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`],
-//! [`transfer_import_via_picker`] and [`legacy_import_via_picker`] (a folder).
+//! [`transfer_import_via_picker`], [`legacy_import_via_picker`] (a folder) and
+//! [`backups_config_set_save_path_via_picker`] (a folder).
 //!
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
@@ -28,6 +29,7 @@ use std::collections::BTreeMap;
 
 use desktop_core::Core;
 use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
+use desktop_core::backups::{BackupConfig, BackupConfigPatch, BackupsRootInfo};
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
@@ -103,6 +105,11 @@ pub(crate) fn collect() -> Commands<Wry> {
         legacy_import_detected,
         legacy_import_via_picker,
         legacy_offer_dismiss,
+        backups_config_get,
+        backups_config_set_save_path_via_picker,
+        backups_config_update,
+        backups_config_clear,
+        backups_root_get,
     ]
 }
 
@@ -680,6 +687,72 @@ pub(crate) async fn legacy_import_via_picker(
 #[tauri::command]
 pub(crate) async fn legacy_offer_dismiss(core: State<'_, Core>) -> IpcResult<()> {
     ipc(core.legacy().dismiss_offer().await)
+}
+
+/// The title of the save folder picker.
+const SAVE_FOLDER_PICKER_TITLE: &str = "Choose the game's save folder";
+
+/// A game's save backup config, or `null` when it has none (ADR 0028).
+#[tauri::command]
+pub(crate) async fn backups_config_get(
+    core: State<'_, Core>,
+    game_id: GameId,
+) -> IpcResult<Option<BackupConfig>> {
+    ipc(core.backups().config_get(game_id).await)
+}
+
+/// Opens a native folder picker over the window and makes the picked folder the game's save
+/// folder, after the core's checks (ADR 0028 § The save path check). The first pick creates the
+/// config with the defaults. Returns `null` when the user cancels or another native dialog is
+/// open. The page sends no path (ADR 0014); the picker opens in the current save folder, which
+/// Rust reads from the core.
+#[tauri::command]
+pub(crate) async fn backups_config_set_save_path_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    game_id: GameId,
+) -> IpcResult<Option<BackupConfig>> {
+    // An unknown or deleted game fails before any dialog opens.
+    let current = ipc(core.backups().config_get(game_id).await)?;
+    let Some(slot) = crate::picker::begin() else {
+        return Ok(None);
+    };
+    let start = current
+        .map(|config| std::path::PathBuf::from(config.save_path))
+        .filter(|folder| folder.is_dir());
+    let Some(folder) =
+        crate::picker::pick_folder(&window, SAVE_FOLDER_PICKER_TITLE, start, &slot).await
+    else {
+        return Ok(None);
+    };
+    ipc(core
+        .backups()
+        .set_save_path_picked(game_id, &folder)
+        .await
+        .map(Some))
+}
+
+/// Changes the globs, the triggers or the retention of a game's save backups. The save folder is
+/// not in the patch: it comes from the picker only.
+#[tauri::command]
+pub(crate) async fn backups_config_update(
+    core: State<'_, Core>,
+    game_id: GameId,
+    patch: BackupConfigPatch,
+) -> IpcResult<BackupConfig> {
+    ipc(core.backups().config_update(game_id, patch).await)
+}
+
+/// Deletes a game's save backup config. Its snapshots stay.
+#[tauri::command]
+pub(crate) async fn backups_config_clear(core: State<'_, Core>, game_id: GameId) -> IpcResult<()> {
+    ipc(core.backups().config_clear(game_id).await)
+}
+
+/// The backups root: its path, whether it is the default, and whether it is there now (ADR 0030).
+#[tauri::command]
+pub(crate) async fn backups_root_get(core: State<'_, Core>) -> IpcResult<BackupsRootInfo> {
+    ipc(core.backups().root_get().await)
 }
 
 #[cfg(test)]

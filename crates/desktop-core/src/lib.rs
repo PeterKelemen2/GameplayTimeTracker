@@ -6,6 +6,7 @@
 //! [ADR 0001]: ../../docs/decisions/0001-in-process-desktop-core.md
 
 pub mod assets;
+pub mod backups;
 pub mod db;
 pub mod db_backup;
 pub mod error;

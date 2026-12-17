@@ -76,6 +76,13 @@ pub(super) const fn startup_folder() -> Option<PathBuf> {
     None
 }
 
+/// The path of a known folder (`FOLDERID_*`), or `None` if the OS has none for this user. The
+/// save path check of backups reads its folders with it too.
+#[cfg(windows)]
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    known_folders::path(id)
+}
+
 #[cfg(windows)]
 mod known_folders {
     use std::ffi::OsString;

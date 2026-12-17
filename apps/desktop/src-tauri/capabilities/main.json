@@ -53,6 +53,11 @@
     "allow-legacy-import-detected",
     "allow-legacy-import-via-picker",
     "allow-legacy-offer-dismiss",
+    "allow-backups-config-get",
+    "allow-backups-config-set-save-path-via-picker",
+    "allow-backups-config-update",
+    "allow-backups-config-clear",
+    "allow-backups-root-get",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

@@ -196,11 +196,31 @@ export const commands = {
 	 * the settings stays.
 	 */
 	legacyOfferDismiss: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_offer_dismiss", undefined, options)),
+	/** A game's save backup config, or `null` when it has none (ADR 0028). */
+	backupsConfigGet: (gameId: GameId, options?: InvokeOptions) => typedError<BackupConfig_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_get", { gameId }, options)),
+	/**
+	 * Opens a native folder picker over the window and makes the picked folder the game's save
+	 * folder, after the core's checks (ADR 0028 § The save path check). The first pick creates the
+	 * config with the defaults. Returns `null` when the user cancels or another native dialog is
+	 * open. The page sends no path (ADR 0014); the picker opens in the current save folder, which
+	 * Rust reads from the core.
+	 */
+	backupsConfigSetSavePathViaPicker: (gameId: GameId, options?: InvokeOptions) => typedError<BackupConfig_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_set_save_path_via_picker", { gameId }, options)),
+	/**
+	 * Changes the globs, the triggers or the retention of a game's save backups. The save folder is
+	 * not in the patch: it comes from the picker only.
+	 */
+	backupsConfigUpdate: (gameId: GameId, patch: BackupConfigPatch_Deserialize, options?: InvokeOptions) => typedError<BackupConfig_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_update", { gameId, patch }, options)),
+	/** Deletes a game's save backup config. Its snapshots stay. */
+	backupsConfigClear: (gameId: GameId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_clear", { gameId }, options)),
+	/** The backups root: its path, whether it is the default, and whether it is there now (ADR 0030). */
+	backupsRootGet: (options?: InvokeOptions) => typedError<BackupsRootInfo, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_root_get", undefined, options)),
 };
 
 /** Events */
 export const events = {
 	assetsChanged: makeEvent<AssetsChangedEvent, AssetsChangedEvent>("assets-changed"),
+	backupsChanged: makeEvent<BackupsChangedEvent, BackupsChangedEvent>("backups-changed"),
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
@@ -282,6 +302,137 @@ export type AssetsChanged = {
 
 /**  `assets-changed`: an icon or hero image of a game was written or removed. */
 export type AssetsChangedEvent = AssetsChanged;
+
+/**  A game's backup config: a row of `game_backup_config`. */
+export type BackupConfig = BackupConfig_Serialize | BackupConfig_Deserialize;
+
+/**
+ *  What `backups_config_update` may change. An absent field stays as it is. For the fields that
+ *  may be `null`, `null` sets them to `null`. An empty glob list is stored as `null`.
+ * 
+ *  The save path is not here: it comes from a native folder picker only ([ADR 0028]).
+ * 
+ *  [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupConfigPatch = BackupConfigPatch_Serialize | BackupConfigPatch_Deserialize;
+
+/**
+ *  What `backups_config_update` may change. An absent field stays as it is. For the fields that
+ *  may be `null`, `null` sets them to `null`. An empty glob list is stored as `null`.
+ * 
+ *  The save path is not here: it comes from a native folder picker only ([ADR 0028]).
+ * 
+ *  [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupConfigPatch_Deserialize = {
+	include_globs?: string[] | null,
+	exclude_globs?: string[] | null,
+	auto_enabled?: boolean | null,
+	min_session_minutes?: number | null,
+	auto_keep_last?: number | null,
+	auto_keep_days?: number | null,
+	auto_keep_rule?: KeepRule | null,
+	manual_keep_last?: number | null,
+	manual_keep_days?: number | null,
+	manual_keep_rule?: KeepRule | null,
+};
+
+/**
+ *  What `backups_config_update` may change. An absent field stays as it is. For the fields that
+ *  may be `null`, `null` sets them to `null`. An empty glob list is stored as `null`.
+ * 
+ *  The save path is not here: it comes from a native folder picker only ([ADR 0028]).
+ * 
+ *  [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupConfigPatch_Serialize = {
+	include_globs?: string[],
+	exclude_globs?: string[],
+	auto_enabled?: boolean,
+	min_session_minutes?: number,
+	auto_keep_last?: number,
+	auto_keep_days?: number,
+	auto_keep_rule?: KeepRule,
+	manual_keep_last?: number,
+	manual_keep_days?: number,
+	manual_keep_rule?: KeepRule,
+};
+
+/**  A game's backup config: a row of `game_backup_config`. */
+export type BackupConfig_Deserialize = {
+	game_id: GameId,
+	/**  Absolute; from a native folder picker or an import review. */
+	save_path: string,
+	/**  `None`: every file is in the scope. */
+	include_globs?: string[] | null,
+	/**  `None`: no file is left out. */
+	exclude_globs?: string[] | null,
+	auto_enabled: boolean,
+	/**  0 to 1440. */
+	min_session_minutes: number,
+	/**  `None` or 1 to 1000. */
+	auto_keep_last?: number | null,
+	/**  `None` or 1 to 3650. */
+	auto_keep_days?: number | null,
+	auto_keep_rule: KeepRule,
+	/**  `None` or 1 to 1000. The manual policy also covers `pre_restore` snapshots. */
+	manual_keep_last?: number | null,
+	/**  `None` or 1 to 3650. */
+	manual_keep_days?: number | null,
+	manual_keep_rule: KeepRule,
+	created_at: number,
+	updated_at?: number | null,
+};
+
+/**  A game's backup config: a row of `game_backup_config`. */
+export type BackupConfig_Serialize = {
+	game_id: GameId,
+	/**  Absolute; from a native folder picker or an import review. */
+	save_path: string,
+	/**  `None`: every file is in the scope. */
+	include_globs: string[] | null,
+	/**  `None`: no file is left out. */
+	exclude_globs: string[] | null,
+	auto_enabled: boolean,
+	/**  0 to 1440. */
+	min_session_minutes: number,
+	/**  `None` or 1 to 1000. */
+	auto_keep_last: number | null,
+	/**  `None` or 1 to 3650. */
+	auto_keep_days: number | null,
+	auto_keep_rule: KeepRule,
+	/**  `None` or 1 to 1000. The manual policy also covers `pre_restore` snapshots. */
+	manual_keep_last: number | null,
+	/**  `None` or 1 to 3650. */
+	manual_keep_days: number | null,
+	manual_keep_rule: KeepRule,
+	created_at: number,
+	updated_at: number | null,
+};
+
+/**
+ *  `backups-changed`: a game's backup config changed, or a snapshot of the game was created or
+ *  deleted ([ADR 0028]).
+ * 
+ *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupsChanged = {
+	game_id: GameId,
+};
+
+/**  `backups-changed`: a game's backup config changed, or a snapshot was created or deleted. */
+export type BackupsChangedEvent = BackupsChanged;
+
+/**  `backups_root_get`: the root, whether it is the default, and whether it is there now. */
+export type BackupsRootInfo = {
+	path: string,
+	is_default: boolean,
+	/**
+	 *  `false` when a root the user chose is missing (an unplugged drive). The default root is
+	 *  always available: it is created when the first snapshot needs it.
+	 */
+	available: boolean,
+};
 
 /**
  *  Whether a theme is light or dark. It sets CSS `color-scheme`, the native window theme, and which
@@ -675,6 +826,17 @@ export type ImportedTheme_Serialize = {
 	profile: ThemeProfile_Serialize,
 	issues: ThemeIssue[],
 };
+
+/**
+ *  How a policy's two limits combine ([ADR 0029]).
+ * 
+ *  [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
+ */
+export type KeepRule = 
+/**  Kept when among the newest N **and** newer than X days. */
+"and" | 
+/**  Kept when among the newest N **or** newer than X days. */
+"or";
 
 /**  A row of `game_launch_config`. */
 export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;

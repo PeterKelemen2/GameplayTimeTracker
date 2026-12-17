@@ -59,4 +59,9 @@ pub const COMMANDS: &[&str] = &[
     "legacy_import_detected",
     "legacy_import_via_picker",
     "legacy_offer_dismiss",
+    "backups_config_get",
+    "backups_config_set_save_path_via_picker",
+    "backups_config_update",
+    "backups_config_clear",
+    "backups_root_get",
 ];

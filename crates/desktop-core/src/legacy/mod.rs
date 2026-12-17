@@ -54,6 +54,8 @@ pub use self::data::MAX_TOTAL_SECONDS;
 use self::data::{EntryPlan, PlannedGame, Rules};
 pub use self::files::MAX_FILE_BYTES;
 use self::files::ReadError;
+#[cfg(windows)]
+pub(crate) use self::platform::known_folder;
 pub use self::platform::{STARTUP_SHORTCUT_NAME, V2_FOLDER_NAME};
 use self::settings_file::PlannedSettings;
 pub use self::settings_file::wpf_to_css;

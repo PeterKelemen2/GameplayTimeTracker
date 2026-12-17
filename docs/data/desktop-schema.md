@@ -177,6 +177,7 @@ Table backup_snapshot {
 
   indexes {
     (game_id, created_at)
+    session_id [note: 'partial: WHERE session_id IS NOT NULL; for ON DELETE SET NULL']
   }
 }
 

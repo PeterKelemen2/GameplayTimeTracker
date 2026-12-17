@@ -192,7 +192,11 @@ async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
         tables,
         [
             "application_settings",
+            "backup_blob",
+            "backup_snapshot",
+            "backup_snapshot_file",
             "game",
+            "game_backup_config",
             "game_launch_config",
             "game_processes",
             "game_session",
@@ -685,4 +689,323 @@ async fn totals_view_counts_ended_sessions_plus_imported_seconds() {
     assert_eq!(row(played), Some((played, 4_000, 100, 104)));
     assert_eq!(row(untouched), Some((untouched, 0, 100, 100)));
     assert_eq!(totals.len(), 2);
+}
+
+/// Inserts a backup config with the defaults of migration 7.
+fn backup_config(
+    game: GameId,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query(
+        "INSERT INTO game_backup_config (game_id, save_path, created_at) VALUES (?1, '/s', 0)",
+    )
+    .bind(game)
+}
+
+fn blob(sha256: &str) -> sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query("INSERT INTO backup_blob (sha256, size, created_at) VALUES (?1, 3, 0)").bind(sha256)
+}
+
+fn snapshot(
+    id: uuid::Uuid,
+    game: GameId,
+    session: Option<SessionId>,
+    trigger: &'static str,
+    note: Option<&'static str>,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query(
+        "INSERT INTO backup_snapshot (id, game_id, session_id, trigger, note, file_count,
+                                      total_size, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, 3, 0)",
+    )
+    .bind(id)
+    .bind(game)
+    .bind(session)
+    .bind(trigger)
+    .bind(note)
+}
+
+fn snapshot_file(
+    snapshot: uuid::Uuid,
+    path: &'static str,
+    sha256: &'static str,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query(
+        "INSERT INTO backup_snapshot_file (snapshot_id, relative_path, sha256, size, mtime)
+         VALUES (?1, ?2, ?3, 3, 0)",
+    )
+    .bind(snapshot)
+    .bind(path)
+    .bind(sha256)
+}
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[tokio::test]
+async fn migration_7_backup_config_has_the_defaults_and_ranges() {
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let game = insert_game(&core, "Game").await;
+    backup_config(game).execute(pool).await.expect("config");
+    #[allow(clippy::type_complexity)]
+    let defaults: (
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        String,
+        Option<i64>,
+        Option<i64>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT auto_enabled, min_session_minutes, auto_keep_last, auto_keep_days,
+                    auto_keep_rule, manual_keep_last, manual_keep_days, manual_keep_rule
+             FROM game_backup_config",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("defaults");
+    assert_eq!(
+        defaults,
+        (
+            0,
+            60,
+            None,
+            Some(30),
+            "or".to_owned(),
+            None,
+            None,
+            "or".to_owned()
+        )
+    );
+    assert_rejected(pool, backup_config(game), "a second config of one game").await;
+
+    let other = insert_game(&core, "Other").await;
+    for (column, value) in [
+        ("min_session_minutes", "-1"),
+        ("min_session_minutes", "1441"),
+        ("auto_enabled", "2"),
+        ("auto_keep_last", "0"),
+        ("auto_keep_last", "1001"),
+        ("manual_keep_last", "0"),
+        ("auto_keep_days", "0"),
+        ("manual_keep_days", "3651"),
+        ("auto_keep_rule", "'xor'"),
+        ("manual_keep_rule", "'AND'"),
+        ("include_globs", "'not json'"),
+        ("include_globs", "'{}'"),
+        (
+            "exclude_globs",
+            "json_array(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33)",
+        ),
+    ] {
+        let sql = format!(
+            "INSERT INTO game_backup_config (game_id, save_path, created_at, {column})
+             VALUES (?1, '/s', 0, {value})"
+        );
+        let sql: &'static str = Box::leak(sql.into_boxed_str());
+        assert_rejected(pool, sqlx::query(sql).bind(other), column).await;
+    }
+    assert_rejected(
+        pool,
+        sqlx::query(
+            "INSERT INTO game_backup_config (game_id, save_path, created_at) VALUES (?1, '', 0)",
+        )
+        .bind(other),
+        "an empty save path",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO game_backup_config (game_id, save_path, created_at, include_globs,
+                                         exclude_globs, auto_keep_days, manual_keep_last)
+         VALUES (?1, '/s', 0, '[\"*.sav\"]', NULL, NULL, 1000)",
+    )
+    .bind(other)
+    .execute(pool)
+    .await
+    .expect("valid config");
+}
+
+#[tokio::test]
+async fn migration_7_snapshot_rows_are_checked() {
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let game = insert_game(&core, "Game").await;
+    for sha in [
+        "",
+        "abc",
+        &SHA_A.to_uppercase(),
+        &format!("{}g", &SHA_A[..63]),
+    ] {
+        let sha: &'static str = Box::leak(sha.to_owned().into_boxed_str());
+        assert_rejected(pool, blob(sha), "a bad hash").await;
+    }
+    blob(SHA_A).execute(pool).await.expect("blob");
+    blob(SHA_B).execute(pool).await.expect("blob");
+    assert_rejected(pool, blob(SHA_A), "a blob twice").await;
+
+    let id = uuid::Uuid::now_v7;
+    assert_rejected(
+        pool,
+        snapshot(id(), game, None, "cloud_restore", None),
+        "trigger",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        snapshot(id(), game, None, "auto", Some("note")),
+        "a note on auto",
+    )
+    .await;
+    let long: &'static str = Box::leak("x".repeat(201).into_boxed_str());
+    assert_rejected(
+        pool,
+        snapshot(id(), game, None, "manual", Some(long)),
+        "a long note",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        snapshot(id(), GameId::generate(), None, "manual", None),
+        "an unknown game",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        snapshot(id(), game, Some(SessionId::generate()), "auto", None),
+        "an unknown session",
+    )
+    .await;
+    for trigger in ["auto", "manual", "pre_restore"] {
+        snapshot(id(), game, None, trigger, None)
+            .execute(pool)
+            .await
+            .expect(trigger);
+    }
+    let manual = id();
+    snapshot(manual, game, None, "manual", Some(""))
+        .execute(pool)
+        .await
+        .expect("an empty note");
+    let skipped: i64 =
+        sqlx::query_scalar("SELECT skipped_count FROM backup_snapshot WHERE id = ?1")
+            .bind(manual)
+            .fetch_one(pool)
+            .await
+            .expect("skipped");
+    assert_eq!(skipped, 0);
+
+    snapshot_file(manual, "a/b.sav", SHA_A)
+        .execute(pool)
+        .await
+        .expect("file");
+    assert_rejected(
+        pool,
+        snapshot_file(manual, "a/b.sav", SHA_B),
+        "a path twice",
+    )
+    .await;
+    assert_rejected(pool, snapshot_file(manual, "", SHA_B), "an empty path").await;
+    assert_rejected(
+        pool,
+        snapshot_file(
+            manual,
+            "c.sav",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        ),
+        "a blob without a row",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        snapshot_file(uuid::Uuid::now_v7(), "c.sav", SHA_A),
+        "an unknown snapshot",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn migration_7_foreign_key_actions() {
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let game = insert_game(&core, "Game").await;
+    backup_config(game).execute(pool).await.expect("config");
+    let session = core
+        .sessions()
+        .start_tracked(SessionId::generate(), game, 0, 10_000)
+        .await
+        .expect("session");
+    core.sessions()
+        .close(session.id, 20_000)
+        .await
+        .expect("end");
+    blob(SHA_A).execute(pool).await.expect("blob");
+    let snap = uuid::Uuid::now_v7();
+    snapshot(snap, game, Some(session.id), "auto", None)
+        .execute(pool)
+        .await
+        .expect("snapshot");
+    snapshot_file(snap, "save.dat", SHA_A)
+        .execute(pool)
+        .await
+        .expect("file");
+
+    // A referenced blob: RESTRICT.
+    assert_rejected(
+        pool,
+        sqlx::query("DELETE FROM backup_blob WHERE sha256 = ?1").bind(SHA_A),
+        "delete a referenced blob",
+    )
+    .await;
+
+    // Deleting the session keeps the snapshot, without its session.
+    sqlx::query("DELETE FROM game_session WHERE id = ?1")
+        .bind(session.id)
+        .execute(pool)
+        .await
+        .expect("delete session");
+    let session_id: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT session_id FROM backup_snapshot WHERE id = ?1")
+            .bind(snap)
+            .fetch_one(pool)
+            .await
+            .expect("snapshot");
+    assert_eq!(session_id, None);
+
+    // A game with snapshots: RESTRICT.
+    assert_rejected(
+        pool,
+        sqlx::query("DELETE FROM game WHERE id = ?1").bind(game),
+        "purge a game with snapshots",
+    )
+    .await;
+
+    // The files go with their snapshot; then the blob can go.
+    sqlx::query("DELETE FROM backup_snapshot WHERE id = ?1")
+        .bind(snap)
+        .execute(pool)
+        .await
+        .expect("delete snapshot");
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM backup_snapshot_file")
+        .fetch_one(pool)
+        .await
+        .expect("files");
+    assert_eq!(files, 0);
+    sqlx::query("DELETE FROM backup_blob WHERE sha256 = ?1")
+        .bind(SHA_A)
+        .execute(pool)
+        .await
+        .expect("delete blob");
+
+    // Without snapshots, the purge takes the config with it.
+    sqlx::query("DELETE FROM game WHERE id = ?1")
+        .bind(game)
+        .execute(pool)
+        .await
+        .expect("purge");
+    let configs: i64 = sqlx::query_scalar("SELECT count(*) FROM game_backup_config")
+        .fetch_one(pool)
+        .await
+        .expect("configs");
+    assert_eq!(configs, 0);
 }
