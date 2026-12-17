@@ -33,5 +33,12 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0025 | [Manual sessions, the overlap rule, and deleting sessions](0025-manual-sessions-and-session-deletion.md) | Accepted |
 | 0026 | [Database backups: `VACUUM INTO` a private temporary file, then rename; at most one a day, on exit](0026-database-backup.md) | Accepted |
 | 0027 | [The v2 importer in M3: no save paths, no images, checked paths, and a library banner instead of a wizard](0027-v2-importer-in-m3.md) | Accepted |
+| 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted |
+| 0029 | [Retention is a pure function over each game's snapshots; garbage collection runs under the root lock](0029-retention-and-blob-garbage-collection.md) | Accepted |
+| 0030 | [The backups root is internal state, changed only through a folder picker that moves the blob store](0030-the-backups-root-and-moving-it.md) | Accepted |
+| 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted |
+| 0032 | [The v2 import, run again, fills the save backup settings of the games it matches by `legacy_key`](0032-v2-import-re-run-fills-save-backup-settings.md) | Accepted |
+| 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted |
+| 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

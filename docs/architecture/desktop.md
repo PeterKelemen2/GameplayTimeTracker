@@ -24,10 +24,11 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `transfer`  | JSON export and import, in merge and replace modes ([ADR 0024])               |
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
+| `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
-Later milestones add `backups` (content-addressed save snapshots, restore, retention) and `cloud` (cloud accounts,
-auth, sync outbox).
+The shell, not the core, opens external links ([ADR 0033]) and drives the updater ([ADR 0034]). A later milestone
+adds `cloud` (cloud accounts, auth, sync outbox).
 
 `desktop-core` exposes a `Core` handle (cheap to clone, `Arc` inside) that has one service per module. The Tauri shell
 holds it in managed state. Tests build a `Core` on a temporary SQLite file, opened with the same settings as the app,
@@ -84,12 +85,15 @@ The app uses the platform's app directories (resolved through Tauri's path API),
 | Secrets          | Windows Credential Manager                  | Secret Service, or `secrets.json` next to the database |
 | Images           | `%APPDATA%\GameplayTimeTracker\images\`     | `~/.local/share/GameplayTimeTracker/images/`           |
 | Database backups | `%APPDATA%\GameplayTimeTracker\backups\db\` | `~/.local/share/GameplayTimeTracker/backups/db/`       |
-| Save backups     | configurable, default `…\backups\` (M4)     | configurable, default `…/backups/` (M4)                |
+| Save backups     | `%APPDATA%\GameplayTimeTracker\backups\blobs\` by default | `~/.local/share/GameplayTimeTracker/backups/blobs/` by default |
 | Logs             | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`  | `~/.local/state/GameplayTimeTracker/logs/`             |
 
-The database stores image and backup paths relative to their root, so the user can move the root folder. Database
-backups always stay next to the database, also when M4 moves the save backups root ([ADR 0026]). On Linux the
-folder `backups/db/` has mode `0700`, and each backup has mode `0600`.
+The database stores image paths relative to the images folder, and blobs by their hash, so the user can move the
+backups root. The default backups root is `<data>/backups/`, where `<data>` is the folder of the database; the blobs
+are in its `blobs/` folder. The user can move the root to another folder through a native picker, and the core then
+moves the blobs ([ADR 0030]). Database backups always stay in `<data>/backups/db/`, also when the save backups root
+moves ([ADR 0026]). On Linux the folders `backups/db/` and `blobs/` have mode `0700`, and each database backup and
+each blob has mode `0600`.
 
 If the database cannot be opened, the app shows a native error dialog that names the database and the log folder,
 then quits. It does not start without tracking. For a corrupt file, the dialog also offers **Move it aside and start
@@ -155,11 +159,27 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   `sgdb_full`, `hero_from_icon` or `icon_from_exe`, `assets_set_custom_via_picker(game_id, kind)` and
   `assets_clear(game_id, kind)` with `kind` `icon` or `hero`, `assets_sgdb_search(query)`, and
   `assets_set_sgdb_id(game_id, sgdb_id | null)`.
+- **Save backups** ([§ Local save backups](#local-save-backups), [ADR 0028]).
+  - Config: `backups_config_get(game_id)`, `backups_config_set_save_path_via_picker(game_id)` (a native folder
+    picker; `null` on cancel), `backups_config_update(game_id, patch)` and `backups_config_clear(game_id)`.
+  - Snapshots: `backups_snapshots_list(game_id)`, `backups_snapshot_files(snapshot_id, after?)` (500 files a page),
+    `backups_snapshot_create(game_id, note?)` and `backups_snapshot_delete(id)` (a native confirmation; `deleted` or
+    `declined`).
+  - Restore: `backups_restore_preview(snapshot_id, exact)` returns the counts and the files an exact restore deletes.
+    `backups_restore(snapshot_id, exact)` asks in a native dialog and returns `restored` with a summary, or
+    `declined`.
+  - Root: `backups_root_get()` returns `{ path, is_default, available }`. `backups_root_change_via_picker()` opens a
+    native folder picker and a confirmation, then moves the blobs ([ADR 0030]).
+- **Links.** `links_open(link)` opens one of a fixed list of web pages in the system browser. `link` is an ID
+  (`release_v2`, `import_guide`, `releases`), never an address ([ADR 0033]). It returns `false` when the rate limit
+  drops the call.
+- **Updates.** `updates_check()` checks for a new version and asks in a native dialog before it installs. It returns
+  `up_to_date`, `declined`, `installing` or `opened_releases_page` ([ADR 0034]).
 
-Later milestones add the commands of their features: `backups_*` and the cloud commands.
+A later milestone adds the cloud commands.
 
-Events. The core's bus carries each one except `core-resync`, which the shell makes. The webview may listen to them and
-may not emit any.
+Events. The core's bus carries each one except `core-resync` and `update-status`, which the shell makes. The webview
+may listen to them and may not emit any.
 
 | Event              | Payload                                         | When                                                      |
 |--------------------|-------------------------------------------------|-----------------------------------------------------------|
@@ -169,9 +189,12 @@ may not emit any.
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window, and by an import) |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
+| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
+| `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
+| `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). The shell makes it, like `core-resync` |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
-Later milestones add `backup-progress` (while a backup or restore runs) and `sync-status` (cloud sync state).
+A later milestone adds `sync-status` (cloud sync state).
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
 `now - started_at`. On `session-ended`, it stops the timer. On window open, the UI calls `sessions_active()` to
@@ -179,12 +202,14 @@ restore the timers of sessions that are already running.
 
 ### Webview hardening
 
-Some IPC commands start programs (`launcher_launch`), write files (`themes_export_via_picker`,
-`transfer_export_via_picker`, and later `backups_restore`) or read files the user picks (`games_add_via_picker`,
+Some IPC commands start programs (`launcher_launch`, and `updates_check` through the installer), write or delete
+files (`themes_export_via_picker`, `transfer_export_via_picker`, `backups_restore`, `backups_snapshot_delete`,
+`backups_root_change_via_picker`) or read files the user picks (`games_add_via_picker`,
 `launcher_locate_via_picker`, `themes_import_via_picker`, `assets_set_custom_via_picker`,
-`transfer_import_via_picker`, `legacy_import_via_picker`; `legacy_import_detected` reads two files from the folder
-that the OS names for v2). A script injected into the webview could call them, so an XSS in the UI equals code
-execution on the user's PC. The UI shows text from outside sources: SGDB names, imported themes, export files and v2
+`transfer_import_via_picker`, `legacy_import_via_picker`, and every snapshot of a save folder that
+`backups_config_set_save_path_via_picker` set; `legacy_import_detected` reads two files from the folder that the OS
+names for v2). A script injected into the webview could call them, so an XSS in the UI equals code execution on the
+user's PC. The UI shows text from outside sources: SGDB names, imported themes, export files and v2
 files, and later cloud data.
 
 - **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
@@ -195,13 +220,16 @@ files, and later cloud data.
     Vite sends the same policy, relaxed only for inline styles and the HMR websocket.
 - **Capabilities.** Tauri 2 capabilities grant the IPC commands to the main window only. The webview never navigates
   to a remote URL, and the shell refuses `window.open` and `target="_blank"` links. Plugins that only Rust uses
-  (dialog, autostart) get no permission at all: the page cannot open a dialog or register a program to run at login.
-  The only event permissions are `listen` and `unlisten`, so the page cannot fake a core event.
-- **No external links yet.** The app has no opener plugin and no other way to open a web address in the system
-  browser. The one address the UI shows, the v2.0.0 release page in the error for data that is not in the v2.0.0
-  format, appears as plain text that the user can copy. A mechanism is a follow-up in
-  [M4](../roadmap.md#m4-local-backups-then-the-first-public-release-desktop-300). It needs its own design: a script in
-  the page must not be able to open an address of its own choice.
+  (dialog, autostart, opener, updater) get no permission at all: the page cannot open a dialog, register a program
+  to run at login, open an address or install an update. A test in `acl.rs` checks that `capabilities/main.json`
+  names no permission of these plugins. The only event permissions are `listen` and `unlisten`, so the page cannot
+  fake a core event.
+- **External links by ID** ([ADR 0033]). The page calls `links_open(link)` with an ID from a fixed enum. Rust maps it
+  to an `https` address on `github.com` from a table in the code, and opens it with the opener plugin, from Rust. A
+  script in the page cannot choose an address, a query or a scheme, and a rate limit (one a second, 10 in 10 minutes)
+  stops it from flooding the browser.
+- **Updates from Rust only** ([ADR 0034]). The shell checks for updates, asks in a native dialog, and installs only a
+  package signed with the project's updater key.
 - **The asset protocol reads the images folder only.** Its static scope in `tauri.conf.json` is empty, and the shell
   allows the images folder at runtime ([§ Assets](#assets-icons-and-hero-images)). The CSP names it in `img-src` only.
 - **No `v-html`** ([frontend.md § Security rules](frontend.md#security-rules)). Vue then escapes all text from SGDB,
@@ -211,14 +239,19 @@ files, and later cloud data.
 - **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
 - **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell: the
-  pickers, the launch confirmation, the JSON import confirmation, and the v2 import's confirmation and Startup
-  shortcut dialog. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
+  pickers (the folder pickers of the save path and the backups root too), the launch confirmation, the import reviews,
+  the v2 import's Startup shortcut dialog, the restore and snapshot delete confirmations, the root move confirmation,
+  and the update question. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
   (`null`, `false` or `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds
   the slot throughout. So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
 - **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
   must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
   trusted to do it. The path that a picker returns for an import gets the same check. An import also refuses a link,
   a junction or another reparse point there, and never follows it.
+- **Save folders come from a picker or a reviewed import** ([ADR 0028]). No command takes a save path from the page.
+  Every save path also passes the save path check: never a root, the home folder, a well-known user folder itself, a
+  system folder, or GTT's own data. A restore asks in a native dialog, and writes and deletes only through folder
+  handles that never follow a link.
 
 ## Tracking
 
@@ -467,8 +500,14 @@ Each game has zero or more `game_launch_config` rows. One of them is the default
   process group and breaks away from GTT's job object when the job allows it. Closing GTT does not end the game.
 - **Errors.** `launcher_launch(game_id, launch_config_id?)` returns `launched` or `declined`, or fails with one of
   `launcher.no_launch_config`, `launcher.invalid_config`, `launcher.target_missing`, `launcher.not_executable`,
-  `launcher.working_directory_missing`, `launcher.scheme_refused` or `launcher.spawn_failed`. The details name the
-  `launch_config_id` and the `game_id`; messages never hold the target.
+  `launcher.working_directory_missing`, `launcher.scheme_refused`, `launcher.restore_running` (a restore of the
+  game's saves runs, [ADR 0028]) or `launcher.spawn_failed`. The details name the `launch_config_id` and the
+  `game_id`; messages never hold the target.
+- **A Windows `.exe` on Linux.** A Windows program picked on Linux (a Wine or Proton game, or a v2 import's path) has
+  no execute bit, so Play fails with `launcher.not_executable` ([ADR 0018]). When the target's name ends in `.exe`
+  (any case), the error's details carry `windows_exe: true`. The page then says what works instead: add the game
+  through its launcher's link (Steam, Heroic, Lutris and others), or through the `.desktop` shortcut that Wine made
+  for it. Launching through Wine itself is in the [Backlog](../roadmap.md#backlog).
 - **Shortcuts** ([ADR 0019]). `games_add_via_picker` also takes a shortcut file, told by its extension, and resolves
   it to an executable (path, arguments, working directory) or to a URI. The picker offers `.exe`, `.lnk` and `.url`
   files on Windows, and every file on Linux, where `.desktop` and `.url` files are shortcuts. A `.lnk` on Linux, a
@@ -738,6 +777,7 @@ its key, scope, type, default value and validation. Values are stored as JSON te
 | `startup.start_minimized`       | application | boolean                                | `false`      | The first window starts hidden in the tray           |
 | `startup.launch_on_login`       | application | boolean                                | `false`      | The shell applies it to the OS ([§ Autostart](#autostart)) |
 | `data.backup_db_on_exit`        | application | boolean                                | `true`       | A database backup on exit, at most once a day ([§ Export, import and database backup](#export-import-and-database-backup)) |
+| `updates.check_on_start`        | application | boolean                                | `true`       | Check GitHub for a new version once at each start ([ADR 0034]) |
 | `ui.layout`                     | user        | `horizontal`, `vertical` or `compact`  | `horizontal` | The library layout ([frontend.md § Layouts](frontend.md#layouts-desktop)) |
 | `ui.reduced_motion`             | user        | boolean                                | `false`      | Turns animations off ([frontend.md § Theming](frontend.md#theming)) |
 | `assets.prefer_sgdb`            | user        | boolean                                | `true`       | New games get SteamGridDB images first ([§ Assets](#assets-icons-and-hero-images)) |
@@ -745,12 +785,14 @@ its key, scope, type, default value and validation. Values are stored as JSON te
 
 `settings_set` refuses a key that is not in the registry (`settings.unknown_key`) and a value of the wrong type or
 outside its range (`settings.invalid_value`). A stored value that no longer validates reads as the default, and a row
-for a key that this version does not know stays untouched, so a downgrade loses nothing. M4 adds `backups.root_dir`
-(application).
+for a key that this version does not know stays untouched, so a downgrade loses nothing.
 
 The core also keeps a little internal state in `application_settings`, under keys that are not in the registry:
-`legacy.imported_at` and `legacy.offer_dismissed_at` ([legacy-import.md](../legacy-import.md#detection)).
-`settings_get_all` does not return them, `settings_set` refuses them as unknown keys, and the export leaves them out.
+`legacy.imported_at` and `legacy.offer_dismissed_at` ([legacy-import.md](../legacy-import.md#detection)), and
+`backups.root_dir`, the backups root that the user chose ([ADR 0030]). `settings_get_all` does not return them,
+`settings_set` refuses them as unknown keys, and the export leaves them out. `backups.root_dir` is a path on one
+machine, so it is not a setting: only `backups_root_change_via_picker` writes it, after a native pick, and
+`backups_root_get` reads it.
 
 Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: today
 the SGDB API key (`sgdb_api_key`), later the cloud refresh tokens. It is Tauri-free, and the credential store sits
@@ -1006,59 +1048,105 @@ sequenceDiagram
 
 ## Local save backups
 
-Snapshots are content-addressed ([ADR 0006]). Schema: [desktop-schema.md](../data/desktop-schema.md).
+Snapshots are content-addressed ([ADR 0006]). The rules are in [ADR 0028] (config, snapshots, restore),
+[ADR 0029] (retention and garbage collection) and [ADR 0030] (the backups root). Schema:
+[desktop-schema.md](../data/desktop-schema.md).
 
-Blobs live in `<backups.root_dir>/blobs/<aa>/<sha256>`, where `<aa>` is the first two hex digits of the hash: one file
-per unique content.
+Blobs live in `<backups-root>/blobs/<aa>/<sha256>`, where `<aa>` is the first two hex digits of the hash: one file
+per unique content. The default root is `<data>/backups/`.
+
+### The config
+
+- A game has zero or one `game_backup_config`. The save path comes only from a native folder picker
+  (`backups_config_set_save_path_via_picker`) or from an import, after the import review ([ADR 0031]). A picked folder
+  that is a link, a junction or another reparse point is refused.
+- **The save path check** runs on every save path, picked or imported, and again before an exact restore. It refuses
+  a file-system or drive root; the home folder and every folder that contains it; a well-known user folder itself
+  (Documents, Desktop, Downloads, `AppData\Roaming`, `~/.config`, `~/.local/share`, …); an OS folder and everything
+  in it (`C:\Windows`, `/usr`, `/etc`, `/var`, …, but never a folder inside the home folder); a shared top-level
+  folder itself (`Program Files`, `ProgramData`, `/opt`, `/mnt`, …); a Wine prefix's `drive_c` and its user folders;
+  and GTT's data folder or the backups root, or a folder inside or around them. The error is
+  `backups.save_path_rejected` with a reason code. [ADR 0028] has the full lists.
+- `backups_config_update` sets the include and exclude globs (at most 32 each, relative, `/`-separated), the auto
+  trigger, the minimum session length (0 to 1440 minutes, default 60) and the retention policies.
 
 ### Creating a snapshot
 
-Snapshot creation, restore and blob garbage collection take one lock for each backups root. GC then never deletes a
-blob that a snapshot in progress has just decided to reuse.
+Snapshot creation, restore, garbage collection and a root move take one lock for each backups root. GC then never
+deletes a blob that a snapshot in progress has just decided to reuse.
 
-1. Walk `save_path`, honoring the optional include and exclude globs. The walk does not follow symlinks.
-2. For each file, reuse the cached hash if `(relative_path, size, mtime)` is unchanged since the previous snapshot.
+1. Check the save folder: it exists, is not a link, and its resolved form is not GTT's data or the backups root.
+2. Walk it without following links, and keep the files in the scope of the globs. Links, special files, paths that
+   fail the cloud's path rules (possible on Linux), paths that differ only in case, and unreadable files are skipped,
+   counted and listed. More than 100 000 files, or no file at all, stops the snapshot.
+3. For each file, reuse the hash of the game's newest snapshot if `(relative_path, size, mtime)` is unchanged.
    Otherwise, stream the file through SHA-256.
-3. Copy each unknown blob to `blobs/<aa>/<hash>.tmp`, `fsync` it, then rename it to its final name. A blob is never
-   visible half-written.
-4. In one transaction, insert the `backup_snapshot` row and its `backup_snapshot_file` rows.
+4. Copy each unknown blob to a `.tmp` file in `blobs/<aa>/`, hash it as it is copied, `fsync` it, then rename it to its
+   final name. A blob is never visible half-written. A file that changes during the copy is read once more, then the
+   snapshot fails with `backups.file_changed`.
+5. In one transaction, insert the new `backup_blob` rows, the `backup_snapshot` row and its `backup_snapshot_file`
+   rows.
 
-Hashing and copying run on a small worker pool (default 4 threads) at low I/O priority. A large save folder backed up
-after a session then does not slow down the UI, or a game that the user starts next.
+An auto snapshot identical to the game's newest snapshot is not created. Hashing and copying run on at most 4 worker
+threads at low I/O priority. A large save folder backed up after a session then does not slow down the UI, or a game
+that the user starts next. Progress goes out as `backup-progress`, and every change of the list as `backups-changed`.
 
 ### Triggers
 
-| Trigger     | When                                                                                                                      |
-|-------------|---------------------------------------------------------------------------------------------------------------------------|
-| `auto`      | On `session-ended`, if `game_backup_config.auto_enabled` is set and the session is at least `min_session_minutes` long. |
-| `manual`    | When the user asks, at any time.                                                                                          |
-| `pre_restore` | Always, before a restore overwrites anything, so a restore can be undone.                                               |
+| Trigger       | When                                                                                                                      |
+|---------------|---------------------------------------------------------------------------------------------------------------------------|
+| `auto`        | On `session-ended`, if `game_backup_config.auto_enabled` is set and the session is at least `min_session_minutes` long. |
+| `manual`      | When the user asks, at any time (`backups_snapshot_create`).                                                              |
+| `pre_restore` | Always, before a restore writes, when the save folder has files, so a restore can be undone.                              |
+
+`cloud_restore` comes with cloud save sync. Deleting a snapshot by hand asks in a native dialog, because a script in
+the page could otherwise delete every backup.
 
 ### Restore
 
-1. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the
-   resolved path must stay inside `save_path`. The character rules are the same as the server's
-   ([cloud.md § Snapshots](cloud.md#snapshots)): no `:`, no Windows device names, and no segment that ends in a dot or
-   a space.
-2. Create and open directories one component at a time, without following symlinks, junctions or other reparse
-   points. If any existing component is one, stop the restore. Checking the resolved path string alone is not enough,
-   because a symlink inside the save folder can point outside it.
-3. Write each file to `<path>.gtt-restore.tmp`, then rename it into place.
-4. Delete files that are not in the snapshot only if the user chose "exact restore".
-   - Before it deletes anything, the UI lists the files it would delete, and the user confirms.
-   - Exact restore is refused if `save_path` is a filesystem root, the user's home folder or a system folder
-     (`C:\Windows`, `C:\Program Files`, `/usr`, `/etc`, …). The same check runs whenever a save path is set, by hand
-     or by an import.
-5. Refuse to restore while the game is running.
+`backups_restore(snapshot_id, exact)`:
+
+```mermaid
+flowchart TD
+  start["backups_restore"] --> running{"Game running?"}
+  running -- yes --> refuse["backups.game_running"]
+  running -- no --> plan["Take the root lock, build the plan"]
+  plan --> dialog["Native dialog: game, snapshot time and trigger, file counts, the files an exact restore deletes"]
+  dialog -- "not Restore" --> declined["declined"]
+  dialog -- Restore --> pre["pre_restore snapshot"]
+  pre --> paths["Check every relative path again"]
+  paths --> write["Each file: open its folders from the parent without following links,<br/>write .gtt-restore.tmp, verify the hash, fsync, rename"]
+  write --> exact{"Exact restore?"}
+  exact -- yes --> delete["Delete files in the glob scope that are not in the snapshot; never links, never folders"]
+  exact -- no --> done["restored, with a summary"]
+  delete --> done
+```
+
+1. Refuse while the game is running (`backups.game_running`), and refuse a game with no config.
+2. Ask in a native dialog from Rust. The page's `backups_restore_preview` only explains the choice; the dialog decides.
+3. Make the `pre_restore` snapshot.
+4. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the character
+   rules of the server ([cloud.md § Snapshots](cloud.md#snapshots)): no `:`, no Windows device names, and no segment
+   that ends in a dot or a space.
+5. Create and open directories one component at a time, from the handle of the parent, without following symlinks,
+   junctions or other reparse points. If any existing component is one, stop the restore (`backups.unsafe_path`).
+   Checking the resolved path string alone is not enough, because a symlink inside the save folder can point outside
+   it.
+6. Write each file to `<name>.gtt-restore.tmp`, verify its hash, `fsync` it, then rename it into place.
+7. An exact restore deletes the files in the glob scope that are not in the snapshot. It runs the save path check
+   again first, on the stored path and on its resolved form. It never deletes a link or a folder.
+
+A restore that fails half way stops, and its error names the pre-restore snapshot that holds the files as they were.
 
 ### Retention
 
-Each game has two retention policies:
+Each game has two retention policies ([ADR 0029]):
 
 - one for **auto** snapshots
-- one for **manual** snapshots, which also covers `pre_restore` and `cloud_restore` snapshots
+- one for **manual** snapshots, which also covers `pre_restore` (and later `cloud_restore`) snapshots
 
-A policy has two optional limits and a rule that joins them. The UI shows it as one sentence:
+A policy has two optional limits (newest N: 1 to 1000; newer than X days: 1 to 3650) and a rule that joins them. The
+UI shows it as one sentence:
 
 > Keep the newest **[N]** snapshots **[and | or]** snapshots newer than **[X]** days.
 
@@ -1071,13 +1159,31 @@ A policy has two optional limits and a rule that joins them. The UI shows it as 
 - Defaults: auto keeps snapshots newer than 30 days. Manual has no limits, so manual snapshots are kept until the user
   deletes them.
 - The newest snapshot of a game is never deleted by retention, whatever the policy says.
-- A daily job applies the policies, and so does a run after each new snapshot.
+- The policies run after each new snapshot (for that game) and in a daily job (about 10 minutes after start, then
+  every 24 hours). The decision is a pure function.
 - Blobs that no snapshot references are garbage-collected afterwards, under the backups-root lock (see
-  [Creating a snapshot](#creating-a-snapshot)).
+  [Creating a snapshot](#creating-a-snapshot)). The daily run also deletes old `.tmp` files and blob files without a
+  row.
+
+### The backups root
+
+The root is internal state, not a setting ([ADR 0030]). `backups_root_change_via_picker` opens a native folder
+picker, checks the folder (not a link, an empty or absent `blobs/`, not inside the old root or GTT's data, not near a
+save path), asks in a native dialog with the size, and copies every blob to the new root under the lock. Only then
+does it write the new root, and it deletes the old blobs last. A failure before that write deletes the copies and
+keeps the old root (`backups.move_failed`). A chosen root that is missing (an unplugged drive) makes snapshots and
+restores fail with `backups.root_unavailable`; the core creates nothing in its place.
+
+### Deleted games
+
+Deleting a game keeps its config and snapshots. A replace import keeps every game that has snapshots as a soft-deleted
+game, with its config and snapshots ([ADR 0028]). No view lists deleted games yet
+([open questions](../open-questions.md)).
 
 ## Export, import and database backup
 
-The format, the limits and the merge and replace rules are in [ADR 0024]; the database backup is in [ADR 0026]. Both
+The format, the limits and the merge and replace rules are in [ADR 0024], with version 2 and the import review in
+[ADR 0031]; the database backup is in [ADR 0026]. Both
 imports, the JSON import and the v2 import ([§ Legacy import](#legacy-import)), follow one order. Rust opens every
 picker and every dialog, and the page sends no path:
 
@@ -1092,8 +1198,8 @@ sequenceDiagram
     User-->>Shell: the file or folder
     Shell->>Core: the picked path
     Core->>Core: read it and check it (size, type, format, every value)
-    Core-->>Shell: the counts for the confirmation
-    Shell->>User: native confirmation with the counts
+    Core-->>Shell: the text of the review
+    Shell->>User: native review: counts, programs, addresses, save folders
     User-->>Shell: approve, or anything else
     Shell-->>Core: approved or declined
     Core->>Core: pre-import database backup, stop if it fails
@@ -1108,30 +1214,35 @@ The v2 import asks one more question, on Windows only, after it has written: whe
   save dialog:
 
   ```jsonc
-  { "format": "gtt-export", "version": 1, "exported_at": 1765900800000, "app_version": "…",
+  { "format": "gtt-export", "version": 2, "exported_at": 1765900800000, "app_version": "…",
     "games": [...], "launch_configs": [...], "processes": [...], "sessions": [...],
-    "backup_configs": [], "themes": [...], "settings": {...} }
+    "backup_configs": [...], "themes": [...], "settings": {...} }
   ```
 
   - IDs are UUID strings and timestamps are UTC epoch milliseconds, as in the database.
   - Never exported: secrets, launch confirmations (`confirmed_hash`), image paths and `icon_source`, built-in themes,
-    running sessions, `startup.launch_on_login` and internal state. Only registry settings are exported.
-  - `backup_configs` is always empty in version 1. M4 adds save backup configs as version 2.
+    running sessions, `startup.launch_on_login`, internal state (the backups root too), snapshots and blobs. Only
+    registry settings are exported.
+  - `backup_configs` holds one entry for each game with a save backup config: the columns of `game_backup_config`
+    ([ADR 0031]). The writer always writes version 2.
   - Absolute paths are exported as they are.
   - The file is written to a temporary file in the chosen folder and then renamed. On Unix the temporary file is
     created with mode `0600`, whatever the umask, so the export (the whole library) is readable by the user only, like
     the database backups. Theme exports (`themes_export_via_picker`) use the same writer and get the same mode.
 - **Versions.** A reader accepts every older version and refuses a newer one (`transfer.unsupported_version`). Within a
   version, unknown fields are refused, so every new field bumps the version. Unknown setting keys are skipped and
-  listed.
+  listed. Version 1 (M3) had an empty `backup_configs`; version 2 (M4) fills it, and an M3 build refuses it.
 - **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a plain regular file of at most
   32 MiB, with limits per kind. The picked path gets the typed-path text checks (on Windows no UNC or device path),
   and a link, a junction or another reparse point is refused, never followed. The limits per kind also bound the
   memory the reader uses ([ADR 0024] § Limits and validation). Every value gets the checks of the IPC command that
   would create it: names, the typed-path checks for launch targets and matchers, the URI checks, the theme
-  validator, the settings registry, and the session bounds of the cloud, with no session that ends after now. Then a
-  **native** confirmation from Rust shows the counts, the core makes a pre-import database backup, and it imports in
-  one transaction.
+  validator, the settings registry, the session bounds of the cloud (with no session that ends after now), and for
+  save backup configs the checks of `backups_config_update` and the save path check
+  ([§ Local save backups](#local-save-backups)). A config whose save path fails is dropped and listed; the game
+  imports without it. Then the **native** import
+  review from Rust shows what the import would do, the core makes a pre-import database backup, and it imports in one
+  transaction.
   - *merge*: rows are matched by id, and the file wins. A launch config that the file changes loses its launch
     confirmation; one that it leaves unchanged keeps it. Sessions that are already present are skipped, and so are
     sessions that overlap an existing session of the same game ([ADR 0025]); the summary lists both.
@@ -1141,11 +1252,11 @@ The v2 import asks one more question, on Windows only, after it has written: whe
     the commit.
   - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]). Imported games have no
     images; the asset pipeline gets them as for a new game.
-  - The confirmation text holds counts and fixed words only: no name, path or URI from the file. It names the
-    settings that change by their registry keys, which come from the fixed registry, not from the file. The core
-    writes it (`transfer::confirm_request`), and the shell shows it.
-  - The core plans the import twice: once for the counts of the confirmation, and again inside the write
-    transaction, on the state it then writes to. The result can differ a little from the counts that the user saw.
+  - Save backup configs merge by `game_id`, and the file wins. A replace import keeps every game that has snapshots,
+    as a soft-deleted game with its config and snapshots, and the review says how many ([ADR 0028]).
+  - The core plans the import twice: once for the review, and again inside the write transaction, on the state it
+    then writes to. The counts can differ a little from what the user saw, but a program, address or save path that
+    was not in the review is skipped, never written ([ADR 0031]).
   - A matcher that repeats the kind and value of another matcher of its game (with the platform's case rule) is
     skipped and listed. IDs must be unique within each array; the same ID in two arrays is allowed.
   - Timestamps outside the sessions (`created_at`, `updated_at`, `exported_at`) must be from 1970 to 9999.
@@ -1157,15 +1268,18 @@ The v2 import asks one more question, on Windows only, after it has written: whe
   - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
     `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
     `transfer.backup_failed`. Nothing is written in any of these cases.
-- **Import review (M4).** An export file can come from someone else. In M3 the confirmation shows counts and the
-  setting keys only, so a hostile file can still plant launch configs that ask before they start, change matchers,
-  settings and themes, and add playtime ([ADR 0024] lists it all). The M4 review lists, before the import writes anything:
-  - every executable path, with its arguments
-  - every URI, with its scheme
-  - every save path
+- **Import review** ([ADR 0031]). An export file can come from someone else. Before an import writes anything, one
+  native dialog from Rust shows:
+  - the counts, and the settings that change by their registry keys, as in M3
+  - **Programs**: each executable launch config that the import adds or changes, with its arguments
+  - **Addresses**: each URI that the import adds or changes, with its scheme
+  - **Save folders**: each save path that the import adds or changes
 
-  The user must confirm the list. Save paths that fail the check in [Restore](#restore) are dropped. No import accepts
-  save paths before this review exists.
+  Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each line is cut in
+  the middle to at most 120 characters. Game names are not shown. Every value shown has passed checks that refuse
+  control characters, line breaks and Unicode format characters, so a value cannot add a line or reorder the text. The
+  core builds the text in a pure function (`transfer::confirm_request`), and the shell shows it. The v2 import uses
+  the same review.
 - **Database backup.** When `data.backup_db_on_exit` is on (the default), the core runs `VACUUM INTO` and writes a
   consistent copy of the database to `<data>/backups/db/`, where `<data>` is the folder of the database. This replaces
   v2's "Backup On Exit".
@@ -1193,10 +1307,16 @@ order of [Export, import and database backup](#export-import-and-database-backup
 - The files are `data.json` and `settings.json`, from one folder. On Windows the default folder comes from the Known
   Folders API. On both platforms the user can pick a folder, and the core refuses a picked folder that is a link.
   The core reads only those two names, only as regular files, and at most 16 MiB of each.
-- M3 imports no save backup settings and no images, and gives no launch config a confirmation. The first Play of each
-  imported game asks. On Linux it makes no launch config, because v2's paths are Windows paths.
+- It imports no images, and gives no launch config a confirmation. The first Play of each imported game asks. On
+  Linux it makes no launch config and no save backup config, because v2's paths are Windows paths.
+- It imports v2's save backup settings as `game_backup_config` rows, after the save path check and the import review
+  ([ADR 0032]). Run again, it matches entries to existing games by `legacy_key` and adds only a backup config to a game
+  that has none. It creates no game, session or offset a second time.
 - When the default folder holds v2 data, no import ran and the offer is not dismissed, the library shows a banner.
   The core keeps `legacy.imported_at` and `legacy.offer_dismissed_at` as internal state in `application_settings`.
+  After the first import the banner stays hidden; the import runs again from Settings → Data.
+- For data that is not in the v2.0.0 format, the page shows a button that opens the v2.0.0 release page through
+  `links_open("release_v2")` ([ADR 0033]).
 
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
@@ -1219,3 +1339,10 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md
 [ADR 0026]: ../decisions/0026-database-backup.md
 [ADR 0027]: ../decisions/0027-v2-importer-in-m3.md
+[ADR 0028]: ../decisions/0028-save-snapshots-and-restore.md
+[ADR 0029]: ../decisions/0029-retention-and-blob-garbage-collection.md
+[ADR 0030]: ../decisions/0030-the-backups-root-and-moving-it.md
+[ADR 0031]: ../decisions/0031-export-format-version-2-and-the-import-review.md
+[ADR 0032]: ../decisions/0032-v2-import-re-run-fills-save-backup-settings.md
+[ADR 0033]: ../decisions/0033-external-links-through-fixed-link-ids.md
+[ADR 0034]: ../decisions/0034-installers-updater-and-release-workflow.md

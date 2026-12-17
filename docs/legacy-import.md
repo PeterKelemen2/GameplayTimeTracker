@@ -4,9 +4,9 @@ The new desktop app imports data from the old WPF app's last release, v2.0.0, on
 only on Windows, so the importer finds the files on its own only on Windows. On both platforms, the user can import by
 choosing the folder that holds the files, for example a folder copied from a Windows install.
 
-M3 imports less than this page once described: no save backup settings (they follow in M4), no image files, and
-only launch paths that pass the typed-path checks. [ADR 0027] records each difference; this page describes the M3
-behavior and names the M4 follow-up.
+The importer imports less than this page once described: no image files, and only launch and save paths that pass
+the checks of the new app. [ADR 0027] records the M3 differences. M4 adds the save backup settings, and a second run
+that fills them for games that are already imported ([ADR 0032]).
 
 ## Supported versions
 
@@ -37,8 +37,9 @@ as what it says (`[1, 90, 0]` is 2.5 hours). The importer takes at most 10 000 e
 If the file does not match, the importer imports nothing and shows: "This data was not created by Gameplay Time
 Tracker 2.0.0. Download v2.0.0 from the releases page, open it once so it converts your data, then run the import
 again." The message names the v2.0.0 release (error `legacy.unsupported_version`, with `release_url` in the
-details). The app has no way yet to open a web address, so the page shows the address as text that the user can copy,
-not as a link ([desktop.md § Webview hardening](architecture/desktop.md#webview-hardening)). A `data.json` that is not
+details). The page shows the address as text, and a button that opens the release page in the browser through
+`links_open("release_v2")`. The page sends only that ID; Rust holds the address ([ADR 0033]). It never makes a link
+from the details. A `data.json` that is not
 valid JSON is `legacy.damaged`, one larger than 16 MiB or with more entries is `legacy.too_large`, one that is not a
 regular file is `legacy.file_rejected`, and a folder without it is `legacy.not_found`.
 
@@ -76,14 +77,15 @@ no counts. The import commands return the summary (`imported`) or `declined`; th
 command returns `null` when the user cancels the picker. One import runs at a time, and no other native dialog (a
 picker or a confirmation) opens while it runs: a command that would open one gets its "nothing happened" result.
 
-Before it writes anything, the importer shows a native confirmation with what it found: counts only, never a name
-or a path from the files. Then it makes a pre-import database backup
+Before it writes anything, the importer shows the native import review ([ADR 0031]): the counts, then each program
+with its arguments and each save folder that the import adds. It shows no game name. Then it makes a pre-import
+database backup
 ([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
 imports in one transaction.
 
 The importer only reads the old files. It never changes, moves or deletes them. It records the time of the import in
 `application_settings` (`legacy.imported_at`, internal state that is not a setting) and does not offer the import
-again. The user can still run it by hand.
+again. The user can still run it by hand, and a second run sets `legacy.imported_at` again.
 
 ## `data.json` → games
 
@@ -99,10 +101,10 @@ again. The user can still run it by hand.
 | `lastPlay` `[h, m, s]`, `lastPlayDate` | one `game_session` row                       | See [Playtime](#playtime)                                                                              |
 | `totalTime`, `lastPlayedTime` (doubles) | ignored                                     | Older fields that v2.0.0 still writes. `TotalPlay` and `lastPlay` replace them.                      |
 | `iconPath`, `heroPath`    | ignored                                                   | No image file is read or copied. The asset pipeline gets the images, as for a new game ([ADR 0020]): SGDB with a stored key, the program's icon once its launch config is confirmed |
-| `localSavePath`           | M4: `game_backup_config.save_path`                        | Not imported in M3; the summary counts the games that had one. M4 fills it when the import runs again, through the import review. No config row is created if the value is empty |
-| `isRemoteSaveEnabled`     | M4: `game_backup_config.auto_enabled`                     | Now means *local* auto backup. The M4 summary says so.                                                 |
-| `remoteSaveAfterMinutes`  | M4: `game_backup_config.min_session_minutes`              |                                                                                                        |
-| `retainSaveForDays`       | M4: `game_backup_config.auto_keep_days`                   | `auto_keep_last` stays empty, so the old behavior is unchanged                                        |
+| `localSavePath`           | `game_backup_config.save_path`                            | Windows only. Trimmed; no config row if it is empty. Gets the typed-path checks of [ADR 0014] and the save path check of [ADR 0028]; a path that fails drops the config and is listed, and the game imports without it. Shown in the import review |
+| `isRemoteSaveEnabled`     | `game_backup_config.auto_enabled`                         | Missing: `false`. Now means *local* auto backup. The summary says so                                    |
+| `remoteSaveAfterMinutes`  | `game_backup_config.min_session_minutes`                  | Missing: 60. Clamped to 0–1440 (v2 itself set a value below 0 to 0). v2's 5 minutes of slack are not kept |
+| `retainSaveForDays`       | `game_backup_config.auto_keep_days`                       | Missing: 30. Clamped to 7–3650 (v2 itself set a value below 7 to 7). `auto_keep_last` stays empty and the rule is `or`, so the old behavior is unchanged |
 | `playtimeHistory`         | dropped                                                   | At most 7 daily totals with no times. They are already counted in `TotalPlay`.                         |
 
 ### Playtime
@@ -167,18 +169,32 @@ entry whose name is empty or holds control, bidi or line-separator characters af
 the entry's `exePath` matches an existing launch config. Running the import twice therefore does not double playtime.
 On Linux, where no launch config is created, only the `legacy_key` counts. A game that was deleted keeps its key, so
 its entry is skipped too. Within one file, a later entry with the same key or the same program as an earlier one is
-skipped.
+skipped. An entry skipped for its `legacy_key` can still add a save backup config to its game
+([Running the import again](#running-the-import-again)).
 
 **The `exe_name` matcher** is the file name of `exePath` by Windows rules. It is made only when the name ends in
 `.exe`, has no `:` (an alternate data stream) or reserved character, and passes the matcher check unchanged. A path
 that fails the typed-path checks for another reason (a UNC, device or relative path) keeps its matcher.
 
-**M4 re-run.** In M4, running the import again matches entries to their games by `legacy_key` and fills only the
-save backup settings, through the import review. It creates no game, session or offset again.
-
 **Overlaps.** The imported session belongs to a game that the import creates, so it never overlaps an existing
 session. If a later importer adds to an existing game, an overlapping last session is not created and its length goes
 into `imported_seconds` instead, so the total stays `TotalPlay` ([ADR 0027]).
+
+### Running the import again
+
+A user who imported in M3 has the games but no save backup settings. Running the import again (Settings → Data,
+**Import from Gameplay Time Tracker 2…**; the library banner does not come back) fills them ([ADR 0032]):
+
+- An entry whose `legacy_key` belongs to an existing game, a soft-deleted one too, creates no game, session, offset,
+  launch config, matcher or image. It adds the save backup config only when the game has none yet; a game with a
+  config is listed as "already set" and keeps it.
+- An entry skipped because its `exePath` matches another game's launch config adds nothing.
+- New entries import as on the first run, with their configs.
+- A value of the wrong JSON type in `isRemoteSaveEnabled`, `remoteSaveAfterMinutes` or `retainSaveForDays` drops
+  that entry's config and lists it; it does not refuse the file, which M3 accepted.
+- On Linux every save path is dropped and listed, because it is a Windows path.
+- The review lists every save folder that the run adds. The summary counts the configs added, already set and
+  dropped, each dropped one with its reason.
 
 ## `settings.json` → settings and themes
 
@@ -258,6 +274,8 @@ The tests also cover, among others:
 - no image is read, copied or referenced, and every launch config is unconfirmed
 - on Linux rules, no launch config is made and the matcher stays
 - the pre-import backup, and `legacy.imported_at`
+- save paths: the mapping and clamping of the four fields, a path that fails the save path check, a Linux run that
+  drops every path, and a second run that adds configs only to games that have none and creates nothing else
 - the detection: the offer, **Not now**, and a hidden offer that reads no file
 - the memory use of a huge unused key in `settings.json` (Linux only)
 
@@ -272,3 +290,7 @@ Startup shortcut through the Known Folders API (Windows only) is small, and CI i
 [ADR 0020]: decisions/0020-sgdb-images-and-game-identity.md
 [ADR 0025]: decisions/0025-manual-sessions-and-session-deletion.md
 [ADR 0027]: decisions/0027-v2-importer-in-m3.md
+[ADR 0028]: decisions/0028-save-snapshots-and-restore.md
+[ADR 0031]: decisions/0031-export-format-version-2-and-the-import-review.md
+[ADR 0032]: decisions/0032-v2-import-re-run-fills-save-backup-settings.md
+[ADR 0033]: decisions/0033-external-links-through-fixed-link-ids.md

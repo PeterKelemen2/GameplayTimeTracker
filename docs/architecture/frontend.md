@@ -140,7 +140,9 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
-| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import asks in a native dialog before it writes ([ADR 0024], [ADR 0027]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
+| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
+| Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available) and **Move…** (`backups_root_change_via_picker`). The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move` ([ADR 0030]) |
+| Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version" or the error; the question to install is native, and `update-status` shows the download ([ADR 0034]) |
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
 the core refuses leaves them as they were.
@@ -153,7 +155,10 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   confirmation is a native dialog, [ADR 0018]), playtime and last played, and delete. When Play fails with
   `launcher.target_missing`, the header opens `MissingTargetDialog` ([desktop.md § Missing
   executable](desktop.md#missing-executable)). It is a modal dialog: the focus moves into it, Tab stays inside it,
-  Escape closes it, and the focus returns to Play.
+  Escape closes it, and the focus returns to Play. When Play fails with `launcher.not_executable` and the details
+  have `windows_exe: true` (a Windows `.exe` on Linux), the message says to add the game through its launcher's link
+  (Steam, Heroic, Lutris and others) or through the `.desktop` shortcut that Wine made
+  ([desktop.md § Launcher](desktop.md#launcher)).
 - **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then the
   icon and the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds *Icon from the
   program*, *Hero image from the icon* (needs an icon) and, only when an SGDB key is stored, *Icon and hero image from
@@ -186,6 +191,13 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     source and its local times, from the error's details: *from … to …*, or *that started at … and is still running*
     when `ended_at` is `null`. The page uses its own text, and falls back to the core's message when the details
     are not what the core sends.
+- **Save backups** (`BackupSection`, [desktop.md § Local save backups](desktop.md#local-save-backups)). The save
+  folder with **Choose folder…** (`backups_config_set_save_path_via_picker`), the globs, the auto trigger and its
+  minimum session length, and the two retention policies, each as the one sentence of the retention rule. The list
+  of snapshots, newest first, with the trigger, the time, the file count, the size and a note when files were
+  skipped; **Back up now**, **Restore…**, **Restore exactly…** and **Delete**. Before an exact restore the page shows
+  what `backups_restore_preview` says it deletes, but the native dialogs decide every restore and delete. Progress
+  comes from `backup-progress`, and the section reloads on `backups-changed`.
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -247,7 +259,8 @@ it never confirms for the user.
   *Replace all my data*. The replace text says what it deletes and that it does not run while a game runs. The core
   shows the confirmation, so the page adds none. `declined` and `null` (the user closed the picker) show nothing.
 - **Import from Gameplay Time Tracker 2…** (`legacy_import_via_picker`, a folder picker, [legacy-import.md]). `null`
-  and `declined` show nothing.
+  and `declined` show nothing. The text says that a second run adds only the save backup settings to games that are
+  already imported ([ADR 0032]).
 - **One command at a time.** While one of the three buttons runs, all three are disabled, and a second click does
   nothing: the page sets its busy flag before the first `await`. When the command ends, the focus goes back to the
   button that started it, because a button that turns disabled loses the focus.
@@ -263,17 +276,19 @@ The same two components show a result in both places. They hold no logic beyond 
 `transfer/words.ts` turns each code into a plain sentence.
 
 - **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch
-  configs, process matchers, sessions and themes. For a replace, what was deleted. The skipped entries grouped by kind
-  and reason, with a count of those that are not listed (the core lists at most 100). The settings that changed or
+  configs, process matchers, sessions, save backup configs and themes. For a replace, what was deleted, and the games
+  kept for their backups. The skipped entries grouped by kind and reason (save backup configs whose save path was
+  refused too), with a count of those that are not listed (the core lists at most 100). The settings that changed or
   were skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play,
-  save backup settings come in a later version, and imported games get their images in the background.
+  and imported games get their images in the background.
 - **`LegacySummary`** (v2 import). The games imported and their total playtime, and a list of the games that opens
   with a `<details>` element. The playtime before each game's last session became imported time, and a game with no
   usable last session says so with the reason. The skipped entries, each with its reason. The settings and themes:
   what was imported, what was skipped, the pinned theme, and what happened to the SteamGridDB key (imported, kept
-  because a key exists, refused, or failed). What was left behind: save paths for a later version, the SFTP password
-  that stays in v2's `settings.json`, the images, and the Startup shortcut. On Linux it says that no launch config
-  was made.
+  because a key exists, refused, or failed). The save backup configs: added, already set, and dropped with the
+  reason, and that v2's remote backup now means a local auto snapshot. What was left behind: the SFTP password that
+  stays in v2's `settings.json`, the images, and the Startup shortcut. On Linux it says that no launch config and no
+  save backup config was made.
 - **Text only.** Names of games and themes come from files. Every one is an interpolation, never `v-html`
   ([§ Security rules](#security-rules)). A summary has a title at the level that the page needs, and it is a labelled
   region. Its first sentence is a `role="status"`. Errors are `role="alert"`.
@@ -281,10 +296,10 @@ The same two components show a result in both places. They hold no logic beyond 
   place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version`
   (both versions from the details), `transfer.session_running`, `transfer.backup_failed`, and `legacy.not_found`,
   `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
-- **The release page.** `legacy.unsupported_version` carries `release_url`. The webview may not navigate to a web
-  address, and the app has no opener plugin yet ([desktop.md § Webview hardening](desktop.md#webview-hardening)), so
-  the page shows the address as text that the user can copy, and never as a link. It shows the address only when it
-  is a plain ASCII `https://` address.
+- **The release page.** `legacy.unsupported_version` carries `release_url`. The page shows the address as text only
+  when it is a plain ASCII `https://` address, and never as a link. Next to it, **Open the release page** calls
+  `links_open("release_v2")`: the page sends the ID, and Rust opens its own copy of the address
+  ([desktop.md § Webview hardening](desktop.md#webview-hardening), [ADR 0033]).
 
 ### Library banner
 
@@ -371,3 +386,8 @@ flowchart TD
 [ADR 0024]: ../decisions/0024-export-format-and-import-safety-in-m3.md
 [ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md
 [ADR 0027]: ../decisions/0027-v2-importer-in-m3.md
+[ADR 0030]: ../decisions/0030-the-backups-root-and-moving-it.md
+[ADR 0031]: ../decisions/0031-export-format-version-2-and-the-import-review.md
+[ADR 0032]: ../decisions/0032-v2-import-re-run-fills-save-backup-settings.md
+[ADR 0033]: ../decisions/0033-external-links-through-fixed-link-ids.md
+[ADR 0034]: ../decisions/0034-installers-updater-and-release-workflow.md
