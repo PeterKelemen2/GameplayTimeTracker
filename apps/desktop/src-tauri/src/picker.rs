@@ -14,8 +14,9 @@ use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::DialogExt;
 
 /// True while a native dialog that the page can trigger is open: a picker, the launcher's
-/// confirmation, the JSON import confirmation, or the v2 import's dialogs (its confirmation and
-/// the Startup shortcut dialog). One slot for all of them, so at most one such dialog is open at a
+/// confirmation, the review of the JSON import, the v2 import's dialogs (its review and the
+/// Startup shortcut dialog), a save backup confirmation (restore, snapshot delete, stricter
+/// retention, root move) or the update question. One slot for all of them, so at most one such dialog is open at a
 /// time: a command that cannot claim it returns its "nothing happened" result (`null`, `false` or
 /// `declined`) without a dialog.
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);

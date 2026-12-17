@@ -20,6 +20,8 @@ Windows-only WPF app. The rewrite replaces it with two products:
 | [data/desktop-schema.md](data/desktop-schema.md)             | SQLite schema for the desktop app                                                                 |
 | [data/cloud-schema.md](data/cloud-schema.md)                 | Postgres schema for the cloud server                                                              |
 | [legacy-import.md](legacy-import.md)                         | Importing `data.json` / `settings.json` from v2.0.0                                               |
+| [guides/import-from-v2.md](guides/import-from-v2.md)         | Guide for users: move from v2.0.0 to 3.0.0 and import your data                                   |
+| [release/README.md](release/README.md)                       | Release checklist for the maintainer, with the release notes of 3.0.0 and the v2.0.0 notice       |
 | [proton-wine-investigation.md](proton-wine-investigation.md) | How Wine and Proton games look to the tracker on Linux (M1 gate)                                  |
 | [decisions/](decisions/README.md)                            | Architecture decision records (ADRs)                                                              |
 | [roadmap.md](roadmap.md)                                     | Milestones, in build order                                                                        |

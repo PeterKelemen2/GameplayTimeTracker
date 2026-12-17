@@ -6,6 +6,7 @@
 //! | Secrets    | the Credential Manager                      | the Secret Service, or `…/secrets.json`          |
 //! | Images     | `%APPDATA%\GameplayTimeTracker\images\`     | `~/.local/share/GameplayTimeTracker/images/`     |
 //! | DB backups | `%APPDATA%\GameplayTimeTracker\backups\db\` | `~/.local/share/GameplayTimeTracker/backups/db/` |
+//! | Save backups | default `%APPDATA%\GameplayTimeTracker\backups\` | default `~/.local/share/GameplayTimeTracker/backups/` |
 //! | Logs       | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`  | `$XDG_STATE_HOME/GameplayTimeTracker/logs/`      |
 //!
 //! `$XDG_STATE_HOME` defaults to `~/.local/state`. The folder is named after the product, not
@@ -47,7 +48,7 @@ pub(crate) fn images(db_path: &Path) -> PathBuf {
 }
 
 /// The folder of the database backups, `backups/db` next to the database (ADR 0026). It stays
-/// there when M4 moves the save backups root.
+/// there when the user moves the save backups root (ADR 0030), which the core keeps.
 pub(crate) fn db_backups(db_path: &Path) -> PathBuf {
     db_path.with_file_name("backups").join("db")
 }

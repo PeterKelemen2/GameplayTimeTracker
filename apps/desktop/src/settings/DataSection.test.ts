@@ -982,6 +982,16 @@ describe('import from Gameplay Time Tracker 2', () => {
     expect(alerts()[0]).toContain('This data was not created by Gameplay Time Tracker 2.0.0.')
   })
 
+  it('opens the import guide with its link ID only', async () => {
+    commands.linksOpen.mockResolvedValue(ok(true))
+    await open()
+    await button('Read the import guide').trigger('click')
+    await flushPromises()
+    expect(commands.linksOpen).toHaveBeenCalledTimes(1)
+    expect(commands.linksOpen).toHaveBeenCalledWith('import_guide')
+    expect(section().querySelectorAll('a')).toHaveLength(0)
+  })
+
   it('says so when the browser cannot be opened, and shows no address in that text', async () => {
     commands.legacyImportViaPicker.mockResolvedValue(
       fail('legacy.unsupported_version', 'not v2.0.0', { release_url: 'https://example.test/x' }),

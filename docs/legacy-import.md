@@ -78,9 +78,10 @@ no counts. The import commands return the summary (`imported`) or `declined`; th
 command returns `null` when the user cancels the picker. One import runs at a time, and no other native dialog (a
 picker or a confirmation) opens while it runs: a command that would open one gets its "nothing happened" result.
 
-Before it writes anything, the importer shows the native import review ([ADR 0031]): the counts, then each program
-with its arguments and each save folder that the import adds. It shows no game name. Then it makes a pre-import
-database backup
+Before it writes anything, the importer shows the native import review ([ADR 0031]), titled "Import Gameplay Time
+Tracker 2 data?", with the buttons **Import** and **Cancel**. It shows the counts, then each program with its
+arguments and each save folder that the import adds. It shows no game name. Only **Import** goes on. Then it makes a
+pre-import database backup
 ([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
 imports in one transaction.
 
@@ -192,7 +193,8 @@ A user who imported in M3 has the games but no save backup settings. Running the
 - An entry skipped because its `exePath` matches another game's launch config adds nothing.
 - New entries import as on the first run, with their configs.
 - A value of the wrong JSON type in `isRemoteSaveEnabled`, `remoteSaveAfterMinutes` or `retainSaveForDays` drops
-  that entry's config and lists it; it does not refuse the file, which M3 accepted.
+  that entry's config and lists it (`invalid_value`). A number that is not whole, such as `60.5`, has the wrong type
+  too. The file is not refused, as M3 accepted it.
 - On Linux every save path is dropped and listed, because it is a Windows path.
 - The review lists every save folder that the run adds. The summary counts the configs added, already set and
   dropped, each dropped one with its reason.
@@ -266,6 +268,7 @@ hold no real user data. Each folder is one case, with a `data.json` and sometime
 | `v1`                   | The v1 form: imports nothing and shows the "download v2.0.0" message                         |
 | `bad-settings`         | A `settings.json` in another format: the games still import                                  |
 | `hostile-settings`     | A `settings.json` with wrong types, a bad SGDB key, bad theme names and bad colors           |
+| `save-paths`           | The four save fields: clamped values, a padded path, a broad folder, a network path, a wrong type, a number that is not whole, an empty path and the missing fields |
 
 The tests also cover, among others:
 

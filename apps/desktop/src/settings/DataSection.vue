@@ -147,6 +147,7 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
         >
           Import from Gameplay Time Tracker 2…
         </button>
+        <LinkButton link="import_guide" label="Read the import guide" />
       </div>
 
       <div v-if="result?.kind === 'failed' && result.part === 'legacy'" class="alert" role="alert">

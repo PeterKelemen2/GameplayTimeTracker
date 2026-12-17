@@ -140,9 +140,9 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
-| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
+| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), **Import from Gameplay Time Tracker 2…**, and **Read the import guide** (`links_open("import_guide")`, [ADR 0033]). Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
 | Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available), **Change folder…** (`backups_root_change_via_picker`) and a line that database backups stay next to the database. The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move`. The section shows the new folder after a move and how many old files could not be deleted, and says why a folder or a move was refused ([ADR 0030]) |
-| Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version" or the error; the question to install is native, and `update-status` shows the download ([ADR 0034]) |
+| Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version", the progress of the download (`update-status`), "Installing the update", "The releases page opened in your web browser" (a deb install) or the error. `declined` shows nothing. The question to install is native ([ADR 0034]) |
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
 the core refuses leaves them as they were.
@@ -211,8 +211,10 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     An empty number is no limit. A line says that the newest snapshot is never deleted, and that a change applies
     after the next snapshot or in the daily cleanup. The page checks the numbers first (so a message names the field)
     and sends `backups_config_update` with only the fields that changed: a field that is left out stays as it is,
-    and `null` sets a limit or the globs to none. A stored change that arrives while the form is open (`backups-changed`)
-    fills the fields that the user did not edit.
+    and `null` sets a limit or the globs to none. A stricter retention asks in a native dialog from Rust. After
+    `declined`, the form says that nothing was changed and keeps the typed values, so a second **Save settings** asks
+    again. A stored change that arrives while the form is open (`backups-changed`) fills the fields that the user did
+    not edit.
   - **Back up now** (`backups_snapshot_create`) with an optional note of up to 200 characters. A line says that a backup
     while the game runs can mix two moments. Progress is `backup-progress` of this game with the operation `snapshot`
     (an automatic snapshot shows too). After a backup the page says how many files it holds, and lists the first
@@ -221,7 +223,8 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   - **The snapshots**, newest first: the local time, the trigger (*Automatic*, *Manual*, *Before restore*), the file
     count, the size, the note and the number of skipped files. **Files** opens the files of one snapshot in pages of
     500 (`backups_snapshot_files`, **Show more** asks `after` the last path). **Delete…** calls `backups_snapshot_delete`
-    and shows nothing for `declined`. **Restore…** opens the restore dialog.
+    and shows nothing for `declined`; after `deleted` the page says that the snapshot was deleted, and the focus goes to
+    the section heading. **Restore…** opens the restore dialog.
   - **The restore dialog** (`RestoreDialog`) is a modal dialog in the page, with the same keyboard rules as the missing
     program dialog. It only explains. The user chooses *Restore the files* or *Restore exactly*. For an exact restore it
     shows what `backups_restore_preview` says: the files it writes, the files it would delete (with "and N more" beyond the

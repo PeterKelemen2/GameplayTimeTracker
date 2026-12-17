@@ -103,6 +103,26 @@ confirmation names the settings that change. The Windows code paths are tested o
   add the game through its launcher's link (Steam, Heroic, Lutris and others) or through the `.desktop` shortcut
   that Wine made for it. Launching through Wine itself is in the [Backlog](#backlog).
 
+**Done.** Save snapshots with a save folder from a native picker, one save path check, and restores that open every
+folder from its parent's handle and ask in a native dialog ([ADR 0028](decisions/0028-save-snapshots-and-restore.md)).
+Retention with blob garbage collection ([ADR 0029](decisions/0029-retention-and-blob-garbage-collection.md)), and a
+backups root that moves with its blobs ([ADR 0030](decisions/0030-the-backups-root-and-moving-it.md)). Export format 2
+and the native import review ([ADR 0031](decisions/0031-export-format-version-2-and-the-import-review.md)), and the v2
+import re-run that fills the save backup settings
+([ADR 0032](decisions/0032-v2-import-re-run-fills-save-backup-settings.md)). External links through fixed link IDs
+([ADR 0033](decisions/0033-external-links-through-fixed-link-ids.md)). The NSIS, AppImage and deb installers, the
+updater from Rust only, and the release workflow
+([ADR 0034](decisions/0034-installers-updater-and-release-workflow.md)). The Linux message for a Windows `.exe`. The
+release notes and the [import guide](guides/import-from-v2.md) are written; the release itself is not published yet. A
+security review of the whole milestone closed its gaps
+([ADR 0035](decisions/0035-m4-security-review-decisions.md)): the updater key now reaches only a signing job that runs
+no project code, and each signature names its version; a save path is also checked after its links are resolved, and
+on Windows a trailing dot or space or an 8.3 short name is refused; a stricter retention policy asks in a native
+dialog; a restore keeps the save folder's handle from the plan to the last write; garbage collection and the root move
+work through folder handles; and OneDrive placeholders are no longer taken for links. The Windows code paths
+(junctions and reparse points, handle-based deletes, the NSIS installer and its update) are tested only by CI or not
+at all, and the release workflow has not run yet.
+
 ## M5: Cloud foundation
 
 - Postgres, migrations, users, Argon2id, bootstrap admin, registration modes, roles and permissions.

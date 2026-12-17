@@ -155,27 +155,49 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   `themes_create(name, document)`, `themes_update(id, patch)`, `themes_duplicate(id, name?)`, `themes_delete(id)`,
   `themes_import_via_picker` (the new theme and the repairs, or `null` on cancel) and `themes_export_via_picker(id)`
   (`true` when the file is written).
-- **Assets** ([§ Assets](#assets-icons-and-hero-images)). `assets_refresh(game_id, mode)` with `mode` one of
-  `sgdb_full`, `hero_from_icon` or `icon_from_exe`, `assets_set_custom_via_picker(game_id, kind)` and
-  `assets_clear(game_id, kind)` with `kind` `icon` or `hero`, `assets_sgdb_search(query)`, and
-  `assets_set_sgdb_id(game_id, sgdb_id | null)`.
+- **Assets** ([§ Assets](#assets-icons-and-hero-images)).
+  - `assets_refresh(game_id, mode)` with `mode` one of `sgdb_full`, `hero_from_icon` or `icon_from_exe`. It returns
+    `{ icon_updated, hero_updated }`.
+  - `assets_set_custom_via_picker(game_id, kind)` and `assets_clear(game_id, kind)` with `kind` `icon` or `hero`.
+    They return the changed game (`null` after a cancelled picker).
+  - `assets_sgdb_search(query)` returns the candidates (ID, name, year, verified flag), never a URL or the key.
+  - `assets_set_sgdb_id(game_id, sgdb_id | null)` returns the changed game.
 - **Save backups** ([§ Local save backups](#local-save-backups), [ADR 0028]).
-  - Config: `backups_config_get(game_id)`, `backups_config_set_save_path_via_picker(game_id)` (a native folder
-    picker; `null` on cancel), `backups_config_update(game_id, patch)` and `backups_config_clear(game_id)`.
-    `backups_config_update` returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when a change that
-    makes a retention policy stricter was not approved in its native dialog
-    ([§ The config](#the-config)).
-  - Snapshots: `backups_snapshots_list(game_id)`, `backups_snapshot_files(snapshot_id, after?)` (500 files a page),
-    `backups_snapshot_create(game_id, note?)` and `backups_snapshot_delete(id)` (a native confirmation; `deleted` or
-    `declined`).
-  - Restore: `backups_restore_preview(snapshot_id, exact)` returns the counts and the files an exact restore deletes.
-    `backups_restore(snapshot_id, exact)` asks in a native dialog and returns `restored` with a summary, or
-    `declined`.
-  - Root: `backups_root_get()` returns `{ path, is_default, available }`. `backups_root_change_via_picker()` opens a
-    native folder picker and a confirmation, then moves the blobs ([ADR 0030]).
+  - Config:
+    - `backups_config_get(game_id)` returns the config, or `null` when the game has none.
+    - `backups_config_set_save_path_via_picker(game_id)` opens a native folder picker, in the current save folder. The
+      first pick creates the config with the defaults. It returns the config, or `null` when the user cancels or
+      another native dialog is open.
+    - `backups_config_update(game_id, patch)` takes `include_globs`, `exclude_globs`, `auto_enabled`,
+      `min_session_minutes`, and `auto_keep_last`, `auto_keep_days`, `auto_keep_rule`, `manual_keep_last`,
+      `manual_keep_days` and `manual_keep_rule` for the two retention policies. It has no save path. A field that is
+      left out stays as it is, and `null` sets a limit or a glob list to none. It returns
+      `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when a change that makes a retention policy
+      stricter was not approved in its native dialog ([§ The config](#the-config)).
+    - `backups_config_clear(game_id)` deletes the config. The snapshots stay.
+  - Snapshots:
+    - `backups_snapshots_list(game_id)` returns the snapshots, newest first, also for a deleted game.
+    - `backups_snapshot_files(snapshot_id, after?)` returns at most 500 files, in `relative_path` order, after the path
+      `after`.
+    - `backups_snapshot_create(game_id, note?)` takes a note of up to 200 characters. It returns
+      `{ snapshot, skipped }`, with the first 100 files that the walk skipped and why.
+    - `backups_snapshot_delete(id)` asks in a native dialog and returns `deleted` or `declined`.
+  - Restore:
+    - `backups_restore_preview(snapshot_id, exact)` decides nothing. It returns `{ write_count, write_bytes,
+      delete_count, delete_paths, links_left }`: the files that the restore writes, and for an exact restore the files
+      it deletes (at most 1000 listed) and the links it leaves (at most 100 listed).
+    - `backups_restore(snapshot_id, exact)` asks in a native dialog from its own plan. It returns
+      `{ outcome: "restored", summary }` or `{ outcome: "declined" }`. The summary has `files_written`,
+      `files_deleted`, `links_left`, `not_deleted` and `pre_restore_snapshot_id` (`null` when the save folder held no
+      file in the scope).
+  - Root:
+    - `backups_root_get()` returns `{ path, is_default, available }`.
+    - `backups_root_change_via_picker()` opens a native folder picker and then a confirmation, and moves the blobs
+      ([ADR 0030]). It returns `null` (the user cancelled, or another native dialog is open),
+      `{ outcome: "declined" }`, or `{ outcome: "moved", root, left_behind }`.
 - **Links.** `links_open(link)` opens one of a fixed list of web pages in the system browser. `link` is an ID
-  (`release_v2`, `import_guide`, `releases`), never an address ([ADR 0033]). It returns `false` when the rate limit
-  drops the call.
+  (`release_v2`, `import_guide`, `releases`), never an address ([ADR 0033]). It returns `true` when the page opened,
+  and `false` when the rate limit drops the call. It fails with `links.open_failed` when the OS cannot open the page.
 - **Updates.** `updates_check()` checks for a new version and asks in a native dialog before it installs. It returns
   `up_to_date`, `declined`, `installing` or `opened_releases_page`, or fails with `updates.check_failed`,
   `updates.install_failed` or `updates.bad_signature` ([ADR 0034]). On a deb install, a releases page that cannot
@@ -184,6 +206,13 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   start is not limited. Whether the app can replace itself comes from the bundle type compiled into the binary
   (`tauri::utils::platform::bundle_type()`, as the updater plugin reads it): AppImage and NSIS (or MSI) update
   themselves; a deb, another package or an unbundled build gets the releases page.
+  - **The check at start** runs once, 10 seconds after the core opens, in release builds only and only while
+    `updates.check_on_start` is on. It never shows an error. A latest release without `latest.json` (a 404) counts as
+    "no update".
+  - **The install.** After **Install**, the shell downloads the package (`update-status`), and the plugin checks its
+    signature and the signed version. Then the shell waits until no restore or root move runs, shuts the app down as a
+    normal quit does (the tracker ends its sessions, the daily database backup runs), and installs. The question
+    says so when a game is running.
 
 A later milestone adds the cloud commands.
 
@@ -192,13 +221,13 @@ may listen to them and may not emit any.
 
 | Event              | Payload                                         | When                                                      |
 |--------------------|-------------------------------------------------|-----------------------------------------------------------|
-| `session-started`  | `{ session_id, game_id, started_at }`           | A tracked process appears                                 |
+| `session-started`  | `{ session_id, game_id, started_at }`           | A tracked session reaches `tracking.min_session_s` and is written ([ADR 0013]) |
 | `session-ended`    | `{ session_id, game_id, started_at, ended_at }` | No matching process is left after the grace period        |
 | `games-changed`    | `{ game_ids }`                                  | Any change to games, configs or matchers; a manual session added or a session deleted; an import |
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window, and by an import) |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
-| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
+| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
@@ -247,12 +276,18 @@ files, and later cloud data.
   SGDB, and the UI never sees a token or a key.
 - **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
-- **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell: the
-  pickers (the folder pickers of the save path and the backups root too), the launch confirmation, the import reviews,
-  the v2 import's Startup shortcut dialog, the restore, snapshot delete and stricter retention confirmations, the root
-  move confirmation, and the update question. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
-  (`null`, `false` or `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds
-  the slot throughout. So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
+- **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell:
+  - the pickers: add a game, **Locate…**, images, theme import and export, JSON export and import, and the folder
+    pickers of the v2 import, of a save folder and of the backups root
+  - the launch confirmation
+  - the import reviews of the JSON import and of the v2 import, and the v2 import's Startup shortcut dialog
+  - the confirmations of a restore, of a snapshot delete and of a stricter retention
+  - the confirmation of a backups root move
+  - the update question
+
+  A command that cannot claim the slot opens nothing and returns its "nothing happened" result (`null`, `false` or
+  `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds the slot throughout.
+  So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
 - **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
   must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
   trusted to do it. The path that a picker returns for an import gets the same check. An import also refuses a link
@@ -1166,8 +1201,8 @@ flowchart TD
   running -- yes --> refuse["backups.game_running"]
   running -- no --> plan["Take the root lock, build the plan"]
   plan --> dialog["Native dialog: game, snapshot time and trigger, save folder and its resolved form,<br/>file counts, the files an exact restore deletes"]
-  dialog -- "not Restore" --> declined["declined"]
-  dialog -- Restore --> same{"Held folder still at the checked path?"}
+  dialog -- "not the approve button" --> declined["declined"]
+  dialog -- "Restore, or Restore and delete" --> same{"Held folder still at the checked path?"}
   same -- no --> unsafe["backups.unsafe_path"]
   same -- yes --> pre["pre_restore snapshot"]
   pre --> paths["Check every relative path again"]
@@ -1275,6 +1310,49 @@ damaged). A refused folder is `backups.root_rejected` with a reason: `invalid_pa
 and no other event. A chosen root that is missing (an unplugged drive) makes snapshots and
 restores fail with `backups.root_unavailable`; the core creates nothing in its place.
 
+### Native dialogs
+
+Four operations ask in a native dialog from Rust. The core writes the text, with every path escaped and, when the
+dialog names a game, the game's name on the last line. Only the approve button approves. **Cancel**, closing the
+dialog and a busy dialog slot all decline.
+
+| Operation                        | Title                  | Approve button                                 |
+|----------------------------------|------------------------|------------------------------------------------|
+| `backups_restore`                | Restore this snapshot? | **Restore**, or **Restore and delete** (exact) |
+| `backups_snapshot_delete`        | Delete this snapshot?  | **Delete**                                     |
+| `backups_config_update`          | Keep fewer snapshots?  | **Change**                                     |
+| `backups_root_change_via_picker` | Move the save backups? | **Move**                                       |
+
+The restore dialog shows the time and trigger of the snapshot, the save folder (and its resolved form, when it
+differs), the number and size of the files to write, and for an exact restore the files to delete (at most 15 named,
+then "and N more"). The root move dialog shows the number and size of the blobs, and the old and the new folder.
+
+### Errors
+
+The save backup commands fail with these codes. The message is fixed text and never holds a path. The page words
+each code itself ([frontend.md § Game page](frontend.md#game-page-desktop)).
+
+| Code                          | Meaning                                                                          |
+|-------------------------------|----------------------------------------------------------------------------------|
+| `backups.no_config`           | The game has no backup config                                                    |
+| `backups.save_path_missing`   | The save folder does not exist, or is no folder                                  |
+| `backups.save_path_rejected`  | The save path check refused the folder; `reason` names the rule                  |
+| `backups.unsafe_path`         | A link or an unsafe path where none may be, or a stored path that breaks the rules |
+| `backups.too_many_files`      | The save folder has more than 100 000 files                                      |
+| `backups.nothing_to_back_up`  | No file of the save folder is in the scope of the globs                          |
+| `backups.file_changed`        | A file changed twice while it was copied                                         |
+| `backups.blob_corrupt`        | A blob does not match its hash                                                   |
+| `backups.game_running`        | The game runs, so its saves cannot be restored                                   |
+| `backups.busy`                | The same operation waits or runs already (for the same game, or the root move)   |
+| `backups.root_unavailable`    | The backups root that the user chose is missing                                  |
+| `backups.write_failed`        | A file could not be written                                                      |
+| `backups.snapshot_not_found`  | The snapshot does not exist                                                      |
+| `backups.root_rejected`       | The folder for a new root failed a check; `reason` names it                      |
+| `backups.move_failed`         | The move failed and the old root stays; `reason` is `blob_corrupt`, `database`, `write_failed` or `stopped` |
+
+A bad value in `backups_config_update` or a picked save folder that is no valid path is `validation.invalid`, with the
+field in the details.
+
 ### Deleted games
 
 Deleting a game keeps its config and snapshots. A replace import keeps every game that has snapshots as a soft-deleted
@@ -1309,7 +1387,8 @@ sequenceDiagram
     Shell-->>Page: the summary, or declined
 ```
 
-The v2 import asks one more question, on Windows only, after it has written: whether to delete v2's Startup shortcut.
+The v2 import asks one more question, on Windows only and only when v2's Startup shortcut exists, after it has
+written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", with **Delete** and **Keep**.
 
 - **Export** (`transfer_export_via_picker`) writes one JSON file with no images and no backup blobs. Rust opens the
   save dialog:
@@ -1375,16 +1454,21 @@ The v2 import asks one more question, on Windows only, after it has written: whe
 - **Import review** ([ADR 0031]). An export file can come from someone else. Before an import writes anything, one
   native dialog from Rust shows:
   - the counts, and the settings that change by their registry keys, as in M3
-  - **Programs**: each executable launch config that the import adds or changes, with its arguments
-  - **Addresses**: each URI that the import adds or changes, with its scheme
-  - **Save folders**: each save path that the import adds or changes
+  - **Programs that the import adds or changes (N)**: each executable launch config that the import adds or changes,
+    with its arguments
+  - **Addresses (URIs) that the import adds or changes (N)**: each URI, with its scheme
+  - **Save folders that the import adds or changes (N)**: each save path
+
+  The dialog of the JSON import is titled "Import this file?" with the buttons **Import** and **Cancel**. For a
+  replace import it is titled "Replace all data with this file?", with **Replace** and **Cancel**. The dialog of the v2
+  import is titled "Import Gameplay Time Tracker 2 data?", with **Import** and **Cancel**.
 
   Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each value is cut
   in the middle to at most 120 characters. A program's arguments are on a line of their own under it
   (`    arguments: …`), cut on their own, so a long target cannot hide them. Game names are not shown. Every value shown has passed checks that refuse
   control characters, line breaks and Unicode format characters, so a value cannot add a line or reorder the text. The
-  core builds the text in a pure function (`transfer::confirm_request`), and the shell shows it. The v2 import uses
-  the same review.
+  core builds the text in a pure function (`transfer::confirm_request`, and `LegacyPlan::confirm_text` for the v2
+  import), and the shell shows it. Both imports use the same sections.
 - **Database backup.** When `data.backup_db_on_exit` is on (the default), the core runs `VACUUM INTO` and writes a
   consistent copy of the database to `<data>/backups/db/`, where `<data>` is the folder of the database. This replaces
   v2's "Backup On Exit".
@@ -1400,7 +1484,7 @@ The v2 import asks one more question, on Windows only, after it has written: whe
     the import stops before it writes anything (`transfer.backup_failed`).
   - Only names that parse as `gtt-<UTC time>.db` or `pre-import-<UTC time>.db` are counted and rotated. Other files in
     the folder stay as they are.
-  - A restore is by hand in M3: quit GTT, copy a backup over `gtt.db`, and delete `gtt.db-wal` and
+  - A restore of the database is by hand: quit GTT, copy a backup over `gtt.db`, and delete `gtt.db-wal` and
     `gtt.db-shm`. Images are not in a backup. A restored database whose images are gone shows the default images, and
     a refresh gets them again.
 
