@@ -51,3 +51,21 @@ export function formatRelative(
   }
   return formatter.format(0, 'second')
 }
+
+const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const
+
+/**
+ * A size for people: `512 bytes`, `1 byte`, `1.5 KB`, `2.0 MB`, `3.1 GB` (1 KB is 1024 bytes). The same words as
+ * the native dialogs of the core, so a size reads the same on the page and in a dialog.
+ */
+export function formatBytes(bytes: number): string {
+  const size = Number.isFinite(bytes) ? Math.max(0, Math.floor(bytes)) : 0
+  if (size < 1024) return size === 1 ? '1 byte' : `${size} bytes`
+  let value = size / 1024
+  let unit = 0
+  while (value >= 1024 && unit + 1 < SIZE_UNITS.length) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(1)} ${SIZE_UNITS[unit]}`
+}

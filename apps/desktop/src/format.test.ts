@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatClock, formatDuration, formatRelative } from './format'
+import { formatBytes, formatClock, formatDuration, formatRelative } from './format'
 
 describe('formatDuration', () => {
   it.each([
@@ -63,5 +63,27 @@ describe('formatRelative', () => {
 
   it('counts a moment in the future as now', () => {
     expect(formatRelative(now + 60_000, now, 'en')).toBe('now')
+  })
+})
+
+describe('formatBytes', () => {
+  it.each([
+    [0, '0 bytes'],
+    [1, '1 byte'],
+    [1023, '1023 bytes'],
+    [1024, '1.0 KB'],
+    [1536, '1.5 KB'],
+    [1024 * 1024, '1.0 MB'],
+    [3.5 * 1024 * 1024, '3.5 MB'],
+    [1024 ** 3, '1.0 GB'],
+    [1024 ** 4, '1.0 TB'],
+    [5 * 1024 ** 5, '5120.0 TB'],
+  ])('%i bytes is %s', (bytes, text) => {
+    expect(formatBytes(bytes)).toBe(text)
+  })
+
+  it('treats a negative or broken number as zero', () => {
+    expect(formatBytes(-5)).toBe('0 bytes')
+    expect(formatBytes(Number.NaN)).toBe('0 bytes')
   })
 })

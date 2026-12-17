@@ -5,6 +5,7 @@ import GeneralSection from './GeneralSection.vue'
 import LayoutSection from './LayoutSection.vue'
 import SgdbKeySection from './SgdbKeySection.vue'
 import AssetsSection from './AssetsSection.vue'
+import BackupRootSection from './BackupRootSection.vue'
 import DataSection from './DataSection.vue'
 import StatsSection from './StatsSection.vue'
 import UpdatesSection from './UpdatesSection.vue'
@@ -28,6 +29,7 @@ import UpdatesSection from './UpdatesSection.vue'
     <AssetsSection />
     <StatsSection />
     <DataSection />
+    <BackupRootSection />
     <UpdatesSection />
   </main>
 </template>

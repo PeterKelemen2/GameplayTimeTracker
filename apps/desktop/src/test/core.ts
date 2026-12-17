@@ -6,6 +6,8 @@ import { vi, type Mock } from 'vitest'
 type Handler = (event: { payload: unknown }) => void
 type EventName =
   | 'assets-changed'
+  | 'backup-progress'
+  | 'backups-changed'
   | 'core-resync'
   | 'games-changed'
   | 'session-ended'
@@ -28,6 +30,8 @@ function makeEvent(name: EventName) {
 
 export const events = {
   assetsChanged: makeEvent('assets-changed'),
+  backupProgress: makeEvent('backup-progress'),
+  backupsChanged: makeEvent('backups-changed'),
   coreResync: makeEvent('core-resync'),
   gamesChanged: makeEvent('games-changed'),
   sessionEnded: makeEvent('session-ended'),
@@ -95,6 +99,18 @@ const COMMAND_NAMES = [
   'legacyOfferDismiss',
   'linksOpen',
   'updatesCheck',
+  'backupsConfigGet',
+  'backupsConfigSetSavePathViaPicker',
+  'backupsConfigUpdate',
+  'backupsConfigClear',
+  'backupsRootGet',
+  'backupsRootChangeViaPicker',
+  'backupsSnapshotsList',
+  'backupsSnapshotFiles',
+  'backupsSnapshotCreate',
+  'backupsSnapshotDelete',
+  'backupsRestorePreview',
+  'backupsRestore',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -127,7 +143,8 @@ export const fail = (code: string, message = code, details?: unknown) => ({
 
 /**
  * Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings, no
- * SGDB API key, and System mode showing Dark with the two built-in themes listed.
+ * SGDB API key, no save backup config and no snapshot, the default backups root, and System mode showing Dark with
+ * the two built-in themes listed.
  */
 export function resetCore(): void {
   handlers.clear()
@@ -139,6 +156,11 @@ export function resetCore(): void {
   // No v2 data to offer: the library asks on every load, and on Linux the core always answers `null`.
   commands.legacyDetect.mockResolvedValue(ok(null))
   commands.settingsGetAll.mockResolvedValue(ok({}))
+  commands.backupsConfigGet.mockResolvedValue(ok(null))
+  commands.backupsSnapshotsList.mockResolvedValue(ok([]))
+  commands.backupsRootGet.mockResolvedValue(
+    ok({ path: '<data>/backups', is_default: true, available: true }),
+  )
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   commands.themesList.mockResolvedValue(ok(builtinThemes()))

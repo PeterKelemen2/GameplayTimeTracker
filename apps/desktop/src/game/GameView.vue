@@ -2,6 +2,7 @@
 import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed } from 'vue'
+import BackupSection from '../backups/BackupSection.vue'
 import type { routes } from '../routes'
 import AssetSection from './AssetSection.vue'
 import GameHeader from './GameHeader.vue'
@@ -39,6 +40,7 @@ const detail = useGameDetail(() => id.value)
         @changed="detail.reload"
       />
       <SessionSection :key="`sessions-${detail.state.game.id}`" :game-id="detail.state.game.id" />
+      <BackupSection :key="`backups-${detail.state.game.id}`" :game-id="detail.state.game.id" />
       <MatcherSection
         :key="`matchers-${detail.state.game.id}`"
         :game-id="detail.state.game.id"

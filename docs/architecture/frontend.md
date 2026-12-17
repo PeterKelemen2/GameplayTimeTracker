@@ -141,7 +141,7 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
 | Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), and **Import from Gameplay Time Tracker 2…**. Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
-| Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available) and **Move…** (`backups_root_change_via_picker`). The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move` ([ADR 0030]) |
+| Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available), **Change folder…** (`backups_root_change_via_picker`) and a line that database backups stay next to the database. The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move`. The section shows the new folder after a move and how many old files could not be deleted, and says why a folder or a move was refused ([ADR 0030]) |
 | Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version" or the error; the question to install is native, and `update-status` shows the download ([ADR 0034]) |
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
@@ -191,13 +191,51 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     source and its local times, from the error's details: *from … to …*, or *that started at … and is still running*
     when `ended_at` is `null`. The page uses its own text, and falls back to the core's message when the details
     are not what the core sends.
-- **Save backups** (`BackupSection`, [desktop.md § Local save backups](desktop.md#local-save-backups)). The save
-  folder with **Choose folder…** (`backups_config_set_save_path_via_picker`), the globs, the auto trigger and its
-  minimum session length, and the two retention policies, each as the one sentence of the retention rule. The list
-  of snapshots, newest first, with the trigger, the time, the file count, the size and a note when files were
-  skipped; **Back up now**, **Restore…**, **Restore exactly…** and **Delete**. Before an exact restore the page shows
-  what `backups_restore_preview` says it deletes, but the native dialogs decide every restore and delete. Progress
-  comes from `backup-progress`, and the section reloads on `backups-changed`.
+- **Save backups** (`BackupSection` in `apps/desktop/src/backups/`, [desktop.md § Local save
+  backups](desktop.md#local-save-backups)). The page sends only the game's ID and the values of the forms. Every folder
+  comes from a picker that Rust opens, and every restore and delete is confirmed in a native dialog that the page
+  cannot answer ([ADR 0028]). The section loads `backups_config_get` and `backups_snapshots_list`, and loads them again
+  on `backups-changed` for this game and on `core-resync`.
+  - **No save folder.** A short text and **Choose folder…** (`backups_config_set_save_path_via_picker`; `null` is a
+    closed picker and shows nothing). `backups.save_path_rejected` shows one plain sentence for each reason code (`root`,
+    `home`, `user_folder`, `system_folder`, `shared_folder`, `wine_prefix`, `gtt_data`), and `validation.invalid` (a
+    link) shows the core's message. The snapshots of an earlier config are still listed, with **Files** and
+    **Delete…** but no **Restore…**, because a restore needs a config.
+  - **With a save folder.** The folder as text, **Change folder…** (the same command), and **Stop backing up**
+    (`backups_config_clear`; the text says that the snapshots stay).
+  - **Settings.** One form with **Save settings**. It holds the auto trigger ("Back up automatically when a play
+    session ends" and "Only after sessions of at least [N] minutes"), the include and the exclude globs (a text box
+    each, one glob on each line; the core checks them, and its message shows under the box), and the two retention
+    policies, each as the one sentence of the retention rule: "Keep the newest [N] snapshots [and | or] snapshots
+    newer than [X] days." for *Automatic snapshots* and for *Manual snapshots* (which also covers *Before restore*).
+    An empty number is no limit. A line says that the newest snapshot is never deleted, and that a change applies
+    after the next snapshot or in the daily cleanup. The page checks the numbers first (so a message names the field)
+    and sends `backups_config_update` with only the fields that changed: a field that is left out stays as it is,
+    and `null` sets a limit or the globs to none. A stored change that arrives while the form is open (`backups-changed`)
+    fills the fields that the user did not edit.
+  - **Back up now** (`backups_snapshot_create`) with an optional note of up to 200 characters. A line says that a backup
+    while the game runs can mix two moments. Progress is `backup-progress` of this game with the operation `snapshot`
+    (an automatic snapshot shows too). After a backup the page says how many files it holds, and lists the first
+    skipped files, each with its reason in words (a link, not a normal file, a name Windows cannot store, a name that
+    differs only in case, could not be read), and the count of the rest.
+  - **The snapshots**, newest first: the local time, the trigger (*Automatic*, *Manual*, *Before restore*), the file
+    count, the size, the note and the number of skipped files. **Files** opens the files of one snapshot in pages of
+    500 (`backups_snapshot_files`, **Show more** asks `after` the last path). **Delete…** calls `backups_snapshot_delete`
+    and shows nothing for `declined`. **Restore…** opens the restore dialog.
+  - **The restore dialog** (`RestoreDialog`) is a modal dialog in the page, with the same keyboard rules as the missing
+    program dialog. It only explains. The user chooses *Restore the files* or *Restore exactly*. For an exact restore it
+    shows what `backups_restore_preview` says: the files it writes, the files it would delete (with "and N more" beyond the
+    list that the core sends) and the links it leaves. Its **Restore…** calls `backups_restore`, and Rust asks in its
+    own dialog, which is the authority. The dialog then shows the progress (`restore`, and `snapshot` for the
+    pre-restore snapshot), and the result: the files written and deleted, the links left, the files not deleted, and
+    the *Before restore* snapshot that holds the files as they were. A failure half way (`pre_restore_snapshot_id` in
+    the details) says that the files already written stay, and that the *Before restore* snapshot holds the old ones.
+    `backups.game_running`, `backups.unsafe_path`, `backups.blob_corrupt`, `backups.write_failed` and the others each have
+    their own text (`backups/errors.ts`).
+  - **While an operation of this game runs** (a snapshot or a restore, started here or by the core), the buttons that
+    start or change something are disabled: **Back up now**, **Restore…**, **Delete…**, **Change folder…**, **Stop
+    backing up**, **Save settings**. **Files** only reads, so it stays on. `core-resync` clears the state, in case the
+    last event was missed.
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -371,6 +409,8 @@ flowchart TD
   banner).
   `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
   shared classes of `app.css` that the part uses, and fails when one of them draws a color that no pair covers.
+  `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's section, the restore
+  dialog and the Settings section).
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
@@ -386,6 +426,7 @@ flowchart TD
 [ADR 0024]: ../decisions/0024-export-format-and-import-safety-in-m3.md
 [ADR 0025]: ../decisions/0025-manual-sessions-and-session-deletion.md
 [ADR 0027]: ../decisions/0027-v2-importer-in-m3.md
+[ADR 0028]: ../decisions/0028-save-snapshots-and-restore.md
 [ADR 0030]: ../decisions/0030-the-backups-root-and-moving-it.md
 [ADR 0031]: ../decisions/0031-export-format-version-2-and-the-import-review.md
 [ADR 0032]: ../decisions/0032-v2-import-re-run-fills-save-backup-settings.md

@@ -1,4 +1,12 @@
-import type { GameDetail, GameSummary, LaunchConfig, Matcher, Session } from '../models'
+import type {
+  BackupConfig,
+  GameDetail,
+  GameSummary,
+  LaunchConfig,
+  Matcher,
+  Session,
+  Snapshot,
+} from '../models'
 
 export const game = (overrides: Partial<GameSummary> = {}): GameSummary => ({
   id: 'g1',
@@ -60,5 +68,38 @@ export const endedSession = (overrides: Partial<Session> = {}): Session => ({
   last_activity_at: Date.UTC(2026, 11, 14, 21, 0),
   source: 'tracked',
   visibility: 'public',
+  ...overrides,
+})
+
+/** A save backup config with the defaults of the core: auto off, 60 minutes, auto snapshots kept 30 days. */
+export const backupConfig = (overrides: Partial<BackupConfig> = {}): BackupConfig => ({
+  game_id: 'g1',
+  save_path: '/saves/Hades',
+  include_globs: null,
+  exclude_globs: null,
+  auto_enabled: false,
+  min_session_minutes: 60,
+  auto_keep_last: null,
+  auto_keep_days: 30,
+  auto_keep_rule: 'or',
+  manual_keep_last: null,
+  manual_keep_days: null,
+  manual_keep_rule: 'or',
+  created_at: 1_700_000_000_000,
+  updated_at: null,
+  ...overrides,
+})
+
+/** A manual snapshot of 12 files and 3 MB on 2026-12-14, 20:00 UTC. */
+export const snapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
+  id: 'sn1',
+  game_id: 'g1',
+  trigger: 'manual',
+  created_at: Date.UTC(2026, 11, 14, 20, 0),
+  note: null,
+  file_count: 12,
+  total_size: 3 * 1024 * 1024,
+  skipped_count: 0,
+  session_id: null,
   ...overrides,
 })
