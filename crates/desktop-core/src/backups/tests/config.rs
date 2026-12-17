@@ -209,13 +209,13 @@ fn the_scope_matches_relative_paths() {
 async fn update_and_clear_through_the_service() {
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
 
     // No config yet.
     assert_eq!(core.backups().config_get(game).await.expect("get"), None);
     let error = core
         .backups()
-        .config_update(game, patch(json!({ "auto_enabled": true })))
+        .config_update_unconfirmed(game, patch(json!({ "auto_enabled": true })))
         .await
         .expect_err("no config");
     assert_eq!(error.code(), "backups.no_config");
@@ -225,7 +225,7 @@ async fn update_and_clear_through_the_service() {
     assert_eq!(changed(&mut rx), [game]);
     let updated = core
         .backups()
-        .config_update(
+        .config_update_unconfirmed(
             game,
             patch(json!({
                 "auto_enabled": true,
@@ -254,7 +254,7 @@ async fn update_and_clear_through_the_service() {
     // A refused update changes nothing and emits nothing.
     let error = core
         .backups()
-        .config_update(
+        .config_update_unconfirmed(
             game,
             patch(json!({ "auto_enabled": false, "auto_keep_last": 0 })),
         )
@@ -282,7 +282,7 @@ async fn update_and_clear_through_the_service() {
 async fn a_soft_deleted_or_unknown_game_is_not_found() {
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     pick(&core, game, dir.path()).await.expect("pick");
     core.games().delete(game).await.expect("delete");
     let mut rx = core.events().subscribe();
@@ -291,7 +291,7 @@ async fn a_soft_deleted_or_unknown_game_is_not_found() {
         let errors = [
             backups.config_get(other).await.map(|_| ()),
             backups
-                .config_update(other, patch(json!({ "auto_enabled": true })))
+                .config_update_unconfirmed(other, patch(json!({ "auto_enabled": true })))
                 .await
                 .map(|_| ()),
             backups.config_clear(other).await,

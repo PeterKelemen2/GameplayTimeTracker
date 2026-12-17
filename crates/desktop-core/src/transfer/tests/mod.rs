@@ -213,11 +213,11 @@ pub(super) fn payload(error: &CoreError) -> ErrorPayload {
 /// The context of the save path check in the tests: the Unix rules with the folders of
 /// [`review::test_known_folders`], whatever the platform.
 pub(super) fn context() -> crate::backups::save_path::SavePathContext {
-    crate::backups::save_path::SavePathContext {
-        known: review::test_known_folders(crate::games::validate::Platform::Unix),
-        data_folder: "/data/gtt".to_owned(),
-        backups_root: "/data/gtt/backups".to_owned(),
-    }
+    crate::backups::save_path::SavePathContext::new(
+        review::test_known_folders(crate::games::validate::Platform::Unix),
+        "/data/gtt".to_owned(),
+        "/data/gtt/backups".to_owned(),
+    )
 }
 
 /// The check of the file alone, without a database.

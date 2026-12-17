@@ -82,8 +82,10 @@ impl From<SavePathReason> for ConfigDropReason {
 }
 
 /// The typed-path checks of [ADR 0014] and the save path check of [ADR 0028] on a save path
-/// from an import, with the rules of `context.known.platform`. Text only: the file system is not
-/// touched, so a folder that does not exist passes.
+/// from an import, with the rules of `context.known.platform`. When `context` has a resolved form
+/// (the rules of this machine) and the folder exists, the check runs on its resolved form too, so
+/// a link in a parent cannot hide the home folder or a known folder. A folder that does not exist
+/// is checked as text only. Blocking when the context has a resolved form.
 ///
 /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
@@ -98,25 +100,31 @@ pub(crate) fn check_imported_save_path(
         context.known.platform,
     )
     .map_err(|_| ConfigDropReason::InvalidPath)?;
-    save_path::check_save_path(path, context).map_err(|error| match error {
+    save_path::check_save_path_on_disk(path, context).map_err(|error| match error {
         SavePathError::Invalid => ConfigDropReason::InvalidPath,
         SavePathError::Rejected(reason) => reason.into(),
     })
 }
 
 /// The context of the save path check for an import: the known folders (from the OS, or given by
-/// a test), GTT's data folder and the backups root in use.
+/// a test), GTT's data folder and the backups root in use, with their resolved form when the
+/// rules are this machine's.
 pub(crate) async fn save_path_context(
     conn: &mut SqliteConnection,
     data_folder: &std::path::Path,
     known: KnownFolders,
 ) -> CoreResult<SavePathContext> {
     let root = crate::backups::root::read(conn, data_folder).await?;
-    Ok(SavePathContext {
+    let context = SavePathContext::new(
         known,
-        data_folder: data_folder.to_string_lossy().into_owned(),
-        backups_root: root.path.to_string_lossy().into_owned(),
-    })
+        data_folder.to_string_lossy().into_owned(),
+        root.path.to_string_lossy().into_owned(),
+    );
+    tokio::task::spawn_blocking(move || context.with_resolved())
+        .await
+        .map_err(|e| crate::error::CoreError::Internal {
+            detail: e.to_string(),
+        })
 }
 
 /// The known folders of this machine, read on a blocking thread.
@@ -200,17 +208,27 @@ impl Review {
         let mut folders = Vec::new();
         for entry in &self.entries {
             match entry {
+                // The arguments on a line of their own, each value cut on its own, so a long
+                // target never hides the arguments (or the reverse).
                 ReviewEntry::Program {
                     target, arguments, ..
                 } => programs.push(match arguments {
-                    Some(arguments) => format!("{target}   arguments: {arguments}"),
-                    None => target.clone(),
+                    Some(arguments) => vec![
+                        format!("  {}", review_line(target)),
+                        format!("    arguments: {}", review_line(arguments)),
+                    ],
+                    None => vec![format!("  {}", review_line(target))],
                 }),
                 ReviewEntry::Address { uri, .. } => {
                     let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
-                    addresses.push(format!("{}: {uri}", scheme.to_ascii_lowercase()));
+                    addresses.push(vec![format!(
+                        "  {}",
+                        review_line(&format!("{}: {uri}", scheme.to_ascii_lowercase()))
+                    )]);
                 }
-                ReviewEntry::SaveFolder { path, .. } => folders.push(path.clone()),
+                ReviewEntry::SaveFolder { path, .. } => {
+                    folders.push(vec![format!("  {}", review_line(path))]);
+                }
             }
         }
         let mut lines = Vec::new();
@@ -234,15 +252,16 @@ impl Review {
 }
 
 /// Appends one section: an empty line, the heading with the count, at most
-/// [`MAX_REVIEW_ENTRIES`] lines, then "and N more". Nothing for no entries.
-fn section(lines: &mut Vec<String>, heading: &str, entries: &[String]) {
+/// [`MAX_REVIEW_ENTRIES`] entries (each one line, or two for a program with arguments), then
+/// "and N more". Nothing for no entries.
+fn section(lines: &mut Vec<String>, heading: &str, entries: &[Vec<String>]) {
     if entries.is_empty() {
         return;
     }
     lines.push(String::new());
     lines.push(format!("{heading} ({}):", entries.len()));
     for entry in entries.iter().take(MAX_REVIEW_ENTRIES) {
-        lines.push(format!("  {}", review_line(entry)));
+        lines.extend(entry.iter().cloned());
     }
     if entries.len() > MAX_REVIEW_ENTRIES {
         lines.push(format!("  and {} more", entries.len() - MAX_REVIEW_ENTRIES));
@@ -306,7 +325,7 @@ mod tests {
         let text = review.lines().join("\n");
         assert_eq!(
             text,
-            "\nPrograms that the import adds or changes (1):\n  /games/a   arguments: -w\n\
+            "\nPrograms that the import adds or changes (1):\n  /games/a\n    arguments: -w\n\
              \nAddresses (URIs) that the import adds or changes (1):\n  steam: Steam://rungameid/1\n\
              \nSave folders that the import adds or changes (1):\n  /games/saves"
         );
@@ -359,6 +378,37 @@ mod tests {
         let exact = "é".repeat(MAX_REVIEW_LINE_CHARS);
         assert_eq!(review_line(&exact), exact);
         assert_eq!(cut_middle("abcdef", 5), "ab…ef");
+    }
+
+    #[test]
+    fn a_program_shows_its_arguments_on_a_line_of_their_own_and_cuts_each_alone() {
+        let target = format!("C:\\Games\\{}\\game.exe", "t".repeat(300));
+        let arguments = format!("-first {} -last", "a".repeat(300));
+        let mut review = Review::default();
+        review.push(program(1, &target, Some(&arguments)));
+        let lines = review.lines();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        let (shown_target, shown_arguments) = (&lines[2], &lines[3]);
+        assert!(shown_target.starts_with("  C:\\Games\\ttt"));
+        assert!(shown_target.ends_with("t\\game.exe"), "{shown_target}");
+        assert_eq!(shown_target.chars().count(), 2 + MAX_REVIEW_LINE_CHARS);
+        assert!(shown_arguments.starts_with("    arguments: -first aaa"));
+        assert!(shown_arguments.ends_with("a -last"), "{shown_arguments}");
+        assert_eq!(
+            shown_arguments.chars().count(),
+            "    arguments: ".len() + MAX_REVIEW_LINE_CHARS
+        );
+        // A program without arguments has no arguments line.
+        let mut review = Review::default();
+        review.push(program(1, "/games/a", None));
+        assert_eq!(
+            review.lines(),
+            [
+                "",
+                "Programs that the import adds or changes (1):",
+                "  /games/a"
+            ]
+        );
     }
 
     #[test]

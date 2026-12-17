@@ -10,7 +10,7 @@ import {
   sectionButton,
   statuses,
 } from '../test/backups'
-import { commands, emit, fail, ok, resetCore } from '../test/core'
+import { commands, emit, fail, ok, resetCore, updated } from '../test/core'
 import { deferred } from '../test/deferred'
 import { field } from '../test/dom'
 import { backupConfig } from '../test/fixtures'
@@ -70,7 +70,7 @@ const save = async () => {
 }
 /** `backups_config_update` answers with the config that the patch makes. */
 const updateGives = (overrides: Parameters<typeof backupConfig>[0]) =>
-  commands.backupsConfigUpdate.mockResolvedValue(ok(backupConfig(overrides)))
+  commands.backupsConfigUpdate.mockResolvedValue(ok(updated(backupConfig(overrides))))
 
 describe('the stored settings', () => {
   it('fill the form', async () => {
@@ -223,6 +223,36 @@ describe('saving', () => {
     expect(document.activeElement).toBe(sectionButton(SAVE).element)
   })
 
+  it('keeps what the user typed when the user says no to the native question about a stricter retention', async () => {
+    app = await openGame()
+    commands.backupsConfigUpdate.mockResolvedValue(ok({ outcome: 'declined' }))
+    await inSection(last(MANUAL)).setValue('1')
+    await save()
+    expect(commands.backupsConfigUpdate).toHaveBeenCalledWith('g1', { manual_keep_last: 1 })
+    expect((inSection(last(MANUAL)).element as HTMLInputElement).value).toBe('1')
+    expect(statuses(section())).toEqual([
+      'Nothing was changed. The values above are not saved yet.',
+    ])
+    expect(sectionAlerts()).toEqual([])
+    expect(document.activeElement).toBe(sectionButton(SAVE).element)
+
+    // The next Save sends the same change again, and the core asks again.
+    updateGives({ manual_keep_last: 1 })
+    await save()
+    expect(commands.backupsConfigUpdate).toHaveBeenCalledTimes(2)
+    expect(commands.backupsConfigUpdate).toHaveBeenLastCalledWith('g1', { manual_keep_last: 1 })
+    expect(statuses(section())).toEqual(['The settings are saved.'])
+  })
+
+  it('hides the line about a declined change at the next edit', async () => {
+    app = await openGame()
+    commands.backupsConfigUpdate.mockResolvedValue(ok({ outcome: 'declined' }))
+    await inSection(last(MANUAL)).setValue('1')
+    await save()
+    await inSection(last(MANUAL)).setValue('2')
+    expect(statuses(section())).toEqual([])
+  })
+
   it('hides the saved line at the next edit', async () => {
     app = await openGame()
     await save()
@@ -240,7 +270,7 @@ describe('saving', () => {
     expect(isDisabled(sectionButton(SAVE))).toBe(true)
     await sectionButton(SAVE).trigger('click')
     expect(commands.backupsConfigUpdate).toHaveBeenCalledTimes(1)
-    pending.resolve(ok(backupConfig({ min_session_minutes: 20 })))
+    pending.resolve(ok(updated(backupConfig({ min_session_minutes: 20 }))))
     await flushPromises()
     expect(isDisabled(sectionButton(SAVE))).toBe(false)
   })

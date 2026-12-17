@@ -4,6 +4,16 @@ name: Release
 # installer, the AppImage, the deb package, the updater signatures and latest.json. The maintainer
 # checks the draft, writes the notes and publishes it by hand.
 #
+# The jobs keep the updater key away from project code:
+#   check   compares the tag with the app version.
+#   build   runs `tauri build` (and so every build script, proc macro and Vite plugin) with no
+#           secret and a read-only token, and makes unsigned bundles.
+#   sign    the only job that gets the key. It runs no project code: a pinned Tauri CLI from
+#           hash-checked tarballs signs the NSIS installer and the AppImage.
+#   publish creates the draft release with gh and builds latest.json with jq. No secret, no
+#           project code.
+#   verify  checks the files of the draft.
+#
 # Only a tag push starts it: no workflow_dispatch and no pull_request trigger, so every release
 # comes from a tag, and a release run never sees code from a pull request.
 on:
@@ -16,7 +26,8 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-# Read only by default. Only the jobs that create the release and upload to it get contents: write.
+# Read only by default. Only publish (creates the draft release and uploads to it) and verify
+# (GitHub shows a draft only to a token with push access) get contents: write.
 permissions:
   contents: read
 
@@ -24,7 +35,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # No job restores a cache (no rust-cache, no setup-node or pnpm cache): CI's caches can be written
-# by pull request runs, and a poisoned cache must not reach a signed release.
+# by pull request runs, and a poisoned cache must not reach a signed release. Values that come
+# from outside the workflow (the tag, file names, versions) reach the scripts only through env.
 jobs:
   # The tag must be `v` + the app's version (the workspace version in Cargo.toml, which Tauri uses,
   # and apps/desktop/package.json). A mismatch fails before anything is built.
@@ -59,64 +71,29 @@ jobs:
           fi
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
 
-  # Creates the draft release for the tag, and passes its ID to the build.
-  draft:
-    needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # creates the draft release
-    outputs:
-      release_id: ${{ steps.create.outputs.release_id }}
-    steps:
-      - name: Create the draft release
-        id: create
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          set -euo pipefail
-          # A release (draft or published) that is already there for this tag is not reused: its
-          # files could mix with this build's. Delete it by hand, then push the tag again.
-          existing=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | length')
-          if [ "$existing" -ne 0 ]; then
-            echo "::error::A release for $TAG already exists. Delete it first."
-            exit 1
-          fi
-          gh release create "$TAG" --draft --verify-tag \
-            --title "Gameplay Time Tracker $VERSION" \
-            --notes "The release notes follow. This draft was built from the tag $TAG."
-          # A draft has no public tag URL yet: find its ID in the list of releases. The tag reaches
-          # jq through the environment, never as filter text.
-          id=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s -r --arg tag "$TAG" '.[][] | select(.draft and .tag_name == $tag) | .id')
-          if [ "$(printf '%s\n' "$id" | grep -c .)" -ne 1 ]; then
-            echo "::error::Expected one draft release for $TAG, found: $id"
-            exit 1
-          fi
-          echo "release_id=$id" >> "$GITHUB_OUTPUT"
-
-  # Builds, signs the update packages and uploads to the draft. One platform at a time
-  # (max-parallel: 1): both upload latest.json, and the second merges its platform into the
-  # first one's file, so the uploads must never race.
+  # Builds the unsigned bundles, one runner for each platform, and keeps them as workflow
+  # artifacts for sign and publish. This job runs all of the project's code and its dependencies
+  # (cargo build scripts, proc macros, pnpm install scripts, Vite plugins), so it references no
+  # secret and its token can only read: GitHub sends a job every secret that the job references
+  # when the job starts, and code in any step could read them from the runner.
   build:
-    needs: [check, draft]
+    needs: check
     name: build (${{ matrix.os }})
     strategy:
       fail-fast: true
-      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
+            name: windows
             bundles: nsis
           # The oldest Ubuntu runner, so the AppImage runs on systems with an older glibc.
           - os: ubuntu-22.04
+            name: linux
             bundles: appimage,deb
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
-      contents: write # uploads the files to the draft release
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,32 +124,238 @@ jobs:
 
       # `tauri build` with the project's own CLI. beforeBuildCommand in tauri.conf.json builds the
       # UI. The bundles of tauri.conf.json, named for each runner: NSIS on Windows, AppImage and
-      # deb on Linux. createUpdaterArtifacts signs the NSIS installer and the AppImage with the updater
-      # key; the action uploads the files, their .sig files and latest.json to the draft.
-      # tagName makes latest.json point at this tag's files, not at releases/latest.
-      - name: Build and upload
-        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
+      # deb on Linux. tauri.ci.conf.json (merged over tauri.conf.json, path relative to
+      # apps/desktop) turns createUpdaterArtifacts off, so the build signs nothing and needs no
+      # key. The update packages are the same files either way: the sign job signs them.
+      # The same command as CI. The matrix values are constants of this file.
+      - name: Build the bundles
+        run: pnpm --filter @gtt/desktop tauri build --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
+
+      # Copies the bundles into one folder, with dots for the spaces of the product name
+      # (as GitHub names release files), so that every later job and latest.json use the same
+      # names. Exactly one file of each kind, or the job fails.
+      - name: Collect the bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir release-files
+          collect() {
+            local what=$1; shift
+            if [ "$#" -ne 1 ]; then
+              echo "::error::Expected exactly one $what, found $#: $*"
+              exit 1
+            fi
+            local name
+            name=$(basename "$1")
+            cp "$1" "release-files/${name// /.}"
+          }
+          if [ "$RUNNER_OS" = Windows ]; then
+            collect 'NSIS installer' target/release/bundle/nsis/*-setup.exe
+          else
+            collect AppImage target/release/bundle/appimage/*.AppImage
+            collect 'deb package' target/release/bundle/deb/*.deb
+          fi
+          ls -l release-files
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.name }}
+          path: release-files/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Signs the update packages (the NSIS installer and the AppImage) with the updater key. The
+  # only job that references the two secrets, and it runs no project code: no checkout, only the
+  # artifact download and a pinned Tauri CLI. The `release` environment holds the secrets as
+  # environment secrets, and can require a reviewer to approve the job before it starts.
+  #
+  # The CLI comes from the npm registry as two tarballs (the JavaScript package and its native
+  # Linux binary), checked against the SHA-256 sums below, and installed with --ignore-scripts.
+  # Both are the versions and files of pnpm-lock.yaml (@tauri-apps/cli 2.13.1). Update the sums
+  # together with the version.
+  sign:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          path: bundles
+          merge-multiple: true
+
+      - name: Install the signer
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # The updater key: only in this step, never in the job's environment.
+          CLI_VERSION: 2.13.1
+          CLI_SHA256: f2dd476b6deb73de1e0684fee1a7e5bc587aecb64a912d43ba6223fa0209df38
+          CLI_LINUX_SHA256: f89646105e3c6e93a0e86833e8ace8d163650e91c6fc0c794de06c3a6c2fd38d
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/signer"
+          mkdir -p "$dir/tarballs"
+          cd "$dir/tarballs"
+          curl -fsSL -o cli.tgz "https://registry.npmjs.org/@tauri-apps/cli/-/cli-$CLI_VERSION.tgz"
+          curl -fsSL -o cli-linux.tgz "https://registry.npmjs.org/@tauri-apps/cli-linux-x64-gnu/-/cli-linux-x64-gnu-$CLI_VERSION.tgz"
+          printf '%s  cli.tgz\n%s  cli-linux.tgz\n' "$CLI_SHA256" "$CLI_LINUX_SHA256" | sha256sum -c -
+          # The native binary loads from the optional platform package, which needs no install
+          # script.
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock --prefix "$dir" \
+            ./cli.tgz ./cli-linux.tgz
+          installed=$("$dir/node_modules/.bin/tauri" --version)
+          if [ "$installed" != "tauri-cli $CLI_VERSION" ]; then
+            echo "::error::Unexpected signer: $installed"
+            exit 1
+          fi
+          echo "$dir/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # --app-version writes `version:<VERSION>` into the trusted comment, which the signature
+      # covers. The updater (requireSignedVersion) refuses a package whose signed version differs
+      # from the version in latest.json, so an old signed package cannot be served as a new one.
+      - name: Sign the update packages
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          # The updater key: only in this step.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir signatures
+          sign() {
+            local what=$1; shift
+            if [ "$#" -ne 1 ]; then
+              echo "::error::Expected exactly one $what, found $#: $*"
+              exit 1
+            fi
+            local name
+            name=$(basename "$1")
+            if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              echo "::error::Unexpected file name: $name"
+              exit 1
+            fi
+            tauri signer sign --app-version "$VERSION" "$1"
+            mv "$1.sig" "signatures/$name.sig"
+          }
+          sign 'NSIS installer' bundles/*-setup.exe
+          sign AppImage bundles/*.AppImage
+          ls -l signatures
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          projectPath: apps/desktop
-          tauriScript: pnpm tauri
-          releaseId: ${{ needs.draft.outputs.release_id }}
-          tagName: ${{ github.ref_name }}
-          releaseDraft: true
-          args: --bundles ${{ matrix.bundles }}
-          # ADR 0034 names this input `includeUpdaterJson`; action v1 renamed it.
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
+          name: signatures
+          path: signatures/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Creates the draft release for the tag with the bundles, their signatures and latest.json.
+  # No secret, and no project code: gh, jq and the shell only.
+  publish:
+    needs: [check, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # creates the draft release and uploads its files
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          path: files
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: files
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd files
+          ls -l
+
+          # Exactly these five files, with plain names: they become release file names and URLs.
+          pick() {
+            local var=$1 what=$2; shift 2
+            if [ "$#" -ne 1 ]; then
+              echo "::error::Expected exactly one $what, found $#: $*"
+              exit 1
+            fi
+            printf -v "$var" '%s' "$1"
+          }
+          pick setup 'NSIS installer' *-setup.exe
+          pick appimage AppImage *.AppImage
+          pick deb 'deb package' *.deb
+          for sig in "$setup.sig" "$appimage.sig"; do
+            [ -f "$sig" ] || { echo "::error::$sig is missing"; exit 1; }
+          done
+          files=(*)
+          if [ "${#files[@]}" -ne 5 ]; then
+            echo "::error::Expected 5 files, found ${#files[@]}: ${files[*]}"
+            exit 1
+          fi
+          for name in "${files[@]}"; do
+            if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              echo "::error::Unexpected file name: $name"
+              exit 1
+            fi
+          done
+
+          # latest.json, read by the updater. The plugin looks for `<os>-x86_64-<installer>`
+          # first, then `<os>-x86_64`: both keys point at the same file. No deb entry: a deb
+          # install does not update itself (ADR 0034). The app does not show the notes.
+          base="https://github.com/$GH_REPO/releases/download/$TAG"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg setup_url "$base/$setup" \
+            --rawfile setup_sig "$setup.sig" \
+            --arg appimage_url "$base/$appimage" \
+            --rawfile appimage_sig "$appimage.sig" '
+            { url: $setup_url, signature: ($setup_sig | gsub("\\s"; "")) } as $windows
+            | { url: $appimage_url, signature: ($appimage_sig | gsub("\\s"; "")) } as $linux
+            | {
+                version: $version,
+                notes: "See the release notes on GitHub.",
+                pub_date: $pub_date,
+                platforms: {
+                  "windows-x86_64": $windows,
+                  "windows-x86_64-nsis": $windows,
+                  "linux-x86_64": $linux,
+                  "linux-x86_64-appimage": $linux
+                }
+              }
+          ' > latest.json
+          cat latest.json
+
+          # A release (draft or published) that is already there for this tag is not reused: its
+          # files could mix with this build's. Delete it by hand, then push the tag again. The tag
+          # reaches jq through --arg, never as filter text.
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | length')
+          if [ "$existing" -ne 0 ]; then
+            echo "::error::A release for $TAG already exists. Delete it first."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --verify-tag \
+            --title "Gameplay Time Tracker $VERSION" \
+            --notes "The release notes follow. This draft was built from the tag $TAG." \
+            -- "$setup" "$setup.sig" "$appimage" "$appimage.sig" "$deb" latest.json
 
   # Checks that the draft has every file: the NSIS installer and the AppImage with their .sig
-  # files, the deb package, and a latest.json with both platforms. Runs no build and no project
-  # code: gh, jq and the shell only.
+  # files, the deb package, and a latest.json with both platforms whose signatures are the .sig
+  # files and are bound to this version. Runs no build and no project code: gh, jq and the shell
+  # only.
   verify:
-    needs: [check, build]
+    needs: [check, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -208,29 +391,49 @@ jobs:
           need '\.AppImage\.sig$' 'AppImage signature'
           need '\.deb$' 'deb package'
           need '^latest\.json$' 'latest.json'
+          [ "$(wc -l < assets.txt)" -eq 6 ] || { echo '::error::Expected 6 files'; failed=1; }
           [ "$failed" -eq 0 ] || exit 1
 
-          gh release download "$TAG" --pattern latest.json --dir manifest
+          gh release download "$TAG" --pattern latest.json --pattern '*.sig' --dir draft
           # The version, and for each platform the entry that the updater picks (the
-          # `-<installer>` key first, as tauri-plugin-updater does): a signature, and a URL of this
-          # tag's file of the right kind.
-          jq -e --arg version "$VERSION" --arg tag "$TAG" '
-            def entry($os; $installer):
-              .platforms["\($os)-x86_64-\($installer)"] // .platforms["\($os)-x86_64"];
-            def good($os; $installer; $suffix):
-              entry($os; $installer) as $e
-              | ($e != null)
-                and (($e.signature // "") | length > 0)
-                and (($e.url // "") | test("/releases/download/\($tag)/"))
-                and (($e.url // "") | endswith($suffix));
-            (.version | ltrimstr("v")) == $version
-            and (.platforms | has("windows-x86_64"))
-            and (.platforms | has("linux-x86_64"))
-            and good("windows"; "nsis"; "-setup.exe")
-            and good("linux"; "appimage"; ".AppImage")
-          ' manifest/latest.json >/dev/null || {
-            echo '::error::latest.json is incomplete:'
-            cat manifest/latest.json
-            exit 1
+          # `-<installer>` key first, as tauri-plugin-updater does): a URL of this tag's file of
+          # the right kind, and the content of that file's .sig as the signature.
+          check_platform() {
+            local os=$1 installer=$2 suffix=$3 entry url name signature
+            entry=$(jq -c --arg os "$os" --arg installer "$installer" \
+              '.platforms["\($os)-x86_64-\($installer)"] // .platforms["\($os)-x86_64"] // empty' draft/latest.json)
+            url=$(jq -r '.url // ""' <<< "$entry")
+            signature=$(jq -r '.signature // ""' <<< "$entry")
+            name=${url##*/}
+            if [ "$url" != "https://github.com/$GH_REPO/releases/download/$TAG/$name" ] \
+              || [[ "$name" != *"$suffix" ]] || ! grep -qxF -e "$name" assets.txt; then
+              echo "::error::latest.json: $os-x86_64 points at '$url'"
+              return 1
+            fi
+            if [ "$signature" != "$(tr -d '[:space:]' < "draft/$name.sig")" ]; then
+              echo "::error::latest.json: the $os-x86_64 signature is not the content of $name.sig"
+              return 1
+            fi
+            # The .sig is base64 of a minisign signature file. Its trusted comment holds
+            # tab-separated fields; the updater reads the first `version:` field.
+            local comment signed
+            comment=$(base64 -d < "draft/$name.sig" | sed -n 's/^trusted comment: //p')
+            signed=$(printf '%s' "$comment" | tr '\t' '\n' | sed -n 's/^version://p' | head -n 1)
+            if [ "$signed" != "$VERSION" ]; then
+              echo "::error::$name.sig is signed for version '$signed', not $VERSION (trusted comment: $comment)"
+              return 1
+            fi
           }
-          echo "The draft of $TAG has every file."
+          jq -e --arg version "$VERSION" '
+            .version == $version
+            and (.platforms | has("windows-x86_64") and has("windows-x86_64-nsis")
+              and has("linux-x86_64") and has("linux-x86_64-appimage"))
+          ' draft/latest.json >/dev/null || failed=1
+          check_platform windows nsis -setup.exe || failed=1
+          check_platform linux appimage .AppImage || failed=1
+          if [ "$failed" -ne 0 ]; then
+            echo '::error::latest.json or a signature is wrong:'
+            cat draft/latest.json
+            exit 1
+          fi
+          echo "The draft of $TAG has every file, and both signatures are bound to $VERSION."

@@ -208,9 +208,14 @@ export const commands = {
 	backupsConfigSetSavePathViaPicker: (gameId: GameId, options?: InvokeOptions) => typedError<BackupConfig_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_set_save_path_via_picker", { gameId }, options)),
 	/**
 	 * Changes the globs, the triggers or the retention of a game's save backups. The save folder is
-	 * not in the patch: it comes from the picker only.
+	 * not in the patch: it comes from the picker only. A change that makes a retention policy
+	 * stricter (it could delete more snapshots) is applied only after a native confirmation that
+	 * Rust shows, with the policies and how many snapshots they delete; the approve button is
+	 * **Change**. Returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when the
+	 * user does not confirm or another native dialog is open: then nothing changed. Other changes
+	 * need no dialog. The page cannot answer the dialog.
 	 */
-	backupsConfigUpdate: (gameId: GameId, patch: BackupConfigPatch_Deserialize, options?: InvokeOptions) => typedError<BackupConfig_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_update", { gameId, patch }, options)),
+	backupsConfigUpdate: (gameId: GameId, patch: BackupConfigPatch_Deserialize, options?: InvokeOptions) => typedError<ConfigUpdateOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_update", { gameId, patch }, options)),
 	/** Deletes a game's save backup config. Its snapshots stay. */
 	backupsConfigClear: (gameId: GameId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_clear", { gameId }, options)),
 	/** The backups root: its path, whether it is the default, and whether it is there now (ADR 0030). */
@@ -271,7 +276,8 @@ export const commands = {
 	 * Checks GitHub for a new version now ([ADR 0034]). When there is one, Rust asks in a native
 	 * dialog; only **Install** downloads it (with `update-status` events), checks its signature, shuts
 	 * the app down and installs it. Returns `up_to_date` (also when the latest release has no
-	 * `latest.json`), `declined` (**Later**, or another native dialog or check is open),
+	 * `latest.json`), `declined` (**Later**, or another native dialog or check is open, or the user
+	 * declined a question less than 10 minutes ago: then nothing is asked),
 	 * `installing`, or, for a deb install, `opened_releases_page`. Fails with
 	 * `updates.check_failed`, `updates.install_failed`, `updates.bad_signature`, or
 	 * `links.open_failed` when the releases page cannot open.
@@ -602,6 +608,34 @@ export type ConfigDropReason =
 "invalid_value" | 
 /**  The save path was not in the import review: the data changed while the review was open. */
 "not_reviewed";
+
+/**
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
+ *  or `{ "outcome": "declined" }`.
+ */
+export type ConfigUpdateOutcome = ConfigUpdateOutcome_Serialize | ConfigUpdateOutcome_Deserialize;
+
+/**
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
+ *  or `{ "outcome": "declined" }`.
+ */
+export type ConfigUpdateOutcome_Deserialize = { outcome: "updated"; config: BackupConfig_Deserialize } | 
+/**
+ *  A stricter retention that the user did not approve (or the dialog could not open, or
+ *  the policies changed while it was open). Nothing changed.
+ */
+{ outcome: "declined" };
+
+/**
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
+ *  or `{ "outcome": "declined" }`.
+ */
+export type ConfigUpdateOutcome_Serialize = { outcome: "updated"; config: BackupConfig_Serialize } | 
+/**
+ *  A stricter retention that the user did not approve (or the dialog could not open, or
+ *  the policies changed while it was open). Nothing changed.
+ */
+{ outcome: "declined" };
 
 /**  `core-resync`: events were missed. Reload everything: running sessions, games and settings. */
 export type CoreResync = null;

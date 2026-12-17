@@ -64,7 +64,8 @@ pub use self::config::{
 };
 pub use self::confirm::{
     BackupConfirmRequest, BackupConfirmer, MAX_SHOWN_DELETES, RestoreConfirmInfo,
-    SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
+    RetentionChangeInfo, SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
+    retention_confirm_request,
 };
 pub(crate) use self::gc::{EVERY as DAILY_EVERY, FIRST_RUN as DAILY_FIRST_RUN};
 use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
@@ -86,6 +87,18 @@ use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{BackupsChanged, EventBus};
 use crate::games::validate::{self, Platform};
 use crate::ids::GameId;
+use crate::launcher::Confirmation;
+
+/// What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
+/// or `{ "outcome": "declined" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "outcome", content = "config", rename_all = "snake_case")]
+pub enum ConfigUpdateOutcome {
+    Updated(BackupConfig),
+    /// A stricter retention that the user did not approve (or the dialog could not open, or
+    /// the policies changed while it was open). Nothing changed.
+    Declined,
+}
 
 /// Why a save backup failed: the second part of a `backups.*` code ([ADR 0028] § IPC and
 /// events). Some are used only by snapshots and restores.
@@ -444,14 +457,101 @@ impl Backups {
     }
 
     /// `backups_config_update`: changes the fields the patch sets, after checking each of them.
-    /// Emits `backups-changed`.
+    /// A change that makes a retention policy stricter ([`retention::is_stricter`]) needs the
+    /// native confirmation first: it names the policies that change and how many of the game's
+    /// snapshots the new policies delete. Any answer but **Change** changes nothing
+    /// (`declined`). Other changes need no dialog. Emits `backups-changed`.
     ///
     /// # Errors
     ///
     /// - `game.not_found` for an unknown or soft-deleted game
     /// - `backups.no_config` when the game has no config yet (the first pick creates it)
     /// - `validation.invalid` with the field for a value out of range or a bad glob
-    pub async fn config_update(
+    pub async fn config_update<C: BackupConfirmer>(
+        &self,
+        game_id: GameId,
+        patch: BackupConfigPatch,
+        confirmer: &C,
+    ) -> CoreResult<ConfigUpdateOutcome> {
+        let (name, before) = {
+            let mut conn = self.pool.acquire().await?;
+            require_game(&mut conn, game_id).await?;
+            let config = load_config(&mut conn, game_id)
+                .await?
+                .ok_or_else(|| CoreError::from(BackupFailure::NoConfig))?;
+            let name: String = sqlx::query_scalar("SELECT name FROM game WHERE id = ?1")
+                .bind(game_id)
+                .fetch_one(&mut *conn)
+                .await?;
+            (name, config)
+        };
+        // Checked first: a bad value fails before any dialog.
+        let mut after = before.clone();
+        after.apply(patch.clone(), Platform::NATIVE)?;
+        let policies = |config: &BackupConfig| {
+            (
+                retention::Policy::auto_of(config),
+                retention::Policy::manual_of(config),
+            )
+        };
+        let (old_auto, old_manual) = policies(&before);
+        let (new_auto, new_manual) = policies(&after);
+        let stricter = retention::is_stricter(old_auto, new_auto)
+            || retention::is_stricter(old_manual, new_manual);
+        if stricter {
+            let snapshots = {
+                let mut conn = self.pool.acquire().await?;
+                retention::snapshots_of(&mut conn, game_id).await?
+            };
+            let now = db::now();
+            let kept_now: std::collections::HashSet<_> =
+                retention::to_delete(&snapshots, old_auto, old_manual, now)
+                    .into_iter()
+                    .collect();
+            let deleted_now = retention::to_delete(&snapshots, new_auto, new_manual, now)
+                .into_iter()
+                .filter(|id| !kept_now.contains(id))
+                .count();
+            let change = |old: retention::Policy, new: retention::Policy| {
+                (old != new).then(|| (retention::describe(old), retention::describe(new)))
+            };
+            let request = confirm::retention_confirm_request(&confirm::RetentionChangeInfo {
+                game_name: name,
+                auto: change(old_auto, new_auto),
+                manual: change(old_manual, new_manual),
+                deleted_now,
+            });
+            if confirmer.confirm(&request).await != Confirmation::Approved {
+                return Ok(ConfigUpdateOutcome::Declined);
+            }
+        }
+        let written = crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
+            require_game(conn, game_id).await?;
+            let mut config = load_config(conn, game_id)
+                .await?
+                .ok_or_else(|| CoreError::from(BackupFailure::NoConfig))?;
+            // The policies changed while the dialog was open (another window, an import): the
+            // answer was about other policies, so this change makes none.
+            if stricter && policies(&config) != (old_auto, old_manual) {
+                return Ok(None);
+            }
+            config.apply(patch, Platform::NATIVE)?;
+            config.updated_at = Some(db::now());
+            store_config(conn, &config).await?;
+            Ok(Some(config))
+        })
+        .await?;
+        let Some(config) = written else {
+            tracing::info!(%game_id, "the retention changed during the dialog; nothing changed");
+            return Ok(ConfigUpdateOutcome::Declined);
+        };
+        self.emit_changed(game_id);
+        Ok(ConfigUpdateOutcome::Updated(config))
+    }
+
+    /// [`config_update`](Self::config_update) without any dialog, for tests.
+    #[cfg(test)]
+    pub(crate) async fn config_update_unconfirmed(
         &self,
         game_id: GameId,
         patch: BackupConfigPatch,
@@ -545,12 +645,22 @@ impl Backups {
             let mut conn = self.pool.acquire().await?;
             root::read(&mut conn, &self.data_folder).await?
         };
-        let context = SavePathContext {
+        let context = SavePathContext::new(
             known,
-            data_folder: self.data_folder.to_string_lossy().into_owned(),
-            backups_root: root.path.to_string_lossy().into_owned(),
-        };
-        save_path::check_save_path(&text, &context).map_err(save_path_error)?;
+            self.data_folder.to_string_lossy().into_owned(),
+            root.path.to_string_lossy().into_owned(),
+        );
+        // The text, and the folder's resolved form: a link in a parent cannot hide the home
+        // folder or a known folder.
+        let checked = text.clone();
+        blocking(move || {
+            Ok(save_path::check_save_path_on_disk(
+                &checked,
+                &context.with_resolved(),
+            ))
+        })
+        .await?
+        .map_err(save_path_error)?;
 
         let config = crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
             require_game(conn, game_id).await?;

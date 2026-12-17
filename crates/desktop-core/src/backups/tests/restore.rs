@@ -74,7 +74,7 @@ async fn game_with(core: &Core, folder: &Path, patch: serde_json::Value) -> Game
     let game = insert_game(core, "Game").await;
     pick(core, game, folder).await.expect("pick");
     core.backups()
-        .config_update(game, serde_json::from_value(patch).expect("patch"))
+        .config_update_unconfirmed(game, serde_json::from_value(patch).expect("patch"))
         .await
         .expect("update");
     game
@@ -189,7 +189,7 @@ fn symlink(target: &Path, link: &Path) {
 #[tokio::test]
 async fn a_restore_writes_the_snapshot_back_and_keeps_other_files() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot1.sav", b"one");
     write(saves.path(), "deep/er/slot2.sav", b"two");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -253,7 +253,7 @@ async fn a_restore_writes_the_snapshot_back_and_keeps_other_files() {
 #[tokio::test]
 async fn restoring_the_pre_restore_snapshot_brings_the_files_back() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"old");
     let game = game_with(&core, saves.path(), json!({})).await;
     let old = snapshot(&core, game).await;
@@ -288,7 +288,7 @@ async fn restoring_the_pre_restore_snapshot_brings_the_files_back() {
 #[tokio::test]
 async fn declining_writes_nothing_and_makes_no_pre_restore_snapshot() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"old");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -318,7 +318,7 @@ async fn declining_writes_nothing_and_makes_no_pre_restore_snapshot() {
 #[tokio::test]
 async fn a_restore_sends_progress_and_marks_the_game_while_it_runs() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"aa");
     write(saves.path(), "b.sav", b"bbb");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -366,7 +366,7 @@ async fn a_restore_sends_progress_and_marks_the_game_while_it_runs() {
 #[tokio::test]
 async fn a_missing_save_folder_is_created_but_not_its_parent() {
     let core = core().await;
-    let base = tempfile::tempdir().expect("tempdir");
+    let base = super::tempdir().expect("tempdir");
     let saves = base.path().join("saves");
     write(&saves, "sub/a.sav", b"a");
     let game = game_with(&core, &saves, json!({})).await;
@@ -396,7 +396,7 @@ async fn a_missing_save_folder_is_created_but_not_its_parent() {
 #[tokio::test]
 async fn a_soft_deleted_games_snapshot_can_be_restored() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -413,7 +413,7 @@ async fn a_soft_deleted_games_snapshot_can_be_restored() {
 #[tokio::test]
 async fn the_preview_counts_and_lists_what_an_exact_restore_deletes() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"aaaa");
     write(saves.path(), "notes.txt", b"n");
     let game = game_with(
@@ -458,7 +458,7 @@ async fn failures_before_the_dialog() {
         .expect_err("unknown");
     assert_eq!(error.code(), "backups.snapshot_not_found");
 
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -474,7 +474,7 @@ async fn failures_before_the_dialog() {
 #[tokio::test]
 async fn a_second_restore_of_the_game_is_busy_while_the_first_one_asks() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -520,7 +520,7 @@ async fn insert_running_session(core: &Core, game: GameId) {
 #[tokio::test]
 async fn a_restore_is_refused_while_the_game_runs() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let other = insert_game(&core, "Other").await;
@@ -551,7 +551,7 @@ async fn a_restore_is_refused_while_the_game_runs() {
 #[tokio::test]
 async fn a_session_that_the_tracker_has_not_written_counts_as_running() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -572,7 +572,7 @@ async fn a_session_that_the_tracker_has_not_written_counts_as_running() {
 #[tokio::test]
 async fn a_game_started_while_the_dialog_is_open_stops_the_restore() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -599,7 +599,7 @@ async fn a_game_started_while_the_dialog_is_open_stops_the_restore() {
 #[tokio::test]
 async fn unsafe_stored_paths_are_refused_before_any_write() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     write(saves.path(), "z.sav", b"z");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -666,7 +666,7 @@ async fn unsafe_stored_paths_are_refused_before_any_write() {
 #[tokio::test]
 async fn a_corrupt_blob_stops_the_restore_and_names_the_pre_restore_snapshot() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"first");
     write(saves.path(), "b.sav", b"second");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -725,7 +725,7 @@ async fn a_corrupt_blob_stops_the_restore_and_names_the_pre_restore_snapshot() {
 #[tokio::test]
 async fn quitting_stops_a_restore_between_two_files() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     write(saves.path(), "b.sav", b"b");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -758,7 +758,7 @@ async fn quitting_stops_a_restore_between_two_files() {
 /// A folder outside the save folder, with a file the tests check stays unchanged.
 #[cfg(unix)]
 fn outside() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let file = dir.path().join("precious.txt");
     std::fs::write(&file, b"precious").expect("write");
     (dir, file)
@@ -778,7 +778,7 @@ fn assert_outside_untouched(dir: &Path) {
 async fn a_link_to_an_outside_folder_in_a_snapshot_path_is_refused() {
     let core = core().await;
     let (outside, _) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "sub/precious.txt", b"from the snapshot");
     write(saves.path(), "sub/new.sav", b"new");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -809,7 +809,7 @@ async fn a_link_to_an_outside_folder_in_a_snapshot_path_is_refused() {
 async fn a_link_as_an_intermediate_folder_deep_in_a_path_is_refused() {
     let core = core().await;
     let (outside, _) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a/b/c/slot.sav", b"slot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -829,7 +829,7 @@ async fn a_link_as_an_intermediate_folder_deep_in_a_path_is_refused() {
 async fn a_link_at_the_final_file_name_is_refused_and_not_replaced() {
     let core = core().await;
     let (outside, precious) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"from the snapshot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -857,7 +857,7 @@ async fn a_link_at_the_final_file_name_is_refused_and_not_replaced() {
 async fn a_stale_tmp_file_that_is_a_link_is_refused_and_a_regular_one_replaced() {
     let core = core().await;
     let (outside, precious) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"from the snapshot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -897,7 +897,7 @@ async fn a_stale_tmp_file_that_is_a_link_is_refused_and_a_regular_one_replaced()
 async fn a_folder_swapped_for_a_link_while_the_dialog_is_open_is_refused() {
     let core = core().await;
     let (outside, _) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "sub/slot.sav", b"slot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -921,7 +921,7 @@ async fn a_folder_swapped_for_a_link_while_the_dialog_is_open_is_refused() {
 async fn a_folder_swapped_for_a_link_during_the_writes_never_redirects_them() {
     let core = core().await;
     let (outside, _) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "sub/a.sav", b"a");
     write(saves.path(), "sub/b.sav", b"b");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -956,7 +956,7 @@ async fn a_folder_swapped_for_a_link_during_the_writes_never_redirects_them() {
 async fn a_save_folder_that_is_a_link_is_refused() {
     let core = core().await;
     let (outside, _) = outside();
-    let base = tempfile::tempdir().expect("tempdir");
+    let base = super::tempdir().expect("tempdir");
     let saves = base.path().join("saves");
     write(&saves, "slot.sav", b"slot");
     let game = game_with(&core, &saves, json!({})).await;
@@ -973,7 +973,7 @@ async fn a_save_folder_that_is_a_link_is_refused() {
 #[tokio::test]
 async fn a_folder_at_a_file_name_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -996,7 +996,7 @@ async fn a_folder_at_a_file_name_is_refused() {
 #[tokio::test]
 async fn an_exact_restore_deletes_only_files_in_the_scope_that_the_snapshot_does_not_hold() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     write(saves.path(), "notes.txt", b"out of the scope");
     let game = game_with(
@@ -1041,7 +1041,7 @@ async fn an_exact_restore_deletes_only_files_in_the_scope_that_the_snapshot_does
 async fn an_exact_restore_never_deletes_or_follows_links() {
     let core = core().await;
     let (outside, precious) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -1079,7 +1079,7 @@ async fn an_exact_restore_never_deletes_or_follows_links() {
 async fn a_file_to_delete_that_became_a_link_is_left_in_place() {
     let core = core().await;
     let (outside, precious) = outside();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -1142,9 +1142,9 @@ async fn assert_exact_rejected(
 #[tokio::test]
 async fn an_exact_restore_into_the_home_or_a_known_user_folder_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
-    let home = tempfile::tempdir().expect("home");
+    let home = super::tempdir().expect("home");
     write(home.path(), "keep.sav", b"keep");
     std::fs::create_dir(home.path().join("Documents")).expect("mkdir");
     write(home.path(), "Documents/keep.sav", b"keep");
@@ -1169,7 +1169,7 @@ async fn an_exact_restore_into_the_home_or_a_known_user_folder_is_refused() {
 #[tokio::test]
 async fn an_exact_restore_into_the_file_system_root_or_etc_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     let (_, id) = exact_into(&core, saves.path(), "/").await;
     assert_exact_rejected(&core, id, known(), "root").await;
@@ -1180,7 +1180,7 @@ async fn an_exact_restore_into_the_file_system_root_or_etc_is_refused() {
 #[tokio::test]
 async fn an_exact_restore_into_gtts_data_or_the_backups_root_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     let data = core.backups().data_folder().to_path_buf();
     let (game, id) = exact_into(&core, saves.path(), &text(&data)).await;
@@ -1202,16 +1202,16 @@ async fn an_exact_restore_into_gtts_data_or_the_backups_root_is_refused() {
 #[tokio::test]
 async fn an_exact_restore_through_a_link_to_the_home_folder_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
-    let base = tempfile::tempdir().expect("base");
+    let base = super::tempdir().expect("base");
     let home = base.path().join("home/user");
     write(&home, "keep.sav", b"keep");
     let mut with_home = known();
     with_home.home = Some(text(&home));
 
     // The save path itself is a link to the home folder.
-    let links = tempfile::tempdir().expect("links");
+    let links = super::tempdir().expect("links");
     let link = links.path().join("saves");
     symlink(&home, &link);
     let (game, id) = exact_into(&core, saves.path(), &text(&link)).await;
@@ -1223,6 +1223,143 @@ async fn an_exact_restore_through_a_link_to_the_home_folder_is_refused() {
     set_save_path(&core, game, &text(&parent_link.join("user"))).await;
     assert_exact_rejected(&core, id, with_home, "home").await;
     assert!(home.join("keep.sav").exists());
+}
+
+/// A parent of the save folder swapped for a link while the dialog is open cannot redirect the
+/// writes: the plan's folder handle no longer resolves to the checked path, and nothing is
+/// written, not even the `pre_restore` snapshot.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_parent_swapped_for_a_link_during_the_dialog_is_refused() {
+    let core = core().await;
+    let (outside, _) = outside();
+    let base = super::tempdir().expect("tempdir");
+    let saves = base.path().join("game/saves");
+    write(&saves, "slot.sav", b"slot");
+    let game = game_with(&core, &saves, json!({})).await;
+    let taken = snapshot(&core, game).await;
+    write(&saves, "slot.sav", b"changed");
+
+    let game_folder = base.path().join("game");
+    let moved = base.path().join("game-moved");
+    let target = outside.path().to_path_buf();
+    let dialog = Dialog::approving().during(async move {
+        std::fs::rename(&game_folder, &moved).expect("rename");
+        // `<outside>/saves` would get the files if the writes followed the path.
+        symlink(&target, &game_folder);
+    });
+    let error = restore(&core, taken.snapshot.id, false, &dialog)
+        .await
+        .expect_err("refused");
+    assert_eq!(error.code(), "backups.unsafe_path");
+    assert_outside_untouched(outside.path());
+    assert_eq!(
+        read(&base.path().join("game-moved/saves"), "slot.sav").as_deref(),
+        Some(&b"changed"[..])
+    );
+    assert_eq!(pre_restore_count(&core, game).await, 0);
+}
+
+/// The same for a missing save folder: the plan holds its parent's handle, and only the last
+/// component is created from it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_missing_save_folder_whose_parent_is_swapped_during_the_dialog_is_refused() {
+    let core = core().await;
+    let (outside, _) = outside();
+    let base = super::tempdir().expect("tempdir");
+    let saves = base.path().join("game/saves");
+    write(&saves, "slot.sav", b"slot");
+    let game = game_with(&core, &saves, json!({})).await;
+    let taken = snapshot(&core, game).await;
+    std::fs::remove_dir_all(&saves).expect("rm");
+
+    let game_folder = base.path().join("game");
+    let moved = base.path().join("game-moved");
+    let target = outside.path().to_path_buf();
+    let dialog = Dialog::approving().during(async move {
+        std::fs::rename(&game_folder, &moved).expect("rename");
+        symlink(&target, &game_folder);
+    });
+    let error = restore(&core, taken.snapshot.id, false, &dialog)
+        .await
+        .expect_err("refused");
+    assert_eq!(error.code(), "backups.unsafe_path");
+    assert_outside_untouched(outside.path());
+    assert!(names(&base.path().join("game-moved")).is_empty());
+
+    // Without the swap, the missing save folder is created from its parent's handle.
+    std::fs::remove_file(base.path().join("game")).expect("rm link");
+    std::fs::rename(base.path().join("game-moved"), base.path().join("game")).expect("rename");
+    restored(
+        restore(&core, taken.snapshot.id, false, &Dialog::approving())
+            .await
+            .expect("restore"),
+    );
+    assert_eq!(read(&saves, "slot.sav").as_deref(), Some(&b"slot"[..]));
+}
+
+/// When a link in the stored path leads elsewhere, the dialog names the folder that the files
+/// really go to.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_dialog_names_the_resolved_folder_of_a_linked_path() {
+    let core = core().await;
+    let dir = super::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    let real = base.join("real/saves");
+    write(&real, "slot.sav", b"slot");
+    let game = game_with(&core, &real, json!({})).await;
+    let taken = snapshot(&core, game).await;
+    symlink(&base.join("real"), &base.join("linked"));
+    set_save_path(&core, game, &text(&base.join("linked/saves"))).await;
+
+    let dialog = Dialog::answering(Confirmation::Declined);
+    let outcome = restore(&core, taken.snapshot.id, false, &dialog)
+        .await
+        .expect("asked");
+    assert_eq!(outcome, RestoreOutcome::Declined);
+    let message = &dialog.asked()[0].message;
+    assert!(
+        message.contains(&format!(
+            "Save folder: {}",
+            text(&base.join("linked/saves"))
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("Through links, the files go to: {}", text(&real))),
+        "{message}"
+    );
+
+    // A path without links names one folder only.
+    set_save_path(&core, game, &text(&real)).await;
+    let dialog = Dialog::answering(Confirmation::Declined);
+    restore(&core, taken.snapshot.id, false, &dialog)
+        .await
+        .expect("asked");
+    assert!(!dialog.asked()[0].message.contains("Through links"));
+}
+
+/// Every restore runs the full save path check, not only an exact one.
+#[tokio::test]
+async fn a_restore_that_is_not_exact_into_the_home_folder_is_refused() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "slot.sav", b"slot");
+    let home = super::tempdir().expect("home");
+    let mut with_home = known();
+    with_home.home = Some(text(home.path()));
+    let (_, id) = exact_into(&core, saves.path(), &text(home.path())).await;
+    let dialog = Dialog::approving();
+    let error = core
+        .backups()
+        .restore_with(id, false, &dialog, with_home)
+        .await
+        .expect_err("rejected");
+    assert_eq!(error.code(), "backups.save_path_rejected");
+    assert!(dialog.asked().is_empty());
+    assert!(names(home.path()).is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1247,9 +1384,9 @@ fn junction(target: &Path, link: &Path) {
 #[tokio::test]
 async fn a_junction_inside_the_save_folder_is_refused() {
     let core = core().await;
-    let outside = tempfile::tempdir().expect("outside");
+    let outside = super::tempdir().expect("outside");
     std::fs::write(outside.path().join("precious.txt"), b"precious").expect("write");
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "sub/precious.txt", b"from the snapshot");
     write(saves.path(), "sub/new.sav", b"new");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -1274,9 +1411,9 @@ async fn a_junction_inside_the_save_folder_is_refused() {
 #[tokio::test]
 async fn an_exact_restore_never_deletes_a_junction_or_what_it_points_to() {
     let core = core().await;
-    let outside = tempfile::tempdir().expect("outside");
+    let outside = super::tempdir().expect("outside");
     std::fs::write(outside.path().join("precious.sav"), b"precious").expect("write");
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot.sav", b"slot");
     let game = game_with(&core, saves.path(), json!({})).await;
     let taken = snapshot(&core, game).await;
@@ -1303,6 +1440,7 @@ fn info(deletes: Vec<String>) -> RestoreConfirmInfo {
         trigger: SnapshotTrigger::Manual,
         created_at: 1_766_005_500_000,
         save_path: "/saves/hl2".to_owned(),
+        resolved_path: None,
         write_count: 3,
         write_bytes: 1536,
         exact: true,
@@ -1332,6 +1470,24 @@ fn the_confirmation_names_everything_with_the_game_last() {
     assert_eq!(request.approve, "Restore");
     assert!(!request.message.contains("Files to delete"));
     assert!(!request.message.contains("deleted"));
+    assert!(!request.message.contains("Through links"));
+}
+
+#[test]
+fn the_confirmation_names_the_resolved_folder_when_it_differs() {
+    let mut linked = info(Vec::new());
+    linked.resolved_path = Some("/mnt/other/\u{202e}hl2".to_owned());
+    let request = restore_confirm_request(&linked, &TimeZone::UTC);
+    let lines: Vec<&str> = request.message.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "Save folder: /saves/hl2")
+        .expect("the stored folder");
+    assert_eq!(
+        lines[at + 1],
+        "Through links, the files go to: /mnt/other/\\u{202e}hl2"
+    );
+    assert_eq!(lines.last(), Some(&"Game: Half-Life 2"));
 }
 
 #[test]

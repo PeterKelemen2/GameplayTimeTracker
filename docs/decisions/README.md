@@ -39,6 +39,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted |
 | 0032 | [The v2 import, run again, fills the save backup settings of the games it matches by `legacy_key`](0032-v2-import-re-run-fills-save-backup-settings.md) | Accepted |
 | 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted |
-| 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted |
+| 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted; release workflow superseded by 0035 |
+| 0035 | [The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own](0035-m4-security-review-decisions.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

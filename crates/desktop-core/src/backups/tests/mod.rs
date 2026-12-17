@@ -30,6 +30,12 @@ async fn core() -> Core {
     Core::open_temporary().await.expect("open")
 }
 
+/// A new temporary folder, under the temporary folder's long name ([`crate::db::temp_folder`]):
+/// a CI runner's `TEMP` may hold an 8.3 short name, which the save path check refuses.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(crate::db::temp_folder())
+}
+
 /// The known folders of a test: only the home folder, which no test path is in.
 fn known() -> KnownFolders {
     KnownFolders {

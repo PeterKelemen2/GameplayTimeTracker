@@ -10,27 +10,36 @@
 //!   is never opened.
 //! - **Windows:** each folder is opened by its full path, built from its checked parent, with
 //!   `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, and refused when the handle is a
-//!   reparse point (a symbolic link, a junction, a mount point or any other). Folder handles are
-//!   opened without `FILE_SHARE_DELETE`: while the core holds them, no folder of the chain can be
-//!   renamed, deleted or replaced by a junction, so the full path of a child still names the
-//!   folder that was checked. Files are opened with `FILE_FLAG_OPEN_REPARSE_POINT` and checked on
-//!   the handle in the same way.
+//!   link: a reparse point whose tag is a name surrogate (a symbolic link, a junction, a mount
+//!   point, and any other tag with bit 29 set), read on the handle with
+//!   `GetFileInformationByHandleEx(FileAttributeTagInfo)` ([`is_link_reparse_point`]). Other
+//!   reparse points (cloud files placeholders such as OneDrive's, deduplicated files, WOF
+//!   compressed files) are plain files and folders. Folder handles are opened without
+//!   `FILE_SHARE_DELETE`: while the core holds them, no folder of the chain can be renamed,
+//!   deleted or replaced by a junction, so the full path of a child still names the folder that
+//!   was checked. Files are opened with `FILE_FLAG_OPEN_REPARSE_POINT` and checked on the handle
+//!   in the same way. The kind of a listed entry comes from the listing (the standard library
+//!   reads the same tag); opening it checks the handle again.
+//!
+//! [`Folder::real_path`] is the path that the OS gives for an open folder, every link resolved:
+//! `/proc/self/fd/<n>` on Linux, `GetFinalPathNameByHandleW` on Windows. A restore compares it
+//! before and after its dialog ([`super::restore`]).
+//!
+//! [`is_link_reparse_point`]: crate::legacy::files::is_link_reparse_point
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What an entry of a folder is, as read without following it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     File,
     Folder,
-    /// A symbolic link, or on Windows any reparse point (a junction too).
+    /// A symbolic link, or on Windows a name-surrogate reparse point (a junction too).
     Link,
     /// A FIFO, a socket or a device.
     Special,
@@ -77,10 +86,11 @@ pub(crate) struct Folder {
 
 /// The modification time of `metadata` in epoch milliseconds; 0 when the OS gives none.
 pub(crate) fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
-    metadata.modified().map_or(0, system_time_ms)
+    metadata.modified().map_or(0, mtime_ms_of)
 }
 
-fn system_time_ms(time: std::time::SystemTime) -> i64 {
+/// A time in epoch milliseconds.
+pub(crate) fn mtime_ms_of(time: std::time::SystemTime) -> i64 {
     match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
         Err(before) => i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |ms| -ms),
@@ -173,6 +183,19 @@ mod sys {
         let name = c_name(name)?;
         // SAFETY: `name` is NUL-terminated and outlives the call; `dir` is open.
         let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// `unlinkat(dir, name, AT_REMOVEDIR)`: removes an empty folder. A link is never followed:
+    /// `rmdir` of a link fails.
+    pub(super) fn rmdirat(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+        let name = c_name(name)?;
+        // SAFETY: `name` is NUL-terminated and outlives the call; `dir` is open.
+        let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
         if rc == 0 {
             Ok(())
         } else {
@@ -275,10 +298,56 @@ impl Folder {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(path)
+            .map_err(|error| match unix_open_error(error) {
+                // Linux answers `ENOTDIR`, not `ELOOP`, for a link with `O_DIRECTORY`.
+                OpenError::WrongKind
+                    if std::fs::symlink_metadata(path)
+                        .is_ok_and(|m| m.file_type().is_symlink()) =>
+                {
+                    OpenError::Link
+                }
+                other => other,
+            })?;
+        Ok(Self {
+            fd: std::os::fd::OwnedFd::from(file),
+        })
+    }
+
+    /// Opens the folder at `path`, following links, also a final one: for the backups root,
+    /// which the user chose. Everything below it is opened by handle.
+    pub(crate) fn open_path_following(path: &Path) -> Result<Self, OpenError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(path)
             .map_err(unix_open_error)?;
         Ok(Self {
             fd: std::os::fd::OwnedFd::from(file),
         })
+    }
+
+    /// The path of the open folder as the OS names it, every link resolved: the link
+    /// `/proc/self/fd/<n>` on Linux. It changes when a parent is renamed or moved; a deleted
+    /// folder ends in ` (deleted)`. `None` where the OS has no such name.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn real_path(&self) -> io::Result<Option<PathBuf>> {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", self.fd.as_raw_fd())).map(Some)
+    }
+
+    /// `None`: this OS has no `/proc/self/fd`. A restore writes through the descriptor, which a
+    /// renamed parent cannot redirect.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self)]
+    pub(crate) const fn real_path(&self) -> io::Result<Option<PathBuf>> {
+        Ok(None)
+    }
+
+    /// Unix opens every child from the descriptor: nothing to pin.
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self)]
+    pub(crate) const fn pin_to_real_path(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     /// Opens the subfolder `name`, never through a link.
@@ -289,7 +358,16 @@ impl Folder {
             name,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
         )
-        .map_err(unix_open_error)?;
+        .map_err(|error| match unix_open_error(error) {
+            // Linux answers `ENOTDIR`, not `ELOOP`, for a link with `O_DIRECTORY`.
+            OpenError::WrongKind
+                if sys::lstatat(self.fd.as_fd(), name)
+                    .is_ok_and(|stat| kind_of(stat.st_mode) == Kind::Link) =>
+            {
+                OpenError::Link
+            }
+            other => other,
+        })?;
         Ok(Self { fd })
     }
 
@@ -389,6 +467,47 @@ impl Folder {
         Ok(File::from(fd))
     }
 
+    /// [`create_folder`](Self::create_folder) for the blob store: a folder that this call
+    /// creates gets mode `0700`, whatever the umask. An existing folder keeps its mode.
+    pub(crate) fn create_private_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::PermissionsExt;
+        let created = match sys::mkdirat(self.fd.as_fd(), name, 0o700) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(error) => return Err(OpenError::Io(error)),
+        };
+        let folder = self.open_folder(name)?;
+        if created {
+            // The umask may have taken bits away: set the mode itself, on the handle.
+            File::from(folder.fd.try_clone()?)
+                .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(folder)
+    }
+
+    /// [`create_new_file`](Self::create_new_file) with mode `0600`, whatever the umask.
+    pub(crate) fn create_new_private_file(&self, name: &OsStr) -> io::Result<File> {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::PermissionsExt;
+        let fd = sys::openat_mode(
+            self.fd.as_fd(),
+            name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NOCTTY,
+            0o600,
+        )?;
+        let file = File::from(fd);
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+
+    /// Removes the subfolder `name` when it is empty. A link is never followed or removed, and
+    /// a folder that is not empty stays (an error).
+    pub(crate) fn remove_empty_folder(&self, name: &OsStr) -> io::Result<()> {
+        use std::os::fd::AsFd;
+        sys::rmdirat(self.fd.as_fd(), name)
+    }
+
     /// Renames `from` to `to` in this folder, replacing `to`. Neither name is followed: a link
     /// named `to` would be replaced itself, never its target (the caller refuses one first).
     pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
@@ -448,29 +567,88 @@ fn unix_open_error(error: io::Error) -> OpenError {
 
 #[cfg(windows)]
 mod win {
+    use std::fs::File;
+    use std::io;
+    use std::path::PathBuf;
+
     /// `FILE_FLAG_OPEN_REPARSE_POINT`.
     pub(super) const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     /// `FILE_FLAG_BACKUP_SEMANTICS`: needed to open a folder.
     pub(super) const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    /// `FILE_ATTRIBUTE_REPARSE_POINT`.
-    pub(super) const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     /// `FILE_ATTRIBUTE_DIRECTORY`.
     pub(super) const ATTRIBUTE_DIRECTORY: u32 = 0x10;
     /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
     pub(super) const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     /// `FILE_SHARE_DELETE`: only for a file that the restore deletes through its own handle.
     pub(super) const SHARE_DELETE: u32 = 0x4;
+
+    /// What an open handle is, from its attributes and reparse tag.
+    pub(super) fn handle_kind(file: &File) -> io::Result<super::Kind> {
+        let (attributes, tag) = crate::legacy::files::attribute_tag(file)?;
+        Ok(
+            if crate::legacy::files::is_link_reparse_point(attributes, tag) {
+                super::Kind::Link
+            } else if attributes & ATTRIBUTE_DIRECTORY != 0 {
+                super::Kind::Folder
+            } else {
+                super::Kind::File
+            },
+        )
+    }
+
+    /// The path of an open handle as `GetFinalPathNameByHandleW` gives it: every link resolved,
+    /// with the `\\?\` prefix.
+    pub(super) fn final_path(file: &File) -> io::Result<PathBuf> {
+        #![allow(unsafe_code)]
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+        };
+
+        let mut buffer = vec![0_u16; 512];
+        // The second call gets the size that the first one asked for; a path that grows in
+        // between gets one more try.
+        for _ in 0..3 {
+            let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+            // SAFETY: `buffer` has room for `capacity` UTF-16 units, and the handle is open for
+            // the length of the call.
+            let length = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buffer.as_mut_ptr(),
+                    capacity,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            };
+            if length == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            if length < buffer.len() {
+                // The path without its NUL.
+                buffer.truncate(length);
+                return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+            }
+            // Too small: `length` is the size needed, the NUL included.
+            buffer.resize(length, 0);
+        }
+        Err(io::Error::other("the path of a folder kept growing"))
+    }
 }
 
-/// The kind of an entry from its metadata, read without following it.
+/// The kind of an entry from its metadata, read without following it. The standard library sets
+/// `is_symlink` for a reparse point whose tag is a name surrogate, the rule of
+/// [`crate::legacy::files::is_link_reparse_point`]; other reparse points are files and folders.
 #[cfg(windows)]
 fn windows_kind(metadata: &std::fs::Metadata) -> Kind {
-    use std::os::windows::fs::MetadataExt;
-    if metadata.file_attributes() & win::ATTRIBUTE_REPARSE_POINT != 0 {
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
         Kind::Link
-    } else if metadata.is_dir() {
+    } else if kind.is_dir() {
         Kind::Folder
-    } else if metadata.is_file() {
+    } else if kind.is_file() {
         Kind::File
     } else {
         Kind::Special
@@ -479,48 +657,75 @@ fn windows_kind(metadata: &std::fs::Metadata) -> Kind {
 
 #[cfg(windows)]
 impl Folder {
-    /// Opens the folder at `path`. A final reparse point is refused ([`OpenError::Link`]).
+    /// Opens the folder at `path`. A final link (a name-surrogate reparse point) is refused
+    /// ([`OpenError::Link`]).
     pub(crate) fn open_path(path: &Path) -> Result<Self, OpenError> {
         Self::open_checked(path.to_path_buf())
     }
 
+    /// Opens the folder at `path`, following links, also a final one: for the backups root,
+    /// which the user chose. Everything below it is opened from its checked path.
+    pub(crate) fn open_path_following(path: &Path) -> Result<Self, OpenError> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(win::SHARE_READ_WRITE)
+            .custom_flags(win::BACKUP_SEMANTICS)
+            .open(path)?;
+        if win::handle_kind(&handle)? != Kind::Folder {
+            return Err(OpenError::WrongKind);
+        }
+        Ok(Self {
+            handle,
+            path: path.to_path_buf(),
+        })
+    }
+
     fn open_checked(path: PathBuf) -> Result<Self, OpenError> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::fs::OpenOptionsExt;
         let handle = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(win::SHARE_READ_WRITE)
             .custom_flags(win::BACKUP_SEMANTICS | win::OPEN_REPARSE_POINT)
             .open(&path)?;
-        let attributes = handle.metadata()?.file_attributes();
-        if attributes & win::ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(OpenError::Link);
+        match win::handle_kind(&handle)? {
+            Kind::Folder => Ok(Self { handle, path }),
+            Kind::Link => Err(OpenError::Link),
+            Kind::File | Kind::Special => Err(OpenError::WrongKind),
         }
-        if attributes & win::ATTRIBUTE_DIRECTORY == 0 {
-            return Err(OpenError::WrongKind);
-        }
-        Ok(Self { handle, path })
     }
 
-    /// Opens the subfolder `name`, never through a reparse point.
+    /// The path of the open folder as the OS names it, every link resolved
+    /// (`GetFinalPathNameByHandleW`), without the `\\?\` prefix.
+    pub(crate) fn real_path(&self) -> io::Result<Option<PathBuf>> {
+        win::final_path(&self.handle).map(|path| Some(super::save_path::plain(path)))
+    }
+
+    /// From now on the folder's children are opened from its real path, as the handle names it
+    /// (`GetFinalPathNameByHandleW`, with its `\\?\` prefix), not from the path it was opened by:
+    /// a link in that path that is changed later cannot redirect them.
+    pub(crate) fn pin_to_real_path(&mut self) -> io::Result<()> {
+        self.path = win::final_path(&self.handle)?;
+        Ok(())
+    }
+
+    /// Opens the subfolder `name`, never through a link.
     pub(crate) fn open_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
         Self::open_checked(self.path.join(name))
     }
 
-    /// Opens the regular file `name` for reading, never through a reparse point.
+    /// Opens the regular file `name` for reading, never through a link.
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<File, OpenError> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(win::OPEN_REPARSE_POINT)
             .open(self.path.join(name))?;
-        let metadata = file.metadata()?;
-        if metadata.file_attributes() & win::ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(OpenError::Link);
+        match win::handle_kind(&file)? {
+            Kind::File => Ok(file),
+            Kind::Link => Err(OpenError::Link),
+            Kind::Folder | Kind::Special => Err(OpenError::WrongKind),
         }
-        if !metadata.is_file() {
-            return Err(OpenError::WrongKind);
-        }
-        Ok(file)
     }
 
     /// What `name` is, read without following it, or `None` when there is no such name.
@@ -532,10 +737,10 @@ impl Folder {
         }
     }
 
-    /// Opens the subfolder `name`, never through a reparse point, and creates it first when it
-    /// is missing. It is created by its full path, built from this checked folder, whose handle
+    /// Opens the subfolder `name`, never through a link, and creates it first when it is
+    /// missing. It is created by its full path, built from this checked folder, whose handle
     /// (held without `FILE_SHARE_DELETE`) keeps the path naming it; the new folder is then
-    /// opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused if it is a reparse point.
+    /// opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused if it is a link.
     pub(crate) fn create_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
         match std::fs::create_dir(self.path.join(name)) {
             Ok(()) => {}
@@ -543,6 +748,12 @@ impl Folder {
             Err(error) => return Err(OpenError::Io(error)),
         }
         self.open_folder(name)
+    }
+
+    /// [`create_folder`](Self::create_folder): on Windows the new folder inherits the
+    /// permissions of the store's folder.
+    pub(crate) fn create_private_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        self.create_folder(name)
     }
 
     /// Creates the new regular file `name` for writing: never an existing name (`CREATE_NEW`,
@@ -557,6 +768,18 @@ impl Folder {
             .open(self.path.join(name))
     }
 
+    /// [`create_new_file`](Self::create_new_file): on Windows the file inherits the
+    /// permissions of the store's folder.
+    pub(crate) fn create_new_private_file(&self, name: &OsStr) -> io::Result<File> {
+        self.create_new_file(name)
+    }
+
+    /// Removes the subfolder `name` when it is empty (`RemoveDirectoryW`, which removes a
+    /// junction itself, never its target). A folder that is not empty stays (an error).
+    pub(crate) fn remove_empty_folder(&self, name: &OsStr) -> io::Result<()> {
+        std::fs::remove_dir(self.path.join(name))
+    }
+
     /// Renames `from` to `to` in this folder, replacing `to`. `MoveFileExW` replaces a link
     /// named `to` itself, never its target (the caller refuses one first).
     pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
@@ -565,11 +788,10 @@ impl Folder {
 
     /// Deletes the regular file `name`: it is opened with `DELETE` access and
     /// `FILE_FLAG_OPEN_REPARSE_POINT`, checked on the handle, and deleted through the same handle
-    /// (`FileDispositionInfo`). A reparse point, a folder or anything else is refused and left in
-    /// place.
+    /// (`FileDispositionInfo`). A link, a folder or anything else is refused and left in place.
     pub(crate) fn remove_file(&self, name: &OsStr) -> Result<(), OpenError> {
         #![allow(unsafe_code)]
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
 
         use windows_sys::Win32::Storage::FileSystem::{
@@ -582,12 +804,10 @@ impl Folder {
             .share_mode(win::SHARE_READ_WRITE | win::SHARE_DELETE)
             .custom_flags(win::OPEN_REPARSE_POINT)
             .open(self.path.join(name))?;
-        let metadata = file.metadata()?;
-        if metadata.file_attributes() & win::ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(OpenError::Link);
-        }
-        if !metadata.is_file() {
-            return Err(OpenError::WrongKind);
+        match win::handle_kind(&file)? {
+            Kind::File => {}
+            Kind::Link => return Err(OpenError::Link),
+            Kind::Folder | Kind::Special => return Err(OpenError::WrongKind),
         }
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: the handle is open for `DELETE` and lives until the end of this function;
@@ -613,7 +833,6 @@ impl Folder {
     /// The entries of the folder, with their kind, size and modification time, as the listing
     /// reports them (a reparse point is not followed).
     pub(crate) fn entries(&self) -> io::Result<Vec<Entry>> {
-        use std::os::windows::fs::MetadataExt;
         // The handle keeps the folder in place while it is listed by path.
         let _held = &self.handle;
         let mut entries = Vec::new();
@@ -624,16 +843,7 @@ impl Folder {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            let attributes = metadata.file_attributes();
-            let kind = if attributes & win::ATTRIBUTE_REPARSE_POINT != 0 {
-                Kind::Link
-            } else if metadata.is_dir() {
-                Kind::Folder
-            } else if metadata.is_file() {
-                Kind::File
-            } else {
-                Kind::Special
-            };
+            let kind = windows_kind(&metadata);
             entries.push(Entry {
                 name: entry.file_name(),
                 kind,

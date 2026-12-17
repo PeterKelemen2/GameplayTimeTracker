@@ -5,6 +5,11 @@
 //! snapshot must restore on Windows, so the rules are Windows' on every platform. The function
 //! never touches the file system.
 //!
+//! The rules are a little stricter than cloud.md's: they also refuse the characters that Windows
+//! cannot store in a name (`< > " | ? *`), and the device names `COM0` and `LPT0`, which
+//! Microsoft lists as reserved too. A snapshot made on Linux could otherwise fail half way when
+//! it is restored on Windows.
+//!
 //! [cloud.md § Snapshots]: ../../../../docs/architecture/cloud.md#snapshots
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
@@ -24,6 +29,8 @@ pub enum PathRule {
     Backslash,
     /// It holds a `:` (a drive prefix, or an alternate data stream on Windows).
     Colon,
+    /// It holds one of `< > " | ? *`, which Windows cannot store in a name.
+    ReservedCharacter,
     /// It holds NUL or another control character.
     Control,
     /// Two `/` in a row, or a `/` at the end.
@@ -37,6 +44,10 @@ pub enum PathRule {
 /// The Windows device names, in upper case. `CONIN$` and `CONOUT$` are devices on current
 /// Windows too; the cloud's list leaves them out, and refusing more here is safe.
 const DEVICE_NAMES: &[&str] = &["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+/// The characters besides `\`, `:` and the control characters that Windows cannot store in a
+/// name.
+const RESERVED_CHARACTERS: [char; 6] = ['<', '>', '"', '|', '?', '*'];
 
 /// Checks a `/`-separated relative path. See the module documentation.
 ///
@@ -61,6 +72,9 @@ pub fn check_relative_path(path: &str) -> Result<(), PathRule> {
     }
     if path.contains(':') {
         return Err(PathRule::Colon);
+    }
+    if path.contains(RESERVED_CHARACTERS) {
+        return Err(PathRule::ReservedCharacter);
     }
     for segment in path.split('/') {
         check_segment(segment)?;
@@ -97,11 +111,23 @@ fn is_device_name(segment: &str) -> bool {
     let numbered = base
         .strip_prefix("COM")
         .or_else(|| base.strip_prefix("LPT"));
-    // COM1 to COM9 and LPT1 to LPT9; Windows also reads the superscript digits ¹, ² and ³.
+    // COM0 to COM9 and LPT0 to LPT9; Windows also reads the superscript digits ¹, ² and ³.
+    // Microsoft lists COM0 and LPT0 as reserved; the cloud's list leaves them out.
     numbered.is_some_and(|digit| {
         matches!(
             digit,
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"
+            "0" | "1"
+                | "2"
+                | "3"
+                | "4"
+                | "5"
+                | "6"
+                | "7"
+                | "8"
+                | "9"
+                | "\u{b9}"
+                | "\u{b2}"
+                | "\u{b3}"
         )
     })
 }

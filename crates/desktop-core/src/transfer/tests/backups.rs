@@ -283,11 +283,11 @@ async fn hostile_save_paths_drop_their_config_and_the_game_still_imports() {
 
 #[test]
 fn windows_save_paths_get_the_windows_rules() {
-    let context = SavePathContext {
-        known: review::test_known_folders(Platform::Windows),
-        data_folder: r"C:\Users\player\AppData\Roaming\gtt".to_owned(),
-        backups_root: r"E:\gtt-backups".to_owned(),
-    };
+    let context = SavePathContext::new(
+        review::test_known_folders(Platform::Windows),
+        r"C:\Users\player\AppData\Roaming\gtt".to_owned(),
+        r"E:\gtt-backups".to_owned(),
+    );
     use ConfigDropReason as R;
     for (path, reason) in [
         (r"C:\Users\player", Some(R::Home)),
@@ -304,6 +304,11 @@ fn windows_save_paths_get_the_windows_rules() {
         (r"C:\Users\player\AppData\Roaming\gtt", Some(R::GttData)),
         (r"C:\Users\player\Saved Games\Hades", None),
         (r"D:\Games\Hades\saves", None),
+        // Names that Windows reads as other names.
+        (r"C:\Users\player\Documents.", Some(R::InvalidPath)),
+        (r"C:\Users.", Some(R::InvalidPath)),
+        (r"C:\ ", Some(R::InvalidPath)),
+        (r"C:\Users\player\DOCUME~1", Some(R::InvalidPath)),
     ] {
         assert_eq!(
             review::check_imported_save_path(path, &context).err(),
@@ -399,7 +404,7 @@ async fn the_review_lists_programs_addresses_and_save_folders_that_change() {
     let message = &answer.asked()[0].message;
     assert!(
         message.contains(&format!(
-            "Programs that the import adds or changes (1):\n  {}   arguments: -windowed",
+            "Programs that the import adds or changes (1):\n  {}\n    arguments: -windowed",
             absolute("hades.exe")
         )),
         "{message}"
@@ -655,4 +660,48 @@ async fn replace_keeps_the_games_that_have_snapshots() {
         .expect("snapshots");
     assert_eq!(snapshots, 2);
     assert_eq!(count(&core, "game_session").await, 0);
+}
+
+/// An imported save path that exists is checked on its resolved form too: a link cannot hide
+/// GTT's data folder or the home folder. A path that does not exist is checked as text only.
+#[cfg(unix)]
+#[test]
+fn an_existing_imported_save_path_is_checked_on_its_resolved_form() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    let text = |path: &std::path::Path| path.to_str().expect("utf-8").to_owned();
+    let data = base.join("data");
+    let home = base.join("home");
+    std::fs::create_dir_all(&data).expect("mkdir");
+    std::fs::create_dir_all(home.join("Games/saves")).expect("mkdir");
+    let links = base.join("links");
+    std::fs::create_dir_all(&links).expect("mkdir");
+    std::os::unix::fs::symlink(&data, links.join("to-data")).expect("symlink");
+    std::os::unix::fs::symlink(&home, links.join("to-home")).expect("symlink");
+    let context = SavePathContext::new(
+        crate::backups::save_path::KnownFolders {
+            platform: Platform::Unix,
+            home: Some(text(&home)),
+            user_folders: Vec::new(),
+            windows_folder: None,
+            shared_folders: Vec::new(),
+        },
+        text(&data),
+        text(&base.join("backups")),
+    )
+    .with_resolved();
+    use ConfigDropReason as R;
+    for (path, reason) in [
+        (links.join("to-data"), Some(R::GttData)),
+        (links.join("to-home"), Some(R::Home)),
+        (links.join("to-home/Games/saves"), None),
+        (links.join("to-data/missing"), None),
+    ] {
+        assert_eq!(
+            review::check_imported_save_path(&text(&path), &context).err(),
+            reason,
+            "{}",
+            path.display()
+        );
+    }
 }

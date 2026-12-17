@@ -65,7 +65,8 @@ many games and how much total playtime it found, and **Import…** and **Not now
 Settings → Data always has **Import from Gameplay Time Tracker 2…**. It opens a native **folder** picker from Rust, on
 both platforms ([ADR 0014]); on Windows it starts in the default location. The user picks the folder that holds
 `data.json` and `settings.json`. The core opens only those two names in it, refuses anything that is not a regular
-file (a symbolic link or junction is refused, not followed), and reads at most 16 MiB of each. The picked folder's
+file (a symbolic link or junction is refused, not followed; another reparse point, such as a OneDrive placeholder,
+is a plain file), and reads at most 16 MiB of each. The picked folder's
 path gets the text checks of [ADR 0014] first, so a network (UNC) path is refused on Windows. A picked folder that is
 itself a link (a symbolic link, or a junction on Windows) is refused too.
 
@@ -101,7 +102,7 @@ again. The user can still run it by hand, and a second run sets `legacy.imported
 | `lastPlay` `[h, m, s]`, `lastPlayDate` | one `game_session` row                       | See [Playtime](#playtime)                                                                              |
 | `totalTime`, `lastPlayedTime` (doubles) | ignored                                     | Older fields that v2.0.0 still writes. `TotalPlay` and `lastPlay` replace them.                      |
 | `iconPath`, `heroPath`    | ignored                                                   | No image file is read or copied. The asset pipeline gets the images, as for a new game ([ADR 0020]): SGDB with a stored key, the program's icon once its launch config is confirmed |
-| `localSavePath`           | `game_backup_config.save_path`                            | Windows only. Trimmed; no config row if it is empty. Gets the typed-path checks of [ADR 0014] and the save path check of [ADR 0028]; a path that fails drops the config and is listed, and the game imports without it. Shown in the import review |
+| `localSavePath`           | `game_backup_config.save_path`                            | Windows only. Trimmed; no config row if it is empty. Gets the typed-path checks of [ADR 0014] and the save path check of [ADR 0028], on the text and, when the folder exists, on its resolved form; a path that fails drops the config and is listed, and the game imports without it. Shown in the import review |
 | `isRemoteSaveEnabled`     | `game_backup_config.auto_enabled`                         | Missing: `false`. Now means *local* auto backup. The summary says so                                    |
 | `remoteSaveAfterMinutes`  | `game_backup_config.min_session_minutes`                  | Missing: 60. Clamped to 0–1440 (v2 itself set a value below 0 to 0). v2's 5 minutes of slack are not kept |
 | `retainSaveForDays`       | `game_backup_config.auto_keep_days`                       | Missing: 30. Clamped to 7–3650 (v2 itself set a value below 7 to 7). `auto_keep_last` stays empty and the rule is `or`, so the old behavior is unchanged |

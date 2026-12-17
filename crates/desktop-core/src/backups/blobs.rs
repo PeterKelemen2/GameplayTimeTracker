@@ -1,9 +1,13 @@
 //! The blob store: `<root>/blobs/<aa>/<sha256>`, one file for each unique content ([ADR 0006],
 //! [ADR 0028] § Creating a snapshot, step 4).
 //!
-//! - A blob is written to `<aa>/<sha256>.<random>.tmp`, created new (`O_EXCL`) and not through a
-//!   link, hashed while it is written, `fsync`ed, and renamed to its name. On Unix the folder is
-//!   `fsync`ed after the rename. A blob is never visible half-written.
+//! - [`BlobStore::prepare`] opens the root (following a link: the user chose it) and then
+//!   `blobs/` and every `<aa>/` folder by handle ([`Folder`]), never through a link; a missing one
+//!   is created from its parent's handle.
+//! - A blob is written to `<aa>/<sha256>.<random>.tmp`, created new (`O_EXCL`) from the folder's
+//!   handle and not through a link, hashed while it is written, `fsync`ed, and renamed to its name
+//!   in the same folder. On Unix the folder is `fsync`ed after the rename. A blob is never visible
+//!   half-written.
 //! - When the hash of the bytes is not the expected one, the `.tmp` file is removed and the
 //!   caller learns the real hash ([`Written::Mismatch`]): the source changed while it was copied.
 //! - On every failure the `.tmp` file is removed.
@@ -14,15 +18,18 @@
 //! [ADR 0006]: ../../../../docs/decisions/0006-content-addressed-backups.md
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
 use super::BackupFailure;
-use super::root::BackupsRoot;
+use super::folder::{Folder, OpenError};
+use super::root::{BLOBS_DIR, BackupsRoot};
 use crate::error::{CoreError, CoreResult};
 
 /// The size of a read while hashing or copying.
@@ -90,10 +97,46 @@ pub(crate) enum Written {
     Mismatch { actual: String, size: u64 },
 }
 
+/// The open folders of a store that is ready for writing.
+#[derive(Debug)]
+pub(crate) struct OpenStore {
+    /// The root, opened following a link (the user chose it).
+    pub(crate) root: Folder,
+    /// `blobs/`, opened from the root's handle, never through a link.
+    pub(crate) blobs: Folder,
+}
+
 /// The blob store of a root.
 #[derive(Debug, Clone)]
 pub(crate) struct BlobStore {
     blobs: PathBuf,
+    /// The open folders, after [`prepare`](Self::prepare).
+    open: Option<Arc<OpenStore>>,
+}
+
+/// The name of the `<aa>/` folder of a blob.
+pub(crate) fn shard_of(sha256: &str) -> &OsStr {
+    OsStr::new(&sha256[..2])
+}
+
+/// `blobs/` of `root`, opened by handle: the root following a link, `blobs/` never through one.
+/// `Ok(None)` when either is missing. Blocking.
+///
+/// # Errors
+///
+/// [`OpenError::Link`] when `blobs/` is a link; any other error of the opens.
+pub(crate) fn open_existing(root: &BackupsRoot) -> Result<Option<OpenStore>, OpenError> {
+    let not_found = |error: &OpenError| matches!(error, OpenError::Io(e) if e.kind() == io::ErrorKind::NotFound);
+    let root = match Folder::open_path_following(&root.path) {
+        Ok(root) => root,
+        Err(error) if not_found(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match root.open_folder(OsStr::new(BLOBS_DIR)) {
+        Ok(blobs) => Ok(Some(OpenStore { root, blobs })),
+        Err(error) if not_found(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 impl BlobStore {
@@ -101,27 +144,57 @@ impl BlobStore {
     pub(crate) fn of(root: &BackupsRoot) -> Self {
         Self {
             blobs: root.blobs(),
+            open: None,
         }
     }
 
-    /// The store of `root`, ready for writing: creates the root (when missing) and `blobs/`.
-    /// Blocking.
+    /// The store of `root`, ready for writing: creates the root (when missing, by its path) and
+    /// opens it, then opens `blobs/` from its handle, never through a link, and creates it when
+    /// missing (mode `0700` on Unix). Blocking.
     ///
     /// # Errors
     ///
     /// `backups.unsafe_path` when `blobs/` is a link or no folder; `backups.write_failed` when a
-    /// folder cannot be created.
+    /// folder cannot be created or opened.
     pub(crate) fn prepare(root: &BackupsRoot) -> CoreResult<Self> {
-        let write_failed = |error: io::Error| {
+        let write_failed = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "cannot create the blob store");
             CoreError::from(BackupFailure::WriteFailed)
         };
         if !root.path.exists() {
-            create_private_folder(&root.path, true).map_err(write_failed)?;
+            create_private_folder(&root.path, true).map_err(|error| write_failed(&error))?;
         }
-        let store = Self::of(root);
-        ensure_private_folder(&store.blobs)?;
-        Ok(store)
+        let root_folder = match Folder::open_path_following(&root.path) {
+            Ok(folder) => folder,
+            Err(OpenError::WrongKind) => return Err(BackupFailure::UnsafePath.into()),
+            Err(OpenError::Link) => return Err(write_failed(&"the root is a link")),
+            Err(OpenError::Io(error)) => return Err(write_failed(&error)),
+        };
+        let blobs = root_folder
+            .create_private_folder(OsStr::new(BLOBS_DIR))
+            .map_err(|error| match error {
+                OpenError::Link | OpenError::WrongKind => {
+                    CoreError::from(BackupFailure::UnsafePath)
+                }
+                OpenError::Io(error) => write_failed(&error),
+            })?;
+        Ok(Self {
+            blobs: root.blobs(),
+            open: Some(Arc::new(OpenStore {
+                root: root_folder,
+                blobs,
+            })),
+        })
+    }
+
+    /// The open folders, after [`prepare`](Self::prepare).
+    pub(crate) fn open_folders(&self) -> Option<&OpenStore> {
+        self.open.as_deref()
+    }
+
+    /// The open folders, taken out of the store.
+    pub(crate) fn into_open(self) -> Option<Arc<OpenStore>> {
+        self.open
     }
 
     /// The path of the blob `sha256`.
@@ -129,28 +202,38 @@ impl BlobStore {
         self.blobs.join(&sha256[..2]).join(sha256)
     }
 
-    /// Writes the bytes of `source` as the blob `expected`. See the module documentation.
-    /// Blocking.
+    /// Writes the bytes of `source` as the blob `expected`. See the module documentation. The
+    /// store must come from [`prepare`](Self::prepare). Blocking.
     pub(crate) fn write(
         &self,
         expected: &str,
         source: impl Read,
         stop: &AtomicBool,
     ) -> Result<Written, CopyError> {
-        let shard = self.blobs.join(&expected[..2]);
-        ensure_private_folder(&shard)
+        let not_prepared = || CopyError::Write(io::Error::other("the blob store is not prepared"));
+        let open = self.open.as_deref().ok_or_else(not_prepared)?;
+        if !is_sha256(expected) {
+            return Err(CopyError::Write(io::Error::from(
+                io::ErrorKind::InvalidInput,
+            )));
+        }
+        let shard = open
+            .blobs
+            .create_private_folder(shard_of(expected))
             .map_err(|_| CopyError::Write(io::Error::other("the blob folder cannot be created")))?;
-        let tmp = shard.join(format!("{expected}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let file = create_new_private(&tmp).map_err(CopyError::Write)?;
+        let tmp = OsString::from(format!("{expected}.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let file = shard
+            .create_new_private_file(&tmp)
+            .map_err(CopyError::Write)?;
         let result = copy_hashing(source, &file, stop);
         let outcome = match result {
             Ok((actual, size)) if actual == expected => {
                 match file.sync_all().and_then(|()| {
                     drop(file);
-                    std::fs::rename(&tmp, self.path_of(expected))
+                    shard.rename(&tmp, OsStr::new(expected))
                 }) {
                     Ok(()) => {
-                        sync_folder(&shard);
+                        shard.sync();
                         return Ok(Written::Stored { size });
                     }
                     Err(error) => Err(CopyError::Write(error)),
@@ -159,7 +242,7 @@ impl BlobStore {
             Ok((actual, size)) => Ok(Written::Mismatch { actual, size }),
             Err(error) => Err(error),
         };
-        let _ = std::fs::remove_file(&tmp);
+        let _ = shard.remove_file(&tmp);
         outcome
     }
 
@@ -265,85 +348,4 @@ fn set_private_folder_mode(path: &Path) -> io::Result<()> {
 #[allow(clippy::unnecessary_wraps)]
 const fn set_private_folder_mode(_: &Path) -> io::Result<()> {
     Ok(())
-}
-
-/// Makes sure that `path` is a folder of the store: creates it (mode `0700`) when missing, and
-/// refuses a link or anything that is no folder.
-fn ensure_private_folder(path: &Path) -> CoreResult<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if crate::legacy::files::is_link(&metadata) || !metadata.is_dir() => {
-            Err(BackupFailure::UnsafePath.into())
-        }
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match create_private_folder(path, false) {
-                Ok(()) => Ok(()),
-                // Another worker made it in between.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    ensure_existing_folder(path)
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "cannot create a folder of the blob store");
-                    Err(BackupFailure::WriteFailed.into())
-                }
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "cannot read a folder of the blob store");
-            Err(BackupFailure::WriteFailed.into())
-        }
-    }
-}
-
-fn ensure_existing_folder(path: &Path) -> CoreResult<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if !crate::legacy::files::is_link(&metadata) && metadata.is_dir() => Ok(()),
-        _ => Err(BackupFailure::UnsafePath.into()),
-    }
-}
-
-/// Creates the new file `path` for writing: never an existing file, never through a link, mode
-/// `0600` on Unix.
-#[cfg(unix)]
-fn create_new_private(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(file)
-}
-
-#[cfg(windows)]
-fn create_new_private(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    /// `FILE_FLAG_OPEN_REPARSE_POINT`.
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn create_new_private(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-/// `fsync`s the folder `path` after a rename in it, on Unix. Best effort: the blob is already
-/// complete on disk.
-pub(crate) fn sync_folder(path: &Path) {
-    #[cfg(unix)]
-    if let Err(error) = File::open(path).and_then(|folder| folder.sync_all()) {
-        tracing::debug!(%error, "cannot fsync a folder of the blob store");
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }

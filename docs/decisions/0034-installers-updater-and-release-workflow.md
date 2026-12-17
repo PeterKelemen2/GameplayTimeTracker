@@ -1,6 +1,6 @@
 # 0034: Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17). § The release workflow is superseded by [ADR 0035](0035-m4-security-review-decisions.md).
 
 ## Context
 

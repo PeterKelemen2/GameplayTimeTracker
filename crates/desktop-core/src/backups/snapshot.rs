@@ -30,7 +30,7 @@ use super::folder::{self, Folder, OpenError};
 use super::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind};
 use super::progress::Progress;
 use super::root::BackupsRoot;
-use super::save_path::SavePathReason;
+use super::save_path::{self, SavePathContext, SavePathError};
 use super::walk::{self, Skipped, SnapshotSkipReason, SnapshotSkippedFile, Walk, WalkedFile};
 use super::{BackupConfig, BackupFailure, Backups, blocking, load_config, rejected};
 use crate::db;
@@ -272,7 +272,10 @@ fn stopped() -> CoreError {
     }
 }
 
-/// Checks the save folder ([ADR 0028] § Creating a snapshot, step 1) and opens it. Blocking.
+/// Checks the save folder ([ADR 0028] § Creating a snapshot, step 1) and opens it: the folder is
+/// no link, and the full save path check passes on its text and on its resolved form (every link
+/// in its parents resolved), against the known folders of this machine in the same form.
+/// Blocking.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 fn open_save_folder(save_path: &Path, data_folder: &Path, root: &Path) -> CoreResult<Folder> {
@@ -284,15 +287,19 @@ fn open_save_folder(save_path: &Path, data_folder: &Path, root: &Path) -> CoreRe
     if !metadata.is_dir() {
         return Err(missing());
     }
-    // The resolved form, with every link in its parents resolved, must not be or hold GTT's
-    // data folder or the backups root.
-    let resolved = std::fs::canonicalize(save_path).map_err(|_| missing())?;
-    for gtt in [data_folder, root] {
-        if let Ok(gtt) = std::fs::canonicalize(gtt)
-            && (resolved.starts_with(&gtt) || gtt.starts_with(&resolved))
-        {
-            return Err(rejected(SavePathReason::GttData));
-        }
+    let text = save_path
+        .to_str()
+        .ok_or_else(|| CoreError::from(BackupFailure::UnsafePath))?;
+    let context = SavePathContext::new(
+        super::known::from_os(),
+        data_folder.to_string_lossy().into_owned(),
+        root.to_string_lossy().into_owned(),
+    )
+    .with_resolved();
+    match save_path::check_save_path_on_disk(text, &context) {
+        Ok(()) => {}
+        Err(SavePathError::Invalid) => return Err(BackupFailure::UnsafePath.into()),
+        Err(SavePathError::Rejected(reason)) => return Err(rejected(reason)),
     }
     match Folder::open_path(save_path) {
         Ok(folder) => Ok(folder),

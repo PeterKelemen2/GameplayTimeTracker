@@ -1,15 +1,26 @@
 //! The save path check ([ADR 0028] § The save path check): one pure function that decides
-//! whether a folder may be a game's save folder. The picker, both imports and an exact restore
-//! call it.
+//! whether a folder may be a game's save folder. The picker, both imports, every snapshot and
+//! every restore call it.
 //!
-//! It compares paths as text, after it removes `.` segments, empty segments and trailing
-//! separators. A `..` segment, a relative path, and on Windows a path without a drive are refused
-//! as invalid. On Windows it ignores case. It never touches the file system: the home folder,
-//! the known folders, the data folder and the backups root come in a [`SavePathContext`], from
-//! the OS and from the core, never from the page. The tests run the Windows and the Linux rules
-//! on every platform.
+//! [`check_save_path`] compares paths as text, after it removes `.` segments, empty segments and
+//! trailing separators. A `..` segment, a relative path, and on Windows a path without a drive
+//! are refused as invalid. On Windows it ignores case, and it also refuses as invalid a segment
+//! that Windows reads as another name: one that ends in a dot or a space (`Documents.` is
+//! `Documents`, `C:\ ` is the drive root) and one that looks like an 8.3 short name (`DOCUME~1`).
+//! It never touches the file system: the home folder, the known folders, the data folder and the
+//! backups root come in a [`SavePathContext`], from the OS and from the core, never from the
+//! page. The tests run the Windows and the Linux rules on every platform.
+//!
+//! **The resolved form.** A link in a parent of the path can make a harmless text name the home
+//! folder (`<home>/.wine/dosdevices/z:/<home>`). [`check_save_path_on_disk`] therefore runs the
+//! same check on the text and, when the folder exists, on its resolved form (every link resolved,
+//! `std::fs::canonicalize`, without the `\\?\` prefix), against the known folders resolved in
+//! the same way ([`SavePathContext::with_resolved`]). The picker, both imports, every snapshot and
+//! every restore call it. A missing folder is checked as text only.
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -113,6 +124,114 @@ pub(crate) struct SavePathContext {
     pub(crate) data_folder: String,
     /// The backups root.
     pub(crate) backups_root: String,
+    /// The same folders with every link resolved, for the check of a path's resolved form
+    /// ([`check_save_path_on_disk`]). `None`: only the text is checked.
+    pub(crate) resolved: Option<Box<SavePathContext>>,
+}
+
+impl SavePathContext {
+    /// The context of the text check, without a resolved form.
+    pub(crate) const fn new(
+        known: KnownFolders,
+        data_folder: String,
+        backups_root: String,
+    ) -> Self {
+        Self {
+            known,
+            data_folder,
+            backups_root,
+            resolved: None,
+        }
+    }
+
+    /// The context with its resolved form: every folder that exists resolved. Only for the rules
+    /// of this machine; with another platform's rules (tests) nothing is resolved. Blocking.
+    #[must_use]
+    pub(crate) fn with_resolved(mut self) -> Self {
+        if self.known.platform == Platform::NATIVE {
+            let resolved = Self {
+                known: KnownFolders {
+                    platform: self.known.platform,
+                    home: self.known.home.as_deref().map(resolved_or_same),
+                    user_folders: self
+                        .known
+                        .user_folders
+                        .iter()
+                        .map(|f| resolved_or_same(f))
+                        .collect(),
+                    windows_folder: self.known.windows_folder.as_deref().map(resolved_or_same),
+                    shared_folders: self
+                        .known
+                        .shared_folders
+                        .iter()
+                        .map(|f| resolved_or_same(f))
+                        .collect(),
+                },
+                data_folder: resolved_or_same(&self.data_folder),
+                backups_root: resolved_or_same(&self.backups_root),
+                resolved: None,
+            };
+            self.resolved = Some(Box::new(resolved));
+        }
+        self
+    }
+}
+
+/// The path with the Windows verbatim prefix (`\\?\`) that `canonicalize` adds taken away, so
+/// that the check can read it (`\\?\UNC\` becomes `\\`, which the check refuses). Unchanged
+/// elsewhere.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = text.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
+}
+
+/// The resolved form of an existing `path`: every link resolved, as [`plain`] text. `Ok(None)`
+/// when it does not exist or cannot be resolved (a missing folder is checked as text only);
+/// [`SavePathError::Invalid`] when the resolved form is not Unicode. Blocking.
+pub(crate) fn resolve_existing(path: &Path) -> Result<Option<String>, SavePathError> {
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => plain(resolved)
+            .into_os_string()
+            .into_string()
+            .map(Some)
+            .map_err(|_| SavePathError::Invalid),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `path` resolved when it exists, as text; unchanged otherwise. Blocking.
+fn resolved_or_same(path: &str) -> String {
+    resolve_existing(Path::new(path))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// The save path check on the text of `path` and, when `context` has a resolved form and the
+/// folder exists, on its resolved form too ([`resolve_existing`]). The first refusal wins: the
+/// text's, then the resolved form's. Blocking.
+pub(crate) fn check_save_path_on_disk(
+    path: &str,
+    context: &SavePathContext,
+) -> Result<(), SavePathError> {
+    check_save_path(path, context)?;
+    let Some(resolved) = &context.resolved else {
+        return Ok(());
+    };
+    match resolve_existing(Path::new(path))? {
+        Some(real) => check_save_path(&real, resolved),
+        None => Ok(()),
+    }
 }
 
 /// The Linux OS folders: refused, and every folder inside them, except inside the home folder.
@@ -251,6 +370,9 @@ pub(crate) fn check_save_path(path: &str, context: &SavePathContext) -> Result<(
     let platform = known.platform;
     let fold = platform == Platform::Windows;
     let parse = |text: &str| Parts::parse(text, platform);
+    if platform == Platform::Windows && has_ambiguous_windows_segment(path) {
+        return Err(SavePathError::Invalid);
+    }
     let path = parse(path).ok_or(SavePathError::Invalid)?;
     let reject = |reason| Err(SavePathError::Rejected(reason));
 
@@ -340,6 +462,29 @@ pub(crate) fn check_save_path(path: &str, context: &SavePathContext) -> Result<(
     Ok(())
 }
 
+/// Whether a segment of the Windows path `text` is one that Windows reads as another name: it
+/// ends in a dot or a space (Windows drops them: `Documents.` is `Documents`, `C:\ ` is `C:\`),
+/// or it looks like an 8.3 short name (`DOCUME~1` can be `Documents`). `.` segments and empty
+/// ones are left to the parser, which drops them. Pure.
+pub(crate) fn has_ambiguous_windows_segment(text: &str) -> bool {
+    // The drive (`C:`) is no segment of its own here: it is the text before the first separator.
+    text.split(['\\', '/']).skip(1).any(|segment| {
+        !matches!(segment, "" | ".")
+            && (segment.ends_with(['.', ' ']) || looks_like_short_name(segment))
+    })
+}
+
+/// Whether `segment` has the shape of an 8.3 short name: a base of at most 8 characters with a
+/// `~` followed by a digit, and an extension of at most 3 characters (`PROGRA~1`, `LONGFI~2.TXT`,
+/// `AB12~1`). A long name with a `~` (`Backup~2024 copy`) cannot be a short name.
+fn looks_like_short_name(segment: &str) -> bool {
+    let (base, extension) = segment.split_once('.').unwrap_or((segment, ""));
+    let tilde_digit = base
+        .char_indices()
+        .any(|(at, c)| c == '~' && base[at + 1..].starts_with(|d: char| d.is_ascii_digit()));
+    tilde_digit && base.chars().count() <= 8 && extension.chars().count() <= 3
+}
+
 /// Whether `path` is a Wine prefix's `drive_c`, `drive_c/users`, `drive_c/users/<name>`, or one
 /// of that user's well-known folders. Wine ignores case, so this does too, on every platform.
 fn is_wine_prefix_folder(path: &Parts) -> bool {
@@ -373,6 +518,9 @@ pub(crate) fn root_or_system_folder(
     known: &KnownFolders,
 ) -> Result<Option<SavePathReason>, SavePathError> {
     let platform = known.platform;
+    if platform == Platform::Windows && has_ambiguous_windows_segment(path) {
+        return Err(SavePathError::Invalid);
+    }
     let parse = |text: &str| Parts::parse(text, platform);
     let path = parse(path).ok_or(SavePathError::Invalid)?;
     if path.is_root(platform) {

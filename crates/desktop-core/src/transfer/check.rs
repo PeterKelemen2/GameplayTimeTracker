@@ -180,7 +180,9 @@ pub fn read_limited(reader: impl Read, max: u64) -> CoreResult<Vec<u8>> {
 ///
 /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
-    use crate::legacy::files::{is_link_error, is_plain_file, open_no_follow};
+    use crate::legacy::files::{
+        is_link_error, is_plain_file, is_plain_file_handle, open_no_follow,
+    };
 
     let not_a_file = || CoreError::TransferInvalid {
         message: "The chosen item is not a regular file".to_owned(),
@@ -195,10 +197,10 @@ pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
         Err(error) if is_link_error(&error) => return Err(not_a_file()),
         Err(error) => return Err(error.into()),
     };
-    let metadata = file.metadata()?;
-    if !is_plain_file(&metadata) {
+    if !is_plain_file_handle(&file)? {
         return Err(not_a_file());
     }
+    let metadata = file.metadata()?;
     if metadata.len() > MAX_FILE_BYTES {
         return Err(CoreError::TransferTooLarge {
             max_mib: MAX_FILE_BYTES / (1024 * 1024),

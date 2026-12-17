@@ -39,8 +39,8 @@ async fn config_count(core: &Core) -> i64 {
 async fn the_first_pick_creates_the_config_and_the_next_changes_only_the_path() {
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let first = tempfile::tempdir().expect("tempdir");
-    let second = tempfile::tempdir().expect("tempdir");
+    let first = super::tempdir().expect("tempdir");
+    let second = super::tempdir().expect("tempdir");
     let mut rx = core.events().subscribe();
 
     let created = pick(&core, game, first.path()).await.expect("pick");
@@ -52,7 +52,7 @@ async fn the_first_pick_creates_the_config_and_the_next_changes_only_the_path() 
     assert_eq!(changed(&mut rx), [game]);
 
     core.backups()
-        .config_update(
+        .config_update_unconfirmed(
             game,
             serde_json::from_value(json!({ "auto_enabled": true })).expect("patch"),
         )
@@ -70,7 +70,7 @@ async fn the_first_pick_creates_the_config_and_the_next_changes_only_the_path() 
 async fn typed_path_checks_refuse_bad_text() {
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let with_control = dir.path().join("a\u{202e}b");
     for path in [
         Path::new("relative/saves").to_owned(),
@@ -95,7 +95,7 @@ async fn a_path_that_is_not_unicode_is_refused() {
 
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let path = dir.path().join(OsStr::from_bytes(b"save\xff"));
     let error = pick(&core, game, &path).await.expect_err("refused");
     assert_field(&error, "save_path");
@@ -106,7 +106,7 @@ async fn a_path_that_is_not_unicode_is_refused() {
 async fn a_picked_link_is_refused() {
     let core = core().await;
     let game = insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let target = dir.path().join("target");
     std::fs::create_dir(&target).expect("mkdir");
     let link = dir.path().join("link");
@@ -147,7 +147,7 @@ async fn the_save_path_check_runs_with_the_cores_folders() {
     }
 
     // A root the user chose counts too, even while it is missing.
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let chosen = dir.path().join("my-backups");
     sqlx::query("INSERT INTO application_settings (key, value) VALUES (?1, ?2)")
         .bind(ROOT_DIR_KEY)

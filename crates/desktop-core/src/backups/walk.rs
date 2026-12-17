@@ -5,7 +5,9 @@
 //! keeps the regular files in the scope of the globs, and skips, counts and lists (at most
 //! [`MAX_LISTED`]) links, special files, paths that break the path rules ([`super::paths`]),
 //! case clashes and folders it cannot open. Files that cannot be opened are found later, when
-//! they are read, and skipped as `unreadable` then.
+//! they are read, and skipped as `unreadable` then. A name that ends in `.gtt-restore.tmp` (the
+//! leftover of a restore that crashed, [`RESTORE_TMP_SUFFIX`]) is skipped silently: it is neither
+//! kept, nor counted, nor listed.
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 
@@ -18,6 +20,7 @@ use super::BackupFailure;
 use super::config::GlobScope;
 use super::folder::{Folder, Kind, OpenError};
 use super::paths::{case_key, check_relative_path};
+use super::restore::RESTORE_TMP_SUFFIX;
 use crate::error::{CoreError, CoreResult};
 
 /// The most files a snapshot takes: the cloud's limit for one manifest.
@@ -247,7 +250,8 @@ fn visit(
                 )?;
             }
             kind => {
-                if !scope.contains(&path) {
+                // A restore's leftover: never part of a snapshot, and not worth a line.
+                if !scope.contains(&path) || path.ends_with(RESTORE_TMP_SUFFIX) {
                     continue;
                 }
                 match kind {

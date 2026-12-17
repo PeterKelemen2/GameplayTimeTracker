@@ -62,6 +62,18 @@ pub async fn open(path: &Path) -> CoreResult<SqlitePool> {
     Ok(pool)
 }
 
+/// The system's temporary folder by its long name. On Windows `TEMP` may name it with 8.3 short
+/// names (`C:\Users\RUNNER~1\…` on CI runners), which the save path check refuses as
+/// ambiguous; the folder's resolved form has none.
+pub(crate) fn temp_folder() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if cfg!(windows) {
+        std::fs::canonicalize(&temp).map_or(temp, crate::backups::save_path::plain)
+    } else {
+        temp
+    }
+}
+
 /// Opens a new, empty database file in its own temporary folder. For tests. Does not run
 /// migrations: see [`migrate`].
 ///
@@ -73,7 +85,7 @@ pub async fn open(path: &Path) -> CoreResult<SqlitePool> {
 /// The folder lives as long as the returned [`TemporaryDatabase`].
 pub async fn open_temporary() -> CoreResult<(SqlitePool, TemporaryDatabase)> {
     let folder = TemporaryDatabase {
-        folder: std::env::temp_dir().join(format!("gtt-test-db-{}", uuid::Uuid::new_v4())),
+        folder: temp_folder().join(format!("gtt-test-db-{}", uuid::Uuid::new_v4())),
     };
     let pool = open(&folder.db_path()).await?;
     Ok((pool, folder))

@@ -15,20 +15,26 @@
 //!    blob that has no row. Every other name stays and is logged once, as a count. GC never
 //!    follows a link, and removes no folder other than an empty `blobs/<aa>/`.
 //!
+//! Both steps work through folder handles ([`super::folder::Folder`]): `blobs/` is opened from
+//! the root's handle, each `<aa>/` from the handle of `blobs/`, and each file is deleted through
+//! the handle of its folder after its type is read again there. A folder swapped for a link
+//! during GC is refused, never followed.
+//!
 //! The daily job runs retention for every game and then the full scan: first about 10 minutes
 //! after the core starts, then every 24 hours. [`Backups::stop`] stops it.
 //!
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
 use std::sync::{Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use sqlx::SqliteConnection;
 
-use super::blobs::{BlobStore, is_sha256};
+use super::blobs::{self, is_sha256};
+use super::folder::{self, Folder, Kind, OpenError};
 use super::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind};
 use super::progress::Progress;
 use super::root::BackupsRoot;
@@ -221,18 +227,24 @@ impl Backups {
         let worker = progress.clone();
         let deleted = blocking(move || {
             let progress = worker;
-            let store = BlobStore::of(&root);
+            let store = match blobs::open_existing(&root) {
+                Ok(store) => store,
+                Err(_) => {
+                    tracing::warn!(
+                        "the blob store cannot be opened; the full scan cleans up later"
+                    );
+                    None
+                }
+            };
             let mut failed = 0_u64;
+            let mut shard: Option<(String, Folder)> = None;
             for (sha256, size) in &unreferenced {
-                if is_sha256(sha256) {
-                    match std::fs::remove_file(store.path_of(sha256)) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => {
-                            failed += 1;
-                            tracing::debug!(%error, "cannot delete a blob");
-                        }
-                    }
+                if let Some(store) = &store
+                    && is_sha256(sha256)
+                    && let Err(error) = delete_blob(&store.blobs, &mut shard, sha256)
+                {
+                    failed += 1;
+                    tracing::debug!(%error, "cannot delete a blob");
                 }
                 progress.add(1, u64::try_from(*size).unwrap_or(0));
                 progress.tick();
@@ -271,7 +283,7 @@ impl Backups {
         let progress = Progress::new(self.events.clone(), None, BackupOperation::Gc);
         let scanned = {
             let progress = progress.clone();
-            blocking(move || Ok(scan_store(&root.blobs(), &rows, &progress))).await
+            blocking(move || Ok(scan_store(&root, &rows, &progress))).await
         };
         progress.finish();
         let scan = scanned?;
@@ -305,42 +317,84 @@ fn is_shard(name: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Steps 2 to 4 over `blobs` ([ADR 0029] § Garbage collection). Blocking. Reads metadata only
-/// with `symlink_metadata`, so it never follows a link.
+/// Deletes the blob file `sha256` through the handle of its `<aa>/` folder, which `shard` keeps
+/// open for the next blob of the same folder. A missing file or folder is no error; a link or
+/// anything that is no regular file is refused and stays.
+fn delete_blob(
+    blobs: &Folder,
+    shard: &mut Option<(String, Folder)>,
+    sha256: &str,
+) -> io::Result<()> {
+    let name = &sha256[..2];
+    if shard.as_ref().is_none_or(|(open, _)| open != name) {
+        *shard = None;
+        match blobs.open_folder(OsStr::new(name)) {
+            Ok(folder) => *shard = Some((name.to_owned(), folder)),
+            Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(OpenError::Link | OpenError::WrongKind) => {
+                return Err(io::Error::other("a blob folder is a link or no folder"));
+            }
+            Err(OpenError::Io(error)) => return Err(error),
+        }
+    }
+    let Some((_, folder)) = shard.as_ref() else {
+        return Ok(());
+    };
+    match folder.remove_file(OsStr::new(sha256)) {
+        Ok(()) => Ok(()),
+        Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(OpenError::Io(error)) => Err(error),
+        Err(OpenError::Link | OpenError::WrongKind) => {
+            Err(io::Error::other("a blob is a link or no regular file"))
+        }
+    }
+}
+
+/// Steps 2 to 4 over the blob store of `root` ([ADR 0029] § Garbage collection). Blocking.
+/// Works through folder handles, so it never follows a link: `blobs/` from the root's handle,
+/// each `<aa>/` from the handle of `blobs/`, and each delete through its folder's handle.
 ///
 /// [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
-fn scan_store(blobs: &Path, rows: &HashSet<String>, progress: &Progress) -> Scan {
+fn scan_store(root: &BackupsRoot, rows: &HashSet<String>, progress: &Progress) -> Scan {
     let mut scan = Scan::default();
-    match std::fs::symlink_metadata(blobs) {
-        Ok(metadata) if metadata.is_dir() && !crate::legacy::files::is_link(&metadata) => {}
-        // No store yet, or something that is no folder: nothing to scan.
-        Ok(_) => {
+    let blobs = match blobs::open_existing(root) {
+        Ok(Some(store)) => store.blobs,
+        // No store yet: nothing to scan.
+        Ok(None) => return scan,
+        // `blobs/` is a link or no folder: left alone.
+        Err(_) => {
             scan.unknown += 1;
             return scan;
         }
-        Err(_) => return scan,
-    }
-    let Ok(entries) = std::fs::read_dir(blobs) else {
+    };
+    let Ok(entries) = blobs.entries() else {
         return scan;
     };
     let mut shards = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let is_folder = std::fs::symlink_metadata(entry.path())
-            .is_ok_and(|m| m.is_dir() && !crate::legacy::files::is_link(&m));
-        match name.to_str() {
-            Some(name) if is_folder && is_shard(name) => shards.push(name.to_owned()),
+    for entry in entries {
+        match entry.name.to_str() {
+            Some(name) if entry.kind == Kind::Folder && is_shard(name) => {
+                shards.push(name.to_owned());
+            }
             _ => scan.unknown += 1,
         }
     }
     progress.set_totals(shards.len() as u64, 0);
-    let now = SystemTime::now();
+    let now = folder::mtime_ms_of(SystemTime::now());
     for shard in shards {
-        let folder = blobs.join(&shard);
-        scan_shard(&folder, &shard, rows, now, &mut scan);
-        // Only an empty folder goes; `remove_dir` refuses any other.
-        if std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none()) {
-            let _ = std::fs::remove_dir(&folder);
+        let empty = match blobs.open_folder(OsStr::new(&shard)) {
+            Ok(folder) => scan_shard(&folder, &shard, rows, now, &mut scan),
+            // Swapped for a link since the listing: never entered.
+            Err(OpenError::Link | OpenError::WrongKind) => {
+                scan.unknown += 1;
+                false
+            }
+            Err(OpenError::Io(_)) => false,
+        };
+        // Only an empty folder goes, and its handle is closed first (Windows cannot remove a
+        // folder that is open without `FILE_SHARE_DELETE`). A link is never removed.
+        if empty {
+            let _ = blobs.remove_empty_folder(OsStr::new(&shard));
         }
         progress.add(1, 0);
         progress.tick();
@@ -348,29 +402,25 @@ fn scan_store(blobs: &Path, rows: &HashSet<String>, progress: &Progress) -> Scan
     scan
 }
 
+/// Scans one `<aa>/` folder; true when it is empty afterwards. `now` is in epoch milliseconds.
 fn scan_shard(
-    folder: &Path,
+    folder: &Folder,
     shard: &str,
     rows: &HashSet<String>,
-    now: SystemTime,
+    now: i64,
     scan: &mut Scan,
-) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
+) -> bool {
+    let Ok(entries) = folder.entries() else {
+        return false;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let plain = crate::legacy::files::is_plain_file(&metadata);
-        let name = entry.file_name();
-        let delete = match name.to_str() {
-            Some(name) if plain && name.ends_with(".tmp") => metadata
-                .modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age > TMP_AGE),
+    let tmp_age = i64::try_from(TMP_AGE.as_millis()).unwrap_or(i64::MAX);
+    let mut left = 0_usize;
+    for entry in entries {
+        let plain = entry.kind == Kind::File;
+        let delete = match entry.name.to_str() {
+            Some(name) if plain && name.ends_with(".tmp") => {
+                now.saturating_sub(entry.mtime) > tmp_age
+            }
             Some(name) if plain && is_sha256(name) && name.starts_with(shard) => {
                 !rows.contains(name)
             }
@@ -379,15 +429,20 @@ fn scan_shard(
                 false
             }
         };
-        if delete {
-            match std::fs::remove_file(&path) {
-                Ok(()) => scan.deleted += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    scan.failed += 1;
-                    tracing::debug!(%error, "cannot delete a file of the blob store");
-                }
+        if !delete {
+            left += 1;
+            continue;
+        }
+        // The type is read again on the folder's handle: a link put in its place is refused.
+        match folder.remove_file(&entry.name) {
+            Ok(()) => scan.deleted += 1,
+            Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                left += 1;
+                scan.failed += 1;
+                tracing::debug!(?error, "cannot delete a file of the blob store");
             }
         }
     }
+    left == 0
 }

@@ -2,8 +2,8 @@
 //!
 //! Only these two names are opened in the folder. Each must be a regular file: on Unix the file is
 //! opened with `O_NOFOLLOW` (a symbolic link is refused, never followed) and `O_NONBLOCK` (a FIFO
-//! cannot hang the read); on Windows with `FILE_FLAG_OPEN_REPARSE_POINT`, and a handle to a
-//! reparse point (a symbolic link or a junction) is refused. The type is checked again on the open
+//! cannot hang the read); on Windows with `FILE_FLAG_OPEN_REPARSE_POINT`, and a handle to a link
+//! (a reparse point whose tag is a name surrogate: a symbolic link or a junction) is refused. The type is checked again on the open
 //! handle. At most [`MAX_FILE_BYTES`] + 1 bytes are read, so a huge file costs no more than that.
 //!
 //! The JSON import opens the file the user picked with the same helpers ([`is_plain_file`],
@@ -32,29 +32,93 @@ pub(super) enum ReadError {
     Io(io::Error),
 }
 
-/// Whether the metadata (of a path not followed, or of an open handle) is a plain regular file:
-/// not a folder, link, device or FIFO, and on Windows no reparse point.
+/// Whether the metadata of a path not followed is a plain regular file: not a folder, link,
+/// device or FIFO. On Windows a reparse point that is no link (a cloud files placeholder, a
+/// deduplicated or WOF compressed file) is a plain file; a link is a reparse point whose tag is a
+/// name surrogate ([`is_link_reparse_point`]), which the standard library reports as
+/// `is_symlink`.
 pub(crate) fn is_plain_file(metadata: &Metadata) -> bool {
-    metadata.file_type().is_file() && !is_reparse_point(metadata)
+    metadata.file_type().is_file()
 }
 
-/// Whether the metadata of a path not followed is a link: a symbolic link, or on Windows any
-/// reparse point (a junction too).
+/// Whether the metadata of a path not followed is a link: a symbolic link, or on Windows a
+/// reparse point whose tag is a name surrogate (a junction or a mount point too). Other reparse
+/// points are files and folders.
 pub(crate) fn is_link(metadata: &Metadata) -> bool {
-    metadata.file_type().is_symlink() || is_reparse_point(metadata)
+    metadata.file_type().is_symlink()
 }
 
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// The name-surrogate bit of a reparse tag (bit 29, `IsReparseTagNameSurrogate`): the reparse
+/// point names another file or folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// Whether a file with these attributes and this reparse tag is a link that the core never
+/// follows: a reparse point whose tag is a name surrogate. That is a symbolic link
+/// (`IO_REPARSE_TAG_SYMLINK`), a junction or mount point (`IO_REPARSE_TAG_MOUNT_POINT`), and any
+/// other tag with bit 29 set. Every other reparse point (cloud files placeholders
+/// `IO_REPARSE_TAG_CLOUD*`, deduplicated files, WOF compressed files, app execution aliases) is
+/// a plain file or folder. Pure: tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn is_link_reparse_point(attributes: u32, tag: u32) -> bool {
+    attributes & ATTRIBUTE_REPARSE_POINT != 0 && tag & NAME_SURROGATE != 0
+}
+
+/// The attributes and the reparse tag of an open handle, read with
+/// `GetFileInformationByHandleEx(FileAttributeTagInfo)`. The tag is 0 when the handle is no
+/// reparse point. The handle needs `FILE_READ_ATTRIBUTES` access.
 #[cfg(windows)]
-fn is_reparse_point(metadata: &Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    /// `FILE_ATTRIBUTE_REPARSE_POINT`.
-    const REPARSE_POINT: u32 = 0x400;
-    metadata.file_attributes() & REPARSE_POINT != 0
+pub(crate) fn attribute_tag(file: &File) -> io::Result<(u32, u32)> {
+    #![allow(unsafe_code)]
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = FILE_ATTRIBUTE_TAG_INFO {
+        FileAttributes: 0,
+        ReparseTag: 0,
+    };
+    // SAFETY: the handle is open for the length of the call, and `info` is a valid
+    // `FILE_ATTRIBUTE_TAG_INFO` of the size passed, which the call fills.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            u32::try_from(std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>()).unwrap_or(u32::MAX),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let tag = if info.FileAttributes & ATTRIBUTE_REPARSE_POINT != 0 {
+        info.ReparseTag
+    } else {
+        0
+    };
+    Ok((info.FileAttributes, tag))
 }
 
+/// Whether an open handle is a plain regular file: on Windows its attributes and reparse tag are
+/// read on the handle ([`attribute_tag`]), so a link is refused and other reparse points pass.
+#[cfg(windows)]
+pub(crate) fn is_plain_file_handle(file: &File) -> io::Result<bool> {
+    /// `FILE_ATTRIBUTE_DIRECTORY`.
+    const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    let (attributes, tag) = attribute_tag(file)?;
+    Ok(!is_link_reparse_point(attributes, tag) && attributes & ATTRIBUTE_DIRECTORY == 0)
+}
+
+/// Whether an open handle is a plain regular file.
 #[cfg(not(windows))]
-const fn is_reparse_point(_: &Metadata) -> bool {
-    false
+pub(crate) fn is_plain_file_handle(file: &File) -> io::Result<bool> {
+    Ok(file.metadata()?.file_type().is_file())
 }
 
 /// Opens `path` for reading without following a final link and without blocking.
@@ -117,10 +181,10 @@ pub(super) fn read_capped_in(
         Err(error) => return Err(ReadError::Io(error)),
     };
     // Checked again on the handle: a path swapped after the check above is refused here.
-    let metadata = file.metadata().map_err(ReadError::Io)?;
-    if !is_plain_file(&metadata) {
+    if !is_plain_file_handle(&file).map_err(ReadError::Io)? {
         return Err(ReadError::NotRegular);
     }
+    let metadata = file.metadata().map_err(ReadError::Io)?;
     if metadata.len() > max_bytes {
         return Err(ReadError::TooLarge);
     }

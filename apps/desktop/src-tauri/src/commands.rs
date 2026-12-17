@@ -39,8 +39,9 @@ use std::collections::BTreeMap;
 use desktop_core::Core;
 use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
 use desktop_core::backups::{
-    BackupConfig, BackupConfigPatch, BackupsRootInfo, RestoreOutcome, RestorePreview,
-    RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
+    BackupConfig, BackupConfigPatch, BackupsRootInfo, ConfigUpdateOutcome, RestoreOutcome,
+    RestorePreview, RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome,
+    SnapshotFile,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -757,14 +758,25 @@ pub(crate) async fn backups_config_set_save_path_via_picker(
 }
 
 /// Changes the globs, the triggers or the retention of a game's save backups. The save folder is
-/// not in the patch: it comes from the picker only.
+/// not in the patch: it comes from the picker only. A change that makes a retention policy
+/// stricter (it could delete more snapshots) is applied only after a native confirmation that
+/// Rust shows, with the policies and how many snapshots they delete; the approve button is
+/// **Change**. Returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when the
+/// user does not confirm or another native dialog is open: then nothing changed. Other changes
+/// need no dialog. The page cannot answer the dialog.
 #[tauri::command]
 pub(crate) async fn backups_config_update(
+    window: WebviewWindow<Wry>,
     core: State<'_, Core>,
     game_id: GameId,
     patch: BackupConfigPatch,
-) -> IpcResult<BackupConfig> {
-    ipc(core.backups().config_update(game_id, patch).await)
+) -> IpcResult<ConfigUpdateOutcome> {
+    // The confirmer takes the one native-dialog slot only when it is asked.
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core
+        .backups()
+        .config_update(game_id, patch, &confirmer)
+        .await)
 }
 
 /// Deletes a game's save backup config. Its snapshots stay.
@@ -900,7 +912,8 @@ pub(crate) async fn links_open(app: AppHandle<Wry>, link: LinkId) -> IpcResult<b
 /// Checks GitHub for a new version now ([ADR 0034]). When there is one, Rust asks in a native
 /// dialog; only **Install** downloads it (with `update-status` events), checks its signature, shuts
 /// the app down and installs it. Returns `up_to_date` (also when the latest release has no
-/// `latest.json`), `declined` (**Later**, or another native dialog or check is open),
+/// `latest.json`), `declined` (**Later**, or another native dialog or check is open, or the user
+/// declined a question less than 10 minutes ago: then nothing is asked),
 /// `installing`, or, for a deb install, `opened_releases_page`. Fails with
 /// `updates.check_failed`, `updates.install_failed`, `updates.bad_signature`, or
 /// `links.open_failed` when the releases page cannot open.

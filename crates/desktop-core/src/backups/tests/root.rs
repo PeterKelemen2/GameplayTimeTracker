@@ -45,7 +45,7 @@ async fn the_default_root_is_in_the_data_folder_and_is_not_created() {
 #[tokio::test]
 async fn a_chosen_root_is_used_while_it_exists() {
     let core = core().await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     store_root(&core, &json!(dir.path().to_str().expect("utf-8"))).await;
     let root = core.backups().root().await.expect("root");
     assert_eq!(root.path, dir.path());
@@ -97,7 +97,7 @@ async fn a_damaged_stored_root_falls_back_to_the_default() {
 async fn the_root_is_internal_state_not_a_setting() {
     let core = core().await;
     insert_game(&core, "Game").await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     store_root(&core, &json!(dir.path().to_str().expect("utf-8"))).await;
 
     let all = core.settings().get_all().await.expect("all");

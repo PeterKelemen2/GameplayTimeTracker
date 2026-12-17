@@ -9,18 +9,23 @@
 //!    open. From then on the launcher refuses to start the game ([`RestoringGames`]). It builds
 //!    the plan: the files it writes and, for an exact restore, the files it deletes, found by a
 //!    walk that follows no link ([`super::walk`]). Every stored relative path and hash is
-//!    checked here already, so a bad row never reaches the dialog. The stored save path must be
-//!    an absolute path; for an exact restore the save path check runs on the stored path and on
-//!    its resolved form (every link resolved), each against the known folders in the same form.
-//!    For every restore the resolved form may not be GTT's data folder or the backups root, or
-//!    be inside or around them.
-//! 2. **The native confirmation**, built by [`restore_confirm_request`].
-//! 3. **After an approval** the game must still not run, and the `pre_restore` snapshot is made
-//!    (none when the save folder holds no file in the scope).
+//!    checked here already, so a bad row never reaches the dialog. For every restore, exact or
+//!    not, the full save path check runs on the stored path and on its resolved form, against the
+//!    known folders in the same form. The plan opens the save folder (or, when it is missing,
+//!    its parent) by handle, never through a final link, keeps that handle to the end, and takes
+//!    the resolved form from it ([`Folder::real_path`]: `/proc/self/fd` on Linux,
+//!    `GetFinalPathNameByHandleW` on Windows; `canonicalize` elsewhere).
+//! 2. **The native confirmation**, built by [`restore_confirm_request`]. It names the resolved
+//!    folder too when it is not the stored one.
+//! 3. **After an approval** the game must still not run, and the held folder must still resolve
+//!    to the checked path: a parent renamed or swapped for a link while the dialog was open is
+//!    refused (`backups.unsafe_path`). On Windows the folder's children are then opened from
+//!    that real path. Then the `pre_restore` snapshot is made (none when the save folder holds no
+//!    file in the scope).
 //! 4. **Paths.** Every relative path is checked again, before any write.
 //! 5. **Folders** are opened one component at a time from the handle of their parent, never
-//!    through a link ([`Folder::create_folder`]). A missing save folder is created, but only the
-//!    last component: its parent must exist, and is opened without following a final link.
+//!    through a link ([`Folder::create_folder`]), starting at the handle of the plan. A missing
+//!    save folder is created, but only the last component, from its parent's handle.
 //! 6. **Files** are written to `<name>.gtt-restore.tmp` (created new, not through a link) from
 //!    the blob, hashed as they are written, `fsync`ed and renamed over `<name>`. A `<name>` that
 //!    is a link, a folder or a special file is refused (`backups.unsafe_path`). A stale `.tmp`
@@ -54,7 +59,7 @@ use super::lock::{Acquired, Admission, OperationKey, OperationKind};
 use super::paths::{case_key, check_relative_path};
 use super::progress::Progress;
 use super::root::BackupsRoot;
-use super::save_path::{self, KnownFolders, SavePathContext, SavePathError, SavePathReason};
+use super::save_path::{self, KnownFolders, SavePathContext, SavePathError};
 use super::snapshot::{Snapshot, SnapshotFile};
 use super::walk::{self, SnapshotSkipReason};
 use super::{BackupConfig, BackupFailure, Backups, blocking, known, load_config, rejected};
@@ -194,6 +199,10 @@ struct Plan {
     snapshot: Snapshot,
     game_name: String,
     save_path: String,
+    /// The save folder (or its parent when it is missing), open since the plan.
+    target: SaveTarget,
+    /// The save folder's resolved path, which the checks passed.
+    resolved: PathBuf,
     root: BackupsRoot,
     /// The files to write, in `relative_path` order.
     rows: Vec<SnapshotFile>,
@@ -206,12 +215,22 @@ struct Plan {
 }
 
 impl Plan {
+    /// The resolved path, for the dialog, when it is not the stored path (compared as the save
+    /// path check compares paths).
+    fn resolved_path_shown(&self) -> Option<String> {
+        let resolved = self.resolved.to_string_lossy();
+        let same = save_path::relation(&self.save_path, &resolved, Platform::NATIVE)
+            == Some(save_path::Relation::Same);
+        (!same).then(|| resolved.into_owned())
+    }
+
     fn confirm_info(&self) -> RestoreConfirmInfo {
         RestoreConfirmInfo {
             game_name: self.game_name.clone(),
             trigger: self.snapshot.trigger,
             created_at: self.snapshot.created_at,
             save_path: self.save_path.clone(),
+            resolved_path: self.resolved_path_shown(),
             write_count: self.rows.len() as u64,
             write_bytes: self.write_bytes,
             exact: self.exact,
@@ -242,21 +261,37 @@ pub(crate) fn check_rows(rows: &[SnapshotFile]) -> CoreResult<()> {
     Ok(())
 }
 
-/// The path with the Windows verbatim prefix (`\\?\`) that `canonicalize` adds taken away, so
-/// that the save path check can read it. Unchanged elsewhere.
-fn plain(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(text) = path.to_str() {
-            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = text.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
+/// Runs the full save path check on `path` ([ADR 0028] § The save path check): an invalid path is
+/// `backups.unsafe_path`, a refused one `backups.save_path_rejected`.
+///
+/// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+fn check_path(path: &str, context: &SavePathContext) -> CoreResult<()> {
+    match save_path::check_save_path(path, context) {
+        Ok(()) => Ok(()),
+        Err(SavePathError::Invalid) => Err(BackupFailure::UnsafePath.into()),
+        Err(SavePathError::Rejected(reason)) => Err(rejected(reason)),
+    }
+}
+
+/// The save folder that a restore writes into. The plan opens it before the dialog, and the
+/// writes after the approval go through the same handle, so a parent swapped for a link while the
+/// dialog is open cannot redirect them.
+#[derive(Debug)]
+enum SaveTarget {
+    /// The save folder exists.
+    Existing(Folder),
+    /// The save folder is missing: the handle of its parent, which must exist, and the name of
+    /// the save folder in it. Only this last component is created, after the approval.
+    Missing { parent: Folder, name: OsString },
+}
+
+impl SaveTarget {
+    /// The open folder: the save folder, or its parent when it is missing.
+    fn folder_mut(&mut self) -> &mut Folder {
+        match self {
+            Self::Existing(folder) | Self::Missing { parent: folder, .. } => folder,
         }
     }
-    path
 }
 
 /// The resolved form of the save folder: every link resolved. A missing save folder resolves
@@ -268,73 +303,83 @@ fn plain(path: PathBuf) -> PathBuf {
 fn resolve(save_path: &Path) -> CoreResult<PathBuf> {
     let missing = || CoreError::from(BackupFailure::SavePathMissing);
     match std::fs::canonicalize(save_path) {
-        Ok(resolved) => Ok(plain(resolved)),
+        Ok(resolved) => Ok(save_path::plain(resolved)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let (Some(parent), Some(name)) = (save_path.parent(), save_path.file_name()) else {
                 return Err(missing());
             };
             let parent = std::fs::canonicalize(parent).map_err(|_| missing())?;
-            Ok(plain(parent).join(name))
+            Ok(save_path::plain(parent).join(name))
         }
         Err(_) => Err(missing()),
     }
 }
 
-/// `path` resolved when it exists, as text; unchanged otherwise.
-fn resolved_text(path: &str) -> String {
-    std::fs::canonicalize(path).map_or_else(
-        |_| path.to_owned(),
-        |resolved| plain(resolved).to_string_lossy().into_owned(),
-    )
+/// The resolved path of an open folder: as the OS names its handle ([`Folder::real_path`]), or,
+/// where the OS has no such name, `canonicalize` of the path it was opened by. Blocking.
+fn real_path_of(folder: &Folder, opened_as: &Path) -> CoreResult<PathBuf> {
+    match folder.real_path() {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) | Err(_) => std::fs::canonicalize(opened_as)
+            .map(save_path::plain)
+            .map_err(|_| BackupFailure::SavePathMissing.into()),
+    }
 }
 
-/// The context with every folder resolved, to compare a resolved save path with. Blocking.
-fn resolved_context(context: &SavePathContext) -> SavePathContext {
-    SavePathContext {
-        known: KnownFolders {
-            platform: context.known.platform,
-            home: context.known.home.as_deref().map(resolved_text),
-            user_folders: context
-                .known
-                .user_folders
-                .iter()
-                .map(|f| resolved_text(f))
-                .collect(),
-            windows_folder: context.known.windows_folder.as_deref().map(resolved_text),
-            shared_folders: context
-                .known
-                .shared_folders
-                .iter()
-                .map(|f| resolved_text(f))
-                .collect(),
+/// Opens the save folder, or its parent when it is missing, never through a final link, and
+/// returns it with the save folder's resolved path. Blocking.
+///
+/// # Errors
+///
+/// `backups.save_path_missing` when neither the folder nor its parent exists;
+/// `backups.unsafe_path` when either is a link.
+fn open_target(save_path: &Path) -> CoreResult<(SaveTarget, PathBuf)> {
+    if let Some(folder) = open_existing_save_folder(save_path)? {
+        let resolved = real_path_of(&folder, save_path)?;
+        return Ok((SaveTarget::Existing(folder), resolved));
+    }
+    let missing = || CoreError::from(BackupFailure::SavePathMissing);
+    let (Some(parent_path), Some(name)) = (save_path.parent(), save_path.file_name()) else {
+        return Err(missing());
+    };
+    let parent = match Folder::open_path(parent_path) {
+        Ok(parent) => parent,
+        Err(OpenError::Link) => return Err(BackupFailure::UnsafePath.into()),
+        Err(OpenError::WrongKind | OpenError::Io(_)) => return Err(missing()),
+    };
+    let resolved = real_path_of(&parent, parent_path)?.join(name);
+    Ok((
+        SaveTarget::Missing {
+            parent,
+            name: name.to_owned(),
         },
-        data_folder: resolved_text(&context.data_folder),
-        backups_root: resolved_text(&context.backups_root),
-    }
+        resolved,
+    ))
 }
 
-/// Runs the save path check on `path`. An invalid path is `backups.unsafe_path`; a refused one
-/// `backups.save_path_rejected`, but only when `full` (an exact restore). Without `full`, only the
-/// `gtt_data` rule refuses.
-fn check_path(path: &str, context: &SavePathContext, full: bool) -> CoreResult<()> {
-    match save_path::check_save_path(path, context) {
-        Ok(()) => Ok(()),
-        Err(SavePathError::Invalid) => Err(BackupFailure::UnsafePath.into()),
-        Err(SavePathError::Rejected(reason)) if full || reason == SavePathReason::GttData => {
-            Err(rejected(reason))
-        }
-        Err(SavePathError::Rejected(_)) => Ok(()),
+/// After the dialog: the open folder of the plan must still resolve to the path that the plan
+/// checked. A parent that was renamed, or swapped for a link, while the dialog was open is
+/// refused (`backups.unsafe_path`) before anything is written. On Windows the folder is then
+/// pinned to its real path ([`Folder::pin_to_real_path`]). Blocking.
+fn check_unchanged(target: &mut SaveTarget, resolved: &Path, save_path: &Path) -> CoreResult<()> {
+    let (expected, opened_as) = match target {
+        SaveTarget::Existing(_) => (resolved.to_path_buf(), save_path.to_path_buf()),
+        SaveTarget::Missing { .. } => (
+            resolved.parent().map(Path::to_path_buf).unwrap_or_default(),
+            save_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+        ),
+    };
+    let folder = target.folder_mut();
+    if real_path_of(folder, &opened_as)? != expected {
+        tracing::warn!("the save folder moved while the restore dialog was open; nothing written");
+        return Err(BackupFailure::UnsafePath.into());
     }
-}
-
-/// Whether `resolved` is, is inside, or holds GTT's data folder or the backups root, all
-/// resolved. Blocking.
-fn touches_gtt_data(resolved: &Path, data_folder: &Path, root: &Path) -> bool {
-    [data_folder, root].into_iter().any(|gtt| {
-        std::fs::canonicalize(gtt)
-            .map(plain)
-            .is_ok_and(|gtt| resolved.starts_with(&gtt) || gtt.starts_with(resolved))
-    })
+    folder
+        .pin_to_real_path()
+        .map_err(|error| write_failed(&error))
 }
 
 /// Opens the save folder, never through a final link. `None` when it does not exist. Blocking.
@@ -345,25 +390,6 @@ fn open_existing_save_folder(save_path: &Path) -> CoreResult<Option<Folder>> {
         Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(OpenError::WrongKind | OpenError::Io(_)) => Err(BackupFailure::SavePathMissing.into()),
     }
-}
-
-/// Opens the save folder for writing, never through a final link. A missing save folder is
-/// created, only it: its parent must exist and is opened without following a final link.
-/// Blocking.
-fn open_or_create_save_folder(save_path: &Path) -> CoreResult<Folder> {
-    if let Some(folder) = open_existing_save_folder(save_path)? {
-        return Ok(folder);
-    }
-    let missing = || CoreError::from(BackupFailure::SavePathMissing);
-    let (Some(parent), Some(name)) = (save_path.parent(), save_path.file_name()) else {
-        return Err(missing());
-    };
-    let parent = match Folder::open_path(parent) {
-        Ok(parent) => parent,
-        Err(OpenError::Link) => return Err(BackupFailure::UnsafePath.into()),
-        Err(OpenError::WrongKind | OpenError::Io(_)) => return Err(missing()),
-    };
-    parent.create_folder(name).map_err(folder_error)
 }
 
 /// The error for a folder of a path that cannot be opened or created.
@@ -382,12 +408,12 @@ fn write_failed(error: &io::Error) -> CoreError {
 /// The deletes and links of an exact restore: the files in the scope that the snapshot does not
 /// hold. On Windows names compare without regard to case, as the file system does. Blocking.
 fn find_deletes(
-    save_path: &Path,
+    target: &SaveTarget,
     scope: &GlobScope,
     rows: &[SnapshotFile],
     max_files: usize,
 ) -> CoreResult<(Vec<String>, Vec<String>)> {
-    let Some(folder) = open_existing_save_folder(save_path)? else {
+    let SaveTarget::Existing(folder) = target else {
         return Ok((Vec::new(), Vec::new()));
     };
     let key = |path: &str| {
@@ -398,7 +424,7 @@ fn find_deletes(
         }
     };
     let kept: HashSet<String> = rows.iter().map(|row| key(&row.relative_path)).collect();
-    let found = match walk::walk(&folder, scope, max_files) {
+    let found = match walk::walk(folder, scope, max_files) {
         Ok(found) => found,
         Err(CoreError::Backup {
             failure: BackupFailure::NothingToBackUp,
@@ -571,6 +597,8 @@ fn split(relative_path: &str) -> (Vec<&str>, &str) {
 /// Everything the blocking part of a restore needs.
 struct WriteInput {
     save_path: PathBuf,
+    target: SaveTarget,
+    resolved: PathBuf,
     root: BackupsRoot,
     rows: Vec<SnapshotFile>,
     deletes: Vec<String>,
@@ -598,8 +626,40 @@ fn stopped() -> CoreError {
 }
 
 /// The blocking part of a restore: steps 5 to 7. See the module documentation.
-fn write_all(input: &WriteInput) -> CoreResult<WriteDone> {
-    let save_folder = open_or_create_save_folder(&input.save_path)?;
+fn write_all(mut input: WriteInput) -> CoreResult<WriteDone> {
+    check_unchanged(&mut input.target, &input.resolved, &input.save_path)?;
+    let save_folder = match input.target {
+        SaveTarget::Existing(folder) => folder,
+        // Only the last component is created, from its parent's handle.
+        SaveTarget::Missing { parent, name } => {
+            parent.create_folder(&name).map_err(folder_error)?
+        }
+    };
+    let input = WriteRest {
+        root: input.root,
+        rows: input.rows,
+        deletes: input.deletes,
+        stop: input.stop,
+        progress: input.progress,
+        #[cfg(test)]
+        before_write: input.before_write,
+    };
+    write_into(&save_folder, &input)
+}
+
+/// What [`write_into`] needs besides the save folder.
+struct WriteRest {
+    root: BackupsRoot,
+    rows: Vec<SnapshotFile>,
+    deletes: Vec<String>,
+    stop: Arc<AtomicBool>,
+    progress: Progress,
+    #[cfg(test)]
+    before_write: Option<BeforeWrite>,
+}
+
+/// Steps 6 and 7 into the open save folder.
+fn write_into(save_folder: &Folder, input: &WriteRest) -> CoreResult<WriteDone> {
     let store = BlobStore::of(&input.root);
     let mut done = WriteDone::default();
     let mut chain = FolderChain::default();
@@ -613,7 +673,7 @@ fn write_all(input: &WriteInput) -> CoreResult<WriteDone> {
         }
         let (folders, name) = split(&row.relative_path);
         let folder = chain
-            .open(&save_folder, &folders, true)
+            .open(save_folder, &folders, true)
             .map_err(folder_error)?
             .ok_or_else(|| CoreError::from(BackupFailure::WriteFailed))?;
         write_file(folder, name, &store, row)?;
@@ -631,7 +691,7 @@ fn write_all(input: &WriteInput) -> CoreResult<WriteDone> {
             continue;
         }
         let (folders, name) = split(path);
-        let folder = match chain.open(&save_folder, &folders, false) {
+        let folder = match chain.open(save_folder, &folders, false) {
             Ok(Some(folder)) => folder,
             // Gone since the plan.
             Ok(None) => continue,
@@ -787,32 +847,37 @@ impl Backups {
         };
         check_rows(&rows)?;
         let root = self.root().await?;
-        let context = SavePathContext {
+        let context = SavePathContext::new(
             known,
-            data_folder: self.data_folder.to_string_lossy().into_owned(),
-            backups_root: root.path.to_string_lossy().into_owned(),
-        };
-        // The stored path: an absolute path always; for an exact restore the full check.
-        check_path(&config.save_path, &context, exact)?;
+            self.data_folder.to_string_lossy().into_owned(),
+            root.path.to_string_lossy().into_owned(),
+        );
         let scope = config.scope(Platform::NATIVE)?;
         let save_path = PathBuf::from(&config.save_path);
-        let data_folder = self.data_folder.clone();
-        let root_path = root.path.clone();
+        let stored = config.save_path.clone();
         let max_files = self.max_files.load(Ordering::Relaxed);
-        let (rows, deletes, links) = blocking(move || {
+        let (rows, deletes, links, target, resolved) = blocking(move || {
+            // The full check on the stored path, and on the resolved path of the folder that the
+            // plan opens and keeps, against the known folders in the same form.
+            check_path(&stored, &context)?;
+            let context = context.with_resolved();
             let resolved = resolve(&save_path)?;
-            if touches_gtt_data(&resolved, &data_folder, &root_path) {
-                return Err(rejected(SavePathReason::GttData));
-            }
-            if !exact {
-                return Ok((rows, Vec::new(), Vec::new()));
-            }
             let text = resolved
                 .to_str()
                 .ok_or_else(|| CoreError::from(BackupFailure::UnsafePath))?;
-            check_path(text, &resolved_context(&context), true)?;
-            let (deletes, links) = find_deletes(&save_path, &scope, &rows, max_files)?;
-            Ok((rows, deletes, links))
+            check_path(text, context.resolved.as_deref().unwrap_or(&context))?;
+            // The folder that the plan keeps open must be the one that was checked.
+            let (target, opened) = open_target(&save_path)?;
+            if opened != resolved {
+                tracing::warn!("the save folder moved while the restore was planned");
+                return Err(BackupFailure::UnsafePath.into());
+            }
+            let (deletes, links) = if exact {
+                find_deletes(&target, &scope, &rows, max_files)?
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Ok((rows, deletes, links, target, resolved))
         })
         .await?;
         let write_bytes = rows
@@ -823,6 +888,8 @@ impl Backups {
             snapshot,
             game_name,
             save_path: config.save_path,
+            target,
+            resolved,
             root,
             rows,
             write_bytes,
@@ -927,12 +994,33 @@ impl Backups {
             return Ok(RestoreOutcome::Declined);
         }
         self.refuse_running(game_id).await?;
+        // The save folder must still resolve to the folder that the dialog named, before even
+        // the `pre_restore` snapshot reads it.
+        let Plan {
+            save_path,
+            mut target,
+            resolved,
+            root,
+            rows,
+            write_bytes,
+            deletes,
+            links,
+            ..
+        } = plan;
+        let (target, resolved) = {
+            let save_path = PathBuf::from(&save_path);
+            blocking(move || {
+                check_unchanged(&mut target, &resolved, &save_path)?;
+                Ok((target, resolved))
+            })
+            .await?
+        };
         let pre_restore = self
             .snapshot_pre_restore(&guard, game_id)
             .await?
             .map(|created| created.snapshot.id);
         let undo = |error| with_undo(error, pre_restore);
-        check_rows(&plan.rows).map_err(undo)?;
+        check_rows(&rows).map_err(undo)?;
 
         // Only the files that the `pre_restore` snapshot holds are deleted.
         let held: HashSet<String> = match pre_restore {
@@ -950,17 +1038,17 @@ impl Backups {
             }
             None => HashSet::new(),
         };
-        let (deletes, not_deleted): (Vec<String>, Vec<String>) = plan
-            .deletes
-            .into_iter()
-            .partition(|path| held.contains(path));
+        let (deletes, not_deleted): (Vec<String>, Vec<String>) =
+            deletes.into_iter().partition(|path| held.contains(path));
 
         let progress = Progress::new(self.events.clone(), Some(game_id), BackupOperation::Restore);
-        progress.set_totals(plan.rows.len() as u64, plan.write_bytes);
+        progress.set_totals(rows.len() as u64, write_bytes);
         let input = WriteInput {
-            save_path: PathBuf::from(&plan.save_path),
-            root: plan.root,
-            rows: plan.rows,
+            save_path: PathBuf::from(&save_path),
+            target,
+            resolved,
+            root,
+            rows,
             deletes,
             stop: Arc::clone(&self.stop),
             progress: progress.clone(),
@@ -972,10 +1060,10 @@ impl Backups {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
         };
-        let result = blocking(move || Ok(write_all(&input))).await;
+        let result = blocking(move || Ok(write_all(input))).await;
         progress.finish();
         let done = result.and_then(|done| done).map_err(undo)?;
-        let mut links_left = plan.links;
+        let mut links_left = links;
         for link in done.links {
             if !links_left.contains(&link) {
                 links_left.push(link);

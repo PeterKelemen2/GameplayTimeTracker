@@ -2,7 +2,9 @@
 // The settings of a game's save backups (ADR 0028 § The config, ADR 0029): the auto trigger, the globs and the two
 // retention policies. One **Save settings** button sends what changed (`backups_config_update`, where a field that is
 // left out stays as it is). The page checks the numbers first, so a message names the field. The core decides, and
-// it is the one that checks the globs: its message is shown under the box.
+// it is the one that checks the globs: its message is shown under the box. A retention that keeps fewer snapshots
+// is asked about in a native dialog that Rust shows; when the user says no there, the answer is `declined`, nothing
+// is stored, and the form keeps the values the user typed.
 import { nextTick, reactive, ref, toRaw, useId, watch } from 'vue'
 import { commands } from '../bindings'
 import { toIpcError, unwrap, type IpcError } from '../ipc'
@@ -55,6 +57,14 @@ watch(
 const problems = ref<Problems>({})
 const formError = ref<string | null>(null)
 const saved = ref(false)
+/** The user said no to the native question about a stricter retention: nothing was stored. */
+const declined = ref(false)
+
+/** An edit hides the line about the last save. */
+function clearStatus(): void {
+  saved.value = false
+  declined.value = false
+}
 const saving = ref(false)
 const saveButton = ref<HTMLButtonElement | null>(null)
 
@@ -80,6 +90,7 @@ async function save(): Promise<void> {
   problems.value = {}
   formError.value = null
   saved.value = false
+  declined.value = false
   const { patch, problems: found } = buildPatch(props.config, draft)
   if (Object.keys(found).length > 0) {
     problems.value = found
@@ -93,12 +104,17 @@ async function save(): Promise<void> {
   }
   saving.value = true
   try {
-    const config = await props.backups.track(() =>
+    const outcome = await props.backups.track(() =>
       unwrap(commands.backupsConfigUpdate(props.gameId, patch)),
     )
-    props.backups.setConfig(config)
-    show(config)
-    saved.value = true
+    if (outcome.outcome === 'declined') {
+      // The draft stays as the user typed it, so a second Save asks again.
+      declined.value = true
+    } else {
+      props.backups.setConfig(outcome.config)
+      show(outcome.config)
+      saved.value = true
+    }
   } catch (thrown) {
     const error = toIpcError(thrown)
     showCoreError(error)
@@ -118,8 +134,8 @@ async function save(): Promise<void> {
     ref="formElement"
     class="form"
     novalidate
-    @input="saved = false"
-    @change="saved = false"
+    @input="clearStatus"
+    @change="clearStatus"
     @submit.prevent="save"
   >
     <label class="check">
@@ -228,6 +244,9 @@ async function save(): Promise<void> {
     <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
     <div role="status">
       <p v-if="saved" class="notice">The settings are saved.</p>
+      <p v-else-if="declined" class="field__hint">
+        Nothing was changed. The values above are not saved yet.
+      </p>
     </div>
     <div class="form-actions">
       <button ref="saveButton" type="submit" class="btn" :disabled="saving || backups.busy">

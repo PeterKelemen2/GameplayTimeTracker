@@ -136,6 +136,9 @@ export function systemDark() {
   }
 }
 
+/** What `backups_config_update` returns when it stored the change. */
+export const updated = <T>(config: T) => ({ outcome: 'updated' as const, config })
+
 export const fail = (code: string, message = code, details?: unknown) => ({
   status: 'error' as const,
   error: { code, message, ...(details === undefined ? {} : { details }) },

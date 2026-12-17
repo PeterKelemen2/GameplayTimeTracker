@@ -43,7 +43,7 @@ fn sha(content: &[u8]) -> String {
 
 /// A game with a snapshot of two files.
 async fn game_with_snapshot(core: &Core) -> (GameId, tempfile::TempDir) {
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     let game = insert_game(core, "Game").await;
     pick(core, game, saves.path()).await.expect("pick");
     std::fs::write(saves.path().join("a.sav"), b"alpha").expect("write");
@@ -91,7 +91,7 @@ async fn a_move_copies_every_blob_and_switches_the_root() {
     let core = core().await;
     let (game, saves) = game_with_snapshot(&core).await;
     let old = core.backups().root().await.expect("root");
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     let mut rx = core.events().subscribe();
     let answer = Answer::new(Confirmation::Approved);
     let outcome = core
@@ -160,7 +160,7 @@ async fn a_declined_move_changes_nothing() {
     let core = core().await;
     game_with_snapshot(&core).await;
     let old = core.backups().root().await.expect("root");
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     let outcome = core
         .backups()
         .root_change_with(
@@ -189,7 +189,7 @@ async fn a_damaged_blob_stops_the_move_and_the_copies_are_deleted() {
         std::fs::set_permissions(&damaged, std::fs::Permissions::from_mode(0o600)).expect("mode");
     }
     std::fs::write(&damaged, b"not beta").expect("damage");
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     let error = change(&core, target.path()).await.expect_err("damaged");
     assert_eq!(error.code(), "backups.move_failed");
     match &error {
@@ -215,7 +215,7 @@ async fn a_damaged_blob_stops_the_move_and_the_copies_are_deleted() {
 async fn a_target_with_a_blob_store_is_refused() {
     let core = core().await;
     game_with_snapshot(&core).await;
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     std::fs::create_dir(target.path().join("blobs")).expect("mkdir");
     std::fs::write(target.path().join("blobs").join("x"), b"x").expect("write");
     let error = change(&core, target.path()).await.expect_err("refused");
@@ -248,7 +248,7 @@ async fn a_target_inside_or_around_the_current_root_is_refused() {
 async fn a_target_inside_the_data_folder_is_refused() {
     let core = core().await;
     game_with_snapshot(&core).await;
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     change(&core, target.path()).await.expect("move away");
     let other = core.backups().data_folder().join("other");
     std::fs::create_dir(&other).expect("mkdir");
@@ -259,7 +259,7 @@ async fn a_target_inside_the_data_folder_is_refused() {
 #[tokio::test]
 async fn a_target_around_or_inside_a_save_folder_is_refused() {
     let core = core().await;
-    let parent = tempfile::tempdir().expect("tempdir");
+    let parent = super::tempdir().expect("tempdir");
     let saves = parent.path().join("saves");
     std::fs::create_dir(&saves).expect("mkdir");
     let game = insert_game(&core, "Game").await;
@@ -280,7 +280,7 @@ async fn a_root_or_a_missing_folder_is_refused() {
     let root = if cfg!(windows) { r"C:\" } else { "/" };
     let error = change(&core, Path::new(root)).await.expect_err("root");
     assert_eq!(rejected_reason(&error), "root");
-    let gone = tempfile::tempdir().expect("tempdir").path().join("gone");
+    let gone = super::tempdir().expect("tempdir").path().join("gone");
     let error = change(&core, &gone).await.expect_err("missing");
     assert_eq!(rejected_reason(&error), "not_folder");
     let error = change(&core, Path::new("relative"))
@@ -293,8 +293,8 @@ async fn a_root_or_a_missing_folder_is_refused() {
 #[tokio::test]
 async fn a_linked_target_is_refused() {
     let core = core().await;
-    let real = tempfile::tempdir().expect("tempdir");
-    let links = tempfile::tempdir().expect("tempdir");
+    let real = super::tempdir().expect("tempdir");
+    let links = super::tempdir().expect("tempdir");
     let link = links.path().join("link");
     std::os::unix::fs::symlink(real.path(), &link).expect("symlink");
     let error = change(&core, &link).await.expect_err("link");
@@ -306,7 +306,7 @@ async fn moving_back_to_the_default_root_removes_the_row() {
     let core = core().await;
     let (game, _saves) = game_with_snapshot(&core).await;
     let default = core.backups().root().await.expect("root").path;
-    let target = tempfile::tempdir().expect("tempdir");
+    let target = super::tempdir().expect("tempdir");
     change(&core, target.path()).await.expect("move away");
     assert!(stored_root(&core).await.is_some());
 
@@ -322,4 +322,41 @@ async fn moving_back_to_the_default_root_removes_the_row() {
     // Every snapshot still has its blobs.
     let files = core.backups().snapshots_list(game).await.expect("list");
     assert_eq!(files.len(), 1);
+}
+
+/// The clean-up of the old root deletes through folder handles: a `<aa>/` folder swapped for a
+/// link is never entered, and the file of that name outside stays.
+#[cfg(unix)]
+#[test]
+fn the_old_store_is_never_deleted_through_a_link() {
+    let old = super::tempdir().expect("tempdir");
+    let outside = super::tempdir().expect("tempdir");
+    let linked = sha(b"linked");
+    let plain = sha(b"plain");
+    let blobs = old.path().join("blobs");
+    std::fs::create_dir_all(blobs.join(&plain[..2])).expect("mkdir");
+    std::fs::write(blobs.join(&plain[..2]).join(&plain), b"plain").expect("write");
+    std::fs::write(outside.path().join(&linked), b"outside").expect("write");
+    if !blobs.join(&linked[..2]).exists() {
+        std::os::unix::fs::symlink(outside.path(), blobs.join(&linked[..2])).expect("symlink");
+    }
+    let root = crate::backups::BackupsRoot {
+        path: old.path().to_path_buf(),
+        is_default: false,
+    };
+    let left =
+        crate::backups::root_move::delete_old(&root, &[(linked.clone(), 6), (plain.clone(), 5)]);
+    assert_eq!(left, 1, "the linked blob is left behind");
+    assert_eq!(
+        std::fs::read(outside.path().join(&linked)).expect("read"),
+        b"outside"
+    );
+    assert!(
+        !blobs.join(&plain[..2]).exists(),
+        "the plain blob and its folder go"
+    );
+    assert!(
+        std::fs::symlink_metadata(blobs.join(&linked[..2])).is_ok(),
+        "the link stays"
+    );
 }

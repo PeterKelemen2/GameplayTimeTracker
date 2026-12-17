@@ -14,8 +14,12 @@
 //!   ([`crate::picker::begin`]). Its text comes from [`question`]: the version only when it parses
 //!   as a semantic version greater than the running one, never the release notes. When the slot is
 //!   busy, nothing is asked: `declined`.
-//! - **A deb install** cannot update itself ([`install_kind`]): the question offers the releases
-//!   page, opened through [`crate::links::open`].
+//! - **A deb install** cannot update itself ([`install_kind`], from the bundle type compiled into
+//!   the binary, as the plugin reads it): the question offers the releases page, opened through
+//!   [`crate::links::open`].
+//! - **Nuisance limit.** After a question that the user did not approve (**Later**, or closed), a
+//!   check that the page starts asks nothing for [`QUIET_AFTER_DECLINE`] and returns `declined`
+//!   ([`QuestionLimiter`]). The check at start is not limited.
 //! - **Installing.** The package downloads while the app runs, with `update-status` events, and
 //!   the plugin checks its signature ([`classify_install_error`]). Then the shell waits for the
 //!   backups root lock (a running restore or root move ends first), runs the graceful shutdown of
@@ -26,13 +30,14 @@
 //!
 //! [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
 
-use std::ffi::OsStr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use desktop_core::error::ErrorPayload;
 use desktop_core::{Core, settings};
 use serde::{Deserialize, Serialize};
+use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -52,6 +57,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The shortest time between two `downloading` events. The last chunk always sends one.
 const PROGRESS_GAP: Duration = Duration::from_millis(250);
+
+/// How long a page-started check asks nothing after a question that the user did not approve.
+pub(crate) const QUIET_AFTER_DECLINE: Duration = Duration::from_secs(10 * 60);
 
 /// The dialog title.
 const TITLE: &str = "Update available";
@@ -121,6 +129,37 @@ fn begin_run() -> Option<RunGuard> {
     (!RUNNING.swap(true, Ordering::AcqRel)).then_some(RunGuard)
 }
 
+/// The nuisance limit of page-started checks: after a question that the user did not approve,
+/// no new question for [`QUIET_AFTER_DECLINE`]. Pure: the caller gives the time. In memory; it
+/// starts empty with the app.
+#[derive(Debug, Default)]
+pub(crate) struct QuestionLimiter {
+    /// When the user last left a question without approving it.
+    declined_at: Option<Instant>,
+}
+
+impl QuestionLimiter {
+    /// Whether a check that the page started may ask at `now`.
+    pub(crate) fn may_ask(&self, now: Instant) -> bool {
+        self.declined_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= QUIET_AFTER_DECLINE)
+    }
+
+    /// Records a question that the user did not approve at `now`.
+    pub(crate) const fn declined(&mut self, now: Instant) {
+        self.declined_at = Some(now);
+    }
+}
+
+/// The limiter of [`run`].
+static LIMITER: Mutex<QuestionLimiter> = Mutex::new(QuestionLimiter { declined_at: None });
+
+fn limiter() -> std::sync::MutexGuard<'static, QuestionLimiter> {
+    LIMITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The plugin, registered in `lib.rs`. It reads `plugins.updater` of `tauri.conf.json`: the
 /// endpoint, the public key, `requireSignedVersion` and the Windows install mode.
 pub(crate) fn plugin() -> tauri::plugin::TauriPlugin<Wry, tauri_plugin_updater::Config> {
@@ -172,13 +211,14 @@ async fn run(app: &AppHandle<Wry>, trigger: Trigger) -> Result<UpdateCheckOutcom
         tracing::debug!("an update check already runs");
         return Ok(UpdateCheckOutcome::Declined);
     };
+    if trigger == Trigger::User && !limiter().may_ask(Instant::now()) {
+        tracing::debug!("the last update question was declined a moment ago; not asking again");
+        return Ok(UpdateCheckOutcome::Declined);
+    }
     let Some(update) = fetch(app).await? else {
         return Ok(UpdateCheckOutcome::UpToDate);
     };
-    let kind = install_kind(
-        cfg!(target_os = "linux"),
-        std::env::var_os("APPIMAGE").as_deref(),
-    );
+    let kind = install_kind(tauri::utils::platform::bundle_type().as_ref());
     let Some(slot) = crate::picker::begin() else {
         tracing::debug!(
             ?trigger,
@@ -200,6 +240,7 @@ async fn run(app: &AppHandle<Wry>, trigger: Trigger) -> Result<UpdateCheckOutcom
     drop(slot);
     if !approved {
         tracing::info!("the user did not approve the update");
+        limiter().declined(Instant::now());
         return Ok(UpdateCheckOutcome::Declined);
     }
     match kind {
@@ -370,20 +411,20 @@ async fn ask(app: &AppHandle<Wry>, text: &Question) -> bool {
 /// How this copy of the app can be updated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstallKind {
-    /// The NSIS install on Windows, or an AppImage on Linux: the updater replaces it.
+    /// The NSIS (or MSI) install on Windows, or an AppImage on Linux: the updater replaces it.
     SelfUpdate,
-    /// Linux without `$APPIMAGE`: the app runs from a package (deb), which only the package
-    /// manager may replace.
+    /// A deb (or another package), or a binary of no known bundle (a development build): only
+    /// the package manager or the user may replace it.
     Package,
 }
 
-/// [`InstallKind`] from the platform and the value of `$APPIMAGE` (set by the AppImage runtime).
-/// An empty value counts as unset.
-pub(crate) fn install_kind(linux: bool, appimage: Option<&OsStr>) -> InstallKind {
-    if linux && appimage.is_none_or(OsStr::is_empty) {
-        InstallKind::Package
-    } else {
-        InstallKind::SelfUpdate
+/// [`InstallKind`] from the bundle type compiled into the binary
+/// (`tauri::utils::platform::bundle_type()`, which the updater plugin reads too). An environment
+/// variable such as `$APPIMAGE` can be set by anyone, so it decides nothing.
+pub(crate) const fn install_kind(bundle: Option<&BundleType>) -> InstallKind {
+    match bundle {
+        Some(BundleType::AppImage | BundleType::Nsis | BundleType::Msi) => InstallKind::SelfUpdate,
+        _ => InstallKind::Package,
     }
 }
 
@@ -535,8 +576,6 @@ fn error(code: &str, message: &str) -> ErrorPayload {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use tauri_plugin_updater::Error;
 
     use super::*;
@@ -654,19 +693,43 @@ mod tests {
     }
 
     #[test]
-    fn linux_without_appimage_is_a_package_install() {
-        let appimage = OsString::from("/opt/apps/Gameplay_Time_Tracker.AppImage");
-        assert_eq!(install_kind(true, None), InstallKind::Package);
-        assert_eq!(
-            install_kind(true, Some(OsStr::new(""))),
-            InstallKind::Package
-        );
-        assert_eq!(install_kind(true, Some(&appimage)), InstallKind::SelfUpdate);
-        assert_eq!(install_kind(false, None), InstallKind::SelfUpdate);
-        assert_eq!(
-            install_kind(false, Some(&appimage)),
-            InstallKind::SelfUpdate
-        );
+    fn the_compiled_bundle_type_decides_the_install_kind() {
+        for bundle in [BundleType::AppImage, BundleType::Nsis, BundleType::Msi] {
+            assert_eq!(
+                install_kind(Some(&bundle)),
+                InstallKind::SelfUpdate,
+                "{bundle:?}"
+            );
+        }
+        for bundle in [
+            Some(BundleType::Deb),
+            Some(BundleType::Rpm),
+            Some(BundleType::Pacman),
+            None,
+        ] {
+            assert_eq!(
+                install_kind(bundle.as_ref()),
+                InstallKind::Package,
+                "{bundle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_declined_question_quiets_page_checks_for_ten_minutes() {
+        let start = Instant::now();
+        let mut limiter = QuestionLimiter::default();
+        assert!(limiter.may_ask(start), "nothing declined yet");
+        limiter.declined(start);
+        assert!(!limiter.may_ask(start));
+        assert!(!limiter.may_ask(start + Duration::from_secs(9 * 60 + 59)));
+        assert!(limiter.may_ask(start + QUIET_AFTER_DECLINE));
+        assert!(limiter.may_ask(start + Duration::from_secs(3600)));
+        // A new decline starts the quiet time again.
+        limiter.declined(start + Duration::from_secs(3600));
+        assert!(!limiter.may_ask(start + Duration::from_secs(3600 + 60)));
+        // A clock that goes back counts as no time passed.
+        assert!(!limiter.may_ask(start));
     }
 
     #[test]

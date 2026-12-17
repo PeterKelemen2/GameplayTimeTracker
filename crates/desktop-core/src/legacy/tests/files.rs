@@ -231,3 +231,45 @@ async fn deleting_the_shortcut_checks_it_again() {
     // Gone now: the second call fails and deletes nothing.
     assert!(delete_old_startup_shortcut(shortcut).await.is_err());
 }
+
+/// Only a reparse point whose tag is a name surrogate (bit 29) is a link. The tags are the
+/// values of `winnt.h`.
+#[test]
+fn only_name_surrogate_reparse_points_are_links() {
+    use crate::legacy::files::is_link_reparse_point;
+    const REPARSE_POINT: u32 = 0x400;
+    const DIRECTORY: u32 = 0x10;
+    for (name, tag) in [
+        ("IO_REPARSE_TAG_SYMLINK", 0xA000_000C_u32),
+        ("IO_REPARSE_TAG_MOUNT_POINT (junction)", 0xA000_0003),
+        ("IO_REPARSE_TAG_LX_SYMLINK", 0xA000_001D),
+        ("a name surrogate of a future driver", 0x2000_1234),
+    ] {
+        assert!(is_link_reparse_point(REPARSE_POINT, tag), "{name}");
+        assert!(
+            is_link_reparse_point(REPARSE_POINT | DIRECTORY, tag),
+            "{name}"
+        );
+    }
+    for (name, tag) in [
+        (
+            "IO_REPARSE_TAG_CLOUD (OneDrive placeholder)",
+            0x9000_001A_u32,
+        ),
+        ("IO_REPARSE_TAG_CLOUD_3", 0x9000_301A),
+        ("IO_REPARSE_TAG_CLOUD_F", 0x9000_F01A),
+        ("IO_REPARSE_TAG_DEDUP", 0x8000_0013),
+        ("IO_REPARSE_TAG_WOF", 0x8000_0017),
+        ("IO_REPARSE_TAG_APPEXECLINK", 0x8000_001B),
+        ("IO_REPARSE_TAG_PROJFS", 0x9000_001C),
+    ] {
+        assert!(!is_link_reparse_point(REPARSE_POINT, tag), "{name}");
+        assert!(
+            !is_link_reparse_point(REPARSE_POINT | DIRECTORY, tag),
+            "{name}"
+        );
+    }
+    // No reparse point: never a link, whatever the tag field holds.
+    assert!(!is_link_reparse_point(DIRECTORY, 0xA000_000C));
+    assert!(!is_link_reparse_point(0, 0));
+}

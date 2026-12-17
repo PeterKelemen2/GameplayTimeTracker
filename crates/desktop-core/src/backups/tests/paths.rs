@@ -18,7 +18,7 @@ fn plain_paths_pass() {
         "con-fig.txt",
         "CONSOLE",
         "COM10",
-        "LPT0.txt",
+        "LPT00.txt",
         "comma.txt",
         "nul_file",
         "auxiliary",
@@ -124,6 +124,31 @@ fn device_names_are_refused_with_or_without_an_extension_in_any_case() {
     }
     refused("CON.txt", PathRule::DeviceName);
     refused("saves/nul", PathRule::DeviceName);
+}
+
+/// Microsoft lists COM0 and LPT0 as reserved; cloud.md does not. The desktop refuses them.
+#[test]
+fn com0_and_lpt0_are_device_names_on_the_desktop() {
+    for name in ["COM0", "com0.sav", "LPT0", "lpt0.txt", "saves/LPT0/x"] {
+        refused(name, PathRule::DeviceName);
+    }
+}
+
+/// Windows cannot store `< > " | ? *` in a name: a snapshot made on Linux could not restore.
+#[test]
+fn characters_that_windows_cannot_store_are_refused() {
+    for name in [
+        "a<b",
+        "a>b",
+        "say \"hi\"",
+        "a|b",
+        "what?",
+        "*.sav",
+        "saves/x?/y",
+    ] {
+        refused(name, PathRule::ReservedCharacter);
+    }
+    assert_eq!(check_relative_path("a&b (1)[2]{3}#'!%.sav"), Ok(()));
 }
 
 #[test]

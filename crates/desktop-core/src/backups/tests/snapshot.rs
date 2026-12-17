@@ -27,7 +27,7 @@ async fn game_with(core: &Core, folder: &Path, patch: serde_json::Value) -> Game
     let game = insert_game(core, "Game").await;
     pick(core, game, folder).await.expect("pick");
     core.backups()
-        .config_update(game, serde_json::from_value(patch).expect("patch"))
+        .config_update_unconfirmed(game, serde_json::from_value(patch).expect("patch"))
         .await
         .expect("update");
     game
@@ -106,7 +106,7 @@ async fn root_of(core: &Core) -> std::path::PathBuf {
 #[tokio::test]
 async fn a_manual_snapshot_stores_every_file_once() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "slot1.sav", b"one");
     write(saves.path(), "slot2.sav", b"one");
     write(saves.path(), "sub/deep/slot3.sav", b"three");
@@ -142,7 +142,7 @@ async fn a_manual_snapshot_stores_every_file_once() {
 #[tokio::test]
 async fn notes_are_checked() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     for note in ["x".repeat(201), "a\nb".to_owned(), "a\u{202e}b".to_owned()] {
@@ -178,7 +178,7 @@ async fn failures_before_the_walk() {
         .expect_err("no config");
     assert_eq!(error.code(), "backups.no_config");
 
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     let missing = saves.path().join("gone");
     std::fs::create_dir(&missing).expect("mkdir");
     pick(&core, game, &missing).await.expect("pick");
@@ -203,12 +203,12 @@ async fn failures_before_the_walk() {
 #[tokio::test]
 async fn a_save_folder_that_became_a_link_is_refused() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     let folder = saves.path().join("saves");
     std::fs::create_dir(&folder).expect("mkdir");
     write(&folder, "a.sav", b"a");
     let game = game_with(&core, &folder, json!({})).await;
-    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let elsewhere = super::tempdir().expect("tempdir");
     write(elsewhere.path(), "a.sav", b"a");
     std::fs::remove_dir_all(&folder).expect("rm");
     std::os::unix::fs::symlink(elsewhere.path(), &folder).expect("symlink");
@@ -225,7 +225,7 @@ async fn a_save_folder_that_became_a_link_is_refused() {
 async fn a_link_above_the_save_folder_cannot_reach_the_data_folder() {
     let core = core().await;
     let data = core.backups().data_folder().to_path_buf();
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     let parent = saves.path().join("parent");
     std::fs::create_dir(&parent).expect("mkdir");
     std::fs::create_dir(parent.join("inner")).expect("mkdir");
@@ -247,8 +247,8 @@ async fn a_link_above_the_save_folder_cannot_reach_the_data_folder() {
 #[tokio::test]
 async fn links_and_special_files_are_skipped_and_listed() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
-    let outside = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
+    let outside = super::tempdir().expect("tempdir");
     write(outside.path(), "secret.txt", b"secret");
     write(saves.path(), "real.sav", b"real");
     write(saves.path(), "folder/inside.sav", b"inside");
@@ -294,7 +294,7 @@ async fn links_and_special_files_are_skipped_and_listed() {
 #[tokio::test]
 async fn names_that_windows_cannot_store_are_skipped() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     for name in [
         "a:b",
         "CON.txt",
@@ -303,6 +303,13 @@ async fn names_that_windows_cannot_store_are_skipped() {
         "ok.sav",
         "back\\slash",
         "bad:dir/f.sav",
+        "COM0.sav",
+        "lpt0",
+        "what?.sav",
+        "a<b>",
+        "pipe|name",
+        "star*",
+        "say\"hi\"",
     ] {
         write(saves.path(), name, b"data");
     }
@@ -311,8 +318,67 @@ async fn names_that_windows_cannot_store_are_skipped() {
     assert_eq!(files_of(&core, &created).await, ["ok.sav"]);
     assert_eq!(
         skipped_as(&created, SnapshotSkipReason::InvalidPath),
-        ["CON.txt", "a:b", "back\\slash", "bad:dir/f.sav", "x.", "y "]
+        [
+            "COM0.sav",
+            "CON.txt",
+            "a:b",
+            "a<b>",
+            "back\\slash",
+            "bad:dir/f.sav",
+            "lpt0",
+            "pipe|name",
+            "say\"hi\"",
+            "star*",
+            "what?.sav",
+            "x.",
+            "y "
+        ]
     );
+}
+
+/// The leftover of a crashed restore is no save file: it is neither stored nor listed.
+#[tokio::test]
+async fn leftovers_of_a_restore_are_skipped_silently() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "slot.sav", b"slot");
+    write(saves.path(), "slot.sav.gtt-restore.tmp", b"half");
+    write(saves.path(), "deep/other.sav.gtt-restore.tmp", b"half");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let created = create(&core, game).await;
+    assert_eq!(files_of(&core, &created).await, ["slot.sav"]);
+    assert!(created.skipped.is_empty(), "{:?}", created.skipped);
+    assert_eq!(created.snapshot.skipped_count, 0);
+}
+
+/// Every snapshot runs the full save path check on the stored path, whatever stored it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_snapshot_runs_the_save_path_check_on_the_stored_path() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "slot.sav", b"slot");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    for (path, reason) in [("/usr/share", "system_folder"), ("/", "root")] {
+        sqlx::query("UPDATE game_backup_config SET save_path = ?2 WHERE game_id = ?1")
+            .bind(game)
+            .bind(path)
+            .execute(core.pool())
+            .await
+            .expect("update");
+        let error = core
+            .backups()
+            .snapshot_create(game, None)
+            .await
+            .expect_err("refused");
+        assert_eq!(error.code(), "backups.save_path_rejected", "{path}");
+        let details = crate::error::ErrorPayload::from(&error).details;
+        assert_eq!(
+            details.and_then(|d| d.get("reason").cloned()),
+            Some(json!(reason)),
+            "{path}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -320,7 +386,7 @@ async fn names_that_windows_cannot_store_are_skipped() {
 async fn a_name_that_is_no_unicode_is_skipped() {
     use std::os::unix::ffi::OsStrExt;
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "ok.sav", b"ok");
     let name = std::ffi::OsStr::from_bytes(b"bad\xff.sav");
     std::fs::write(saves.path().join(name), b"x").expect("write");
@@ -337,7 +403,7 @@ async fn a_name_that_is_no_unicode_is_skipped() {
 #[tokio::test]
 async fn case_clashes_keep_the_first_in_sorted_order() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "Save.dat", b"1");
     write(saves.path(), "save.dat", b"2");
     write(saves.path(), "a", b"file a");
@@ -361,7 +427,7 @@ async fn case_clashes_keep_the_first_in_sorted_order() {
 async fn unreadable_files_are_skipped() {
     use std::os::unix::fs::PermissionsExt;
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "ok.sav", b"ok");
     write(saves.path(), "locked.sav", b"locked");
     write(saves.path(), "closed/inner.sav", b"inner");
@@ -388,7 +454,7 @@ async fn unreadable_files_are_skipped() {
 #[tokio::test]
 async fn globs_choose_the_files() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     for name in ["a.sav", "b.txt", "sub/c.sav", "cache/d.sav", "cache/e.txt"] {
         write(saves.path(), name, name.as_bytes());
     }
@@ -417,7 +483,7 @@ async fn globs_choose_the_files() {
 #[tokio::test]
 async fn too_many_files_stop_the_snapshot() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     for name in ["a", "b", "c"] {
         write(saves.path(), name, name.as_bytes());
     }
@@ -437,8 +503,8 @@ async fn too_many_files_stop_the_snapshot() {
 #[tokio::test]
 async fn blobs_are_shared_across_snapshots_and_games() {
     let core = core().await;
-    let first = tempfile::tempdir().expect("tempdir");
-    let second = tempfile::tempdir().expect("tempdir");
+    let first = super::tempdir().expect("tempdir");
+    let second = super::tempdir().expect("tempdir");
     write(first.path(), "save.dat", b"same content");
     write(second.path(), "other/name.dat", b"same content");
     write(second.path(), "own.dat", b"own content");
@@ -459,7 +525,7 @@ async fn blobs_are_shared_across_snapshots_and_games() {
 #[tokio::test]
 async fn the_hash_cache_reuses_the_newest_snapshot_without_reading_the_file() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"original");
     let game = game_with(&core, saves.path(), json!({})).await;
     let first = create(&core, game).await;
@@ -524,7 +590,7 @@ async fn count_snapshots(core: &Core, game: GameId) -> usize {
 #[tokio::test]
 async fn auto_snapshots_follow_the_config_and_skip_duplicates() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"v1");
     let game = game_with(&core, saves.path(), json!({ "min_session_minutes": 10 })).await;
     let backups = core.backups();
@@ -538,7 +604,7 @@ async fn auto_snapshots_follow_the_config_and_skip_duplicates() {
         None
     );
     backups
-        .config_update(
+        .config_update_unconfirmed(
             game,
             serde_json::from_value(json!({ "auto_enabled": true })).expect("patch"),
         )
@@ -594,7 +660,7 @@ async fn auto_snapshots_follow_the_config_and_skip_duplicates() {
 #[tokio::test]
 async fn an_auto_snapshot_records_its_session() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"v1");
     let game = game_with(
         &core,
@@ -627,7 +693,7 @@ async fn an_auto_snapshot_records_its_session() {
 #[tokio::test]
 async fn session_ended_triggers_an_auto_snapshot() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"v1");
     let game = game_with(
         &core,
@@ -657,7 +723,7 @@ async fn session_ended_triggers_an_auto_snapshot() {
 #[tokio::test]
 async fn a_soft_deleted_game_gets_no_snapshot_but_keeps_its_list() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"v1");
     let game = game_with(
         &core,
@@ -693,7 +759,7 @@ async fn a_soft_deleted_game_gets_no_snapshot_but_keeps_its_list() {
 #[tokio::test]
 async fn a_second_snapshot_request_of_a_game_is_busy() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "save.dat", b"v1");
     let game = game_with(&core, saves.path(), json!({})).await;
     let other = game_with(&core, saves.path(), json!({})).await;
@@ -736,7 +802,7 @@ fn progress(rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> Vec<BackupP
 #[tokio::test]
 async fn progress_ends_with_finished_also_on_failure() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"aa");
     write(saves.path(), "b.sav", b"bbb");
     let game = game_with(&core, saves.path(), json!({})).await;
@@ -764,7 +830,7 @@ async fn progress_ends_with_finished_also_on_failure() {
 #[tokio::test]
 async fn snapshot_files_come_in_pages_after_a_path() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     for name in ["c", "a", "b/x", "D"] {
         write(saves.path(), name, name.as_bytes());
     }
@@ -824,7 +890,7 @@ impl BackupConfirmer for Answers {
 #[tokio::test]
 async fn deleting_a_snapshot_asks_first() {
     let core = core().await;
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     write(saves.path(), "a.sav", b"a");
     let game = game_with(&core, saves.path(), json!({})).await;
     let created = create(&core, game).await;

@@ -62,14 +62,87 @@ impl Policy {
         let in_days = self
             .keep_days
             .map(|days| created_at > now.saturating_sub(days.saturating_mul(DAY_MS)));
-        match (in_last, in_days) {
-            (None, None) => true,
-            (Some(kept), None) | (None, Some(kept)) => kept,
-            (Some(last), Some(days)) => match self.rule {
-                KeepRule::Or => last || days,
-                KeepRule::And => last && days,
-            },
+        combine(in_last, in_days, self.rule)
+    }
+}
+
+/// Whether `new` can delete a snapshot that `old` keeps: the change of a policy that needs the
+/// native confirmation (M4 of the security review). Pure.
+///
+/// That is the case for a limit added where there was none (but not a second limit that `or`
+/// joins to the first: that keeps more), a lower `keep_last`, a lower `keep_days`, the rule
+/// changed from `or` to `and` while both limits are set, and a limit taken away while the rule
+/// was `or` with both set (the other limit alone keeps fewer). It is decided
+/// by testing both policies on the snapshots at the edges of every limit (rank `n - 1` and `n`,
+/// age just under and just over `d` days, and very old and very far down): both policies are
+/// threshold rules, so a snapshot that only `old` keeps exists if and only if one of these does.
+pub(crate) fn is_stricter(old: Policy, new: Policy) -> bool {
+    // Ranks and ages in half days, so that "just under" and "just over" a limit of `d` days
+    // are whole numbers: `2d - 1` and `2d + 1`.
+    let mut ranks = vec![0_i64, i64::MAX];
+    let mut ages = vec![0_i64, i64::MAX];
+    for policy in [old, new] {
+        if let Some(n) = policy.keep_last {
+            ranks.extend([n.saturating_sub(1).max(0), n.max(0)]);
         }
+        if let Some(days) = policy.keep_days {
+            let half = days.max(0).saturating_mul(2);
+            ages.extend([half.saturating_sub(1).max(0), half.saturating_add(1)]);
+        }
+    }
+    let keeps = |policy: Policy, rank: i64, age_half_days: i64| {
+        let in_last = policy.keep_last.map(|n| rank < n);
+        let in_days = policy
+            .keep_days
+            .map(|days| age_half_days < days.saturating_mul(2));
+        combine(in_last, in_days, policy.rule)
+    };
+    ranks.iter().any(|&rank| {
+        ages.iter()
+            .any(|&age| keeps(old, rank, age) && !keeps(new, rank, age))
+    })
+}
+
+/// Whether a snapshot is kept, from what each limit says (`None`: no such limit).
+const fn combine(in_last: Option<bool>, in_days: Option<bool>, rule: KeepRule) -> bool {
+    match (in_last, in_days) {
+        (None, None) => true,
+        (Some(kept), None) | (None, Some(kept)) => kept,
+        (Some(last), Some(days)) => match rule {
+            KeepRule::Or => last || days,
+            KeepRule::And => last && days,
+        },
+    }
+}
+
+/// A policy in words, for the confirmation: `keep all`, `keep the newest 5`, …
+pub(crate) fn describe(policy: Policy) -> String {
+    let plural = |n: i64, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    match (policy.keep_last, policy.keep_days) {
+        (None, None) => "keep every snapshot".to_owned(),
+        (Some(n), None) => format!("keep the newest {}", plural(n, "snapshot", "snapshots")),
+        (None, Some(days)) => format!(
+            "keep the snapshots of the last {}",
+            plural(days, "day", "days")
+        ),
+        (Some(n), Some(days)) => match policy.rule {
+            KeepRule::Or => format!(
+                "keep the newest {}, and every snapshot of the last {}",
+                plural(n, "snapshot", "snapshots"),
+                plural(days, "day", "days")
+            ),
+            KeepRule::And => format!(
+                "keep the newest {}, but only those of the last {}",
+                plural(n, "snapshot", "snapshots"),
+                plural(days, "day", "days")
+            ),
+        },
     }
 }
 
@@ -124,7 +197,7 @@ struct Row {
 }
 
 /// The snapshots of a game, as retention sees them.
-async fn snapshots_of(
+pub(crate) async fn snapshots_of(
     conn: &mut SqliteConnection,
     game_id: GameId,
 ) -> CoreResult<Vec<RetainedSnapshot>> {

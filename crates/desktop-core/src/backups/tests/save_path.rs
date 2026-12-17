@@ -2,6 +2,7 @@
 
 use super::super::save_path::{
     KnownFolders, SavePathContext, SavePathError, SavePathReason, check_save_path,
+    has_ambiguous_windows_segment, root_or_system_folder,
 };
 use crate::games::validate::Platform;
 
@@ -20,6 +21,7 @@ fn linux() -> SavePathContext {
         },
         data_folder: "/home/user/.local/share/GameplayTimeTracker".to_owned(),
         backups_root: "/mnt/backup-drive/gtt".to_owned(),
+        resolved: None,
     }
 }
 
@@ -54,6 +56,7 @@ fn windows() -> SavePathContext {
         },
         data_folder: r"C:\Users\User\AppData\Roaming\GameplayTimeTracker".to_owned(),
         backups_root: r"E:\GTT Backups".to_owned(),
+        resolved: None,
     }
 }
 
@@ -298,6 +301,121 @@ fn windows_refuses_paths_without_a_drive_or_with_dot_dot() {
     ] {
         invalid(c, path);
     }
+}
+
+/// Windows drops a trailing dot or space (`Documents.` is `Documents`, `C:\ ` is `C:\`), and an
+/// 8.3 short name (`DOCUME~1`) can name any folder: such a segment is refused as invalid.
+#[test]
+fn windows_refuses_segments_that_windows_reads_as_other_names() {
+    let c = &windows();
+    for path in [
+        r"C:\Users\User\Documents.",
+        r"C:\Users\User\Documents..\Game",
+        r"C:\Users.",
+        r"C:\Users. \User",
+        r"C:\ ",
+        r"C:\Windows \System32",
+        r"C:\Users\User\DOCUME~1",
+        r"C:\PROGRA~1\Game",
+        r"C:\Users\USER~1\Saved Games\Game",
+        r"C:\Users\User\Saved Games\LONGNA~2.DIR",
+        r"C:\Games\AB12~1",
+    ] {
+        invalid(c, path);
+        assert!(has_ambiguous_windows_segment(path), "{path}");
+        assert_eq!(
+            root_or_system_folder(path, &c.known),
+            Err(SavePathError::Invalid),
+            "{path}"
+        );
+    }
+    // A `~` that cannot be a short name, and dots inside a name, are fine.
+    for path in [
+        r"C:\Games\Backup~2024 copy",
+        r"C:\Games\~saves",
+        r"C:\Games\save~",
+        r"C:\Games\a~b",
+        r"C:\Games\v1.2\saves",
+        r"C:\Games\.hidden",
+        r"C:\Games\SAVE~1.LONGEXT",
+        "C:/Games/./saves/",
+    ] {
+        allowed(c, path);
+        assert!(!has_ambiguous_windows_segment(path), "{path}");
+    }
+    // The Unix rules keep such names: Linux stores them as they are.
+    allowed(&linux(), "/home/user/Games/Documents.");
+    allowed(&linux(), "/home/user/Games/DOCUME~1");
+}
+
+/// A link in a parent can make a harmless text path the home folder: the resolved form is
+/// checked too, against the known folders resolved in the same way.
+#[cfg(unix)]
+#[test]
+fn the_resolved_form_is_checked_when_the_folder_exists() {
+    use super::super::save_path::check_save_path_on_disk;
+    let dir = super::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    let home = base.join("home");
+    let documents = home.join("Documents");
+    std::fs::create_dir_all(&documents).expect("mkdir");
+    let data = base.join("data");
+    std::fs::create_dir_all(&data).expect("mkdir");
+    // `<base>/games/z:` points at `/`, as a Wine prefix's `dosdevices/z:` does.
+    let games = base.join("games");
+    std::fs::create_dir_all(&games).expect("mkdir");
+    std::os::unix::fs::symlink("/", games.join("z:")).expect("symlink");
+    std::os::unix::fs::symlink(&documents, games.join("docs")).expect("symlink");
+    std::os::unix::fs::symlink(&data, games.join("data")).expect("symlink");
+    std::fs::create_dir_all(games.join("real")).expect("mkdir");
+
+    let text = |path: &std::path::Path| path.to_str().expect("utf-8").to_owned();
+    let context = SavePathContext::new(
+        KnownFolders {
+            platform: Platform::Unix,
+            home: Some(text(&home)),
+            user_folders: Vec::new(),
+            windows_folder: None,
+            shared_folders: Vec::new(),
+        },
+        text(&data),
+        text(&base.join("backups")),
+    );
+    let through_z = format!("{}/z:{}", text(&games), text(&home));
+    // As text, every one of these is a harmless folder.
+    for path in [
+        through_z.clone(),
+        text(&games.join("docs")),
+        text(&games.join("data")),
+    ] {
+        assert_eq!(check_save_path(&path, &context), Ok(()), "{path}");
+    }
+    let resolved = context.with_resolved();
+    for (path, reason) in [
+        (through_z, SavePathReason::Home),
+        (text(&games.join("docs")), SavePathReason::UserFolder),
+        (text(&games.join("data")), SavePathReason::GttData),
+    ] {
+        assert_eq!(
+            check_save_path_on_disk(&path, &resolved),
+            Err(SavePathError::Rejected(reason)),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        check_save_path_on_disk(&text(&games.join("real")), &resolved),
+        Ok(())
+    );
+    // A missing folder is checked as text only.
+    assert_eq!(
+        check_save_path_on_disk(&text(&games.join("docs").join("missing")), &resolved),
+        Ok(())
+    );
+    // The text is still checked first.
+    assert_eq!(
+        check_save_path_on_disk(&text(&home), &resolved),
+        Err(SavePathError::Rejected(SavePathReason::Home))
+    );
 }
 
 #[test]

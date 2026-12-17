@@ -38,7 +38,7 @@ fn names(dir: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn a_blob_is_stored_under_its_hash() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let content = b"save data";
     let hash = sha(content);
@@ -71,7 +71,7 @@ fn a_blob_is_stored_under_its_hash() {
 
 #[test]
 fn a_mismatch_stores_nothing_and_leaves_no_tmp_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let expected = sha(b"what the walk read");
     let written = store
@@ -107,7 +107,7 @@ impl Read for Failing {
 
 #[test]
 fn a_failed_read_leaves_no_tmp_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let result = store.write(&sha(b"x"), Failing(false), &AtomicBool::new(false));
     assert!(matches!(result, Err(CopyError::Read(_))));
@@ -116,7 +116,7 @@ fn a_failed_read_leaves_no_tmp_file() {
 
 #[test]
 fn a_stop_leaves_no_tmp_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let result = store.write(&sha(b"x"), &b"x"[..], &AtomicBool::new(true));
     assert!(matches!(result, Err(CopyError::Stopped)));
@@ -125,7 +125,7 @@ fn a_stop_leaves_no_tmp_file() {
 
 #[test]
 fn a_leftover_blob_file_is_replaced() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let hash = sha(b"content");
     let path = store.path_of(&hash);
@@ -141,7 +141,7 @@ fn a_leftover_blob_file_is_replaced() {
 #[test]
 fn blobs_are_private_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
     let store = store(dir.path());
     let hash = sha(b"private");
     store
@@ -164,8 +164,8 @@ fn blobs_are_private_whatever_the_umask() {
 #[cfg(unix)]
 #[test]
 fn a_linked_blobs_folder_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let dir = super::tempdir().expect("tempdir");
+    let elsewhere = super::tempdir().expect("tempdir");
     std::fs::create_dir(dir.path().join("root")).expect("root");
     std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("root").join("blobs"))
         .expect("symlink");
@@ -175,4 +175,35 @@ fn a_linked_blobs_folder_is_refused() {
     })
     .expect_err("a link");
     assert_eq!(error.code(), "backups.unsafe_path");
+}
+
+/// A `<aa>/` folder that is a link is refused: the blob is never written through it.
+#[cfg(unix)]
+#[test]
+fn a_linked_shard_folder_is_refused() {
+    let dir = super::tempdir().expect("tempdir");
+    let elsewhere = super::tempdir().expect("tempdir");
+    let store = store(dir.path());
+    let hash = sha(b"content");
+    std::os::unix::fs::symlink(
+        elsewhere.path(),
+        dir.path().join("root").join("blobs").join(&hash[..2]),
+    )
+    .expect("symlink");
+    let result = store.write(&hash, &b"content"[..], &AtomicBool::new(false));
+    assert!(matches!(result, Err(CopyError::Write(_))), "{result:?}");
+    assert!(names(elsewhere.path()).is_empty());
+}
+
+/// A store opened only for reading cannot write.
+#[test]
+fn a_store_for_reading_does_not_write() {
+    let dir = super::tempdir().expect("tempdir");
+    let store = BlobStore::of(&BackupsRoot {
+        path: dir.path().join("root"),
+        is_default: true,
+    });
+    let result = store.write(&sha(b"x"), &b"x"[..], &AtomicBool::new(false));
+    assert!(matches!(result, Err(CopyError::Write(_))));
+    assert!(!dir.path().join("root").exists());
 }

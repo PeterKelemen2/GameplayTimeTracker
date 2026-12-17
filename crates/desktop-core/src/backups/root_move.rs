@@ -19,16 +19,18 @@
 //! [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
-use super::blobs::{BlobStore, CopyError, Written, sync_folder};
+use super::blobs::{self, BlobStore, CopyError, Written, is_sha256};
 use super::confirm::{BackupConfirmer, root_move_confirm_request};
+use super::folder::{Folder, OpenError};
 use super::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind};
 use super::progress::Progress;
 use super::root::{self, BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
@@ -153,29 +155,96 @@ struct Target {
     root: BackupsRoot,
 }
 
-/// What the copy wrote, for the clean-up after a failure.
+/// What the copy wrote, for the clean-up after a failure: the new store's open folders, and the
+/// blobs and `<aa>/` folders made in it, by name.
 #[derive(Debug, Default)]
 struct Copied {
-    files: Vec<PathBuf>,
-    shards: BTreeSet<PathBuf>,
-    blobs: PathBuf,
+    store: Option<BlobStore>,
+    files: Vec<String>,
+    shards: BTreeSet<String>,
 }
 
 impl Copied {
-    /// Deletes the copies, then the empty folders. Best effort. Blocking.
-    fn undo(&self) {
-        for file in &self.files {
-            if let Err(error) = std::fs::remove_file(file)
-                && error.kind() != io::ErrorKind::NotFound
-            {
+    /// Deletes the copies, then the empty folders, all through the handles of the new store:
+    /// never through a link. Best effort. Blocking.
+    fn undo(&mut self) {
+        let Some(store) = self.store.take().and_then(BlobStore::into_open) else {
+            return;
+        };
+        let mut shards = ShardFolders::new(&store.blobs);
+        for sha256 in &self.files {
+            if let Err(error) = shards.remove_blob(sha256) {
                 tracing::warn!(%error, "cannot delete a copy of a blob");
             }
         }
+        drop(shards);
         for shard in &self.shards {
-            let _ = std::fs::remove_dir(shard);
+            let _ = store.blobs.remove_empty_folder(OsStr::new(shard));
         }
-        // `blobs/` was absent or empty before the move: `remove_dir` leaves any other.
-        let _ = std::fs::remove_dir(&self.blobs);
+        remove_blobs_folder(store);
+    }
+}
+
+/// Removes `blobs/` from the root when it is empty. Its own handle is closed first: Windows
+/// cannot remove a folder that the core holds open without `FILE_SHARE_DELETE`.
+fn remove_blobs_folder(store: Arc<blobs::OpenStore>) {
+    match Arc::try_unwrap(store) {
+        Ok(blobs::OpenStore { root, blobs }) => {
+            drop(blobs);
+            let _ = root.remove_empty_folder(OsStr::new(root::BLOBS_DIR));
+        }
+        // Another holder still writes into it; it stays.
+        Err(_) => tracing::debug!("the blobs folder is still open; it stays"),
+    }
+}
+
+/// The `<aa>/` folders of a store, opened from the handle of `blobs/` as they are needed.
+struct ShardFolders<'a> {
+    blobs: &'a Folder,
+    open: Option<(String, Folder)>,
+}
+
+impl<'a> ShardFolders<'a> {
+    const fn new(blobs: &'a Folder) -> Self {
+        Self { blobs, open: None }
+    }
+
+    /// The folder of the blob `sha256`; `None` when it is missing.
+    fn folder_of(&mut self, sha256: &str) -> io::Result<Option<&Folder>> {
+        let shard = &sha256[..2];
+        if self.open.as_ref().is_none_or(|(name, _)| name != shard) {
+            self.open = None;
+            match self.blobs.open_folder(OsStr::new(shard)) {
+                Ok(folder) => self.open = Some((shard.to_owned(), folder)),
+                Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(OpenError::Link | OpenError::WrongKind) => {
+                    return Err(io::Error::other("a blob folder is a link or no folder"));
+                }
+                Err(OpenError::Io(error)) => return Err(error),
+            }
+        }
+        Ok(self.open.as_ref().map(|(_, folder)| folder))
+    }
+
+    /// Deletes the blob file `sha256` through the handle of its folder. A missing file is no
+    /// error; a link or anything that is no regular file is refused and stays.
+    fn remove_blob(&mut self, sha256: &str) -> io::Result<()> {
+        if !is_sha256(sha256) {
+            return Ok(());
+        }
+        let Some(folder) = self.folder_of(sha256)? else {
+            return Ok(());
+        };
+        match folder.remove_file(OsStr::new(sha256)) {
+            Ok(()) => Ok(()),
+            Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(OpenError::Io(error)) => Err(error),
+            Err(OpenError::Link | OpenError::WrongKind) => {
+                Err(io::Error::other("a blob is a link or no regular file"))
+            }
+        }
     }
 }
 
@@ -372,6 +441,7 @@ impl Backups {
         if let Err(error) = written {
             tracing::warn!(code = error.code(), "cannot write the new backups root");
             blocking(move || {
+                let mut copied = copied;
                 copied.undo();
                 Ok(())
             })
@@ -464,10 +534,7 @@ fn copy_all(
     stop: &AtomicBool,
     progress: &Progress,
 ) -> CoreResult<Copied> {
-    let mut copied = Copied {
-        blobs: new.blobs(),
-        ..Copied::default()
-    };
+    let mut copied = Copied::default();
     match copy_into(old, new, blobs, stop, progress, &mut copied) {
         Ok(()) => Ok(copied),
         Err(error) => {
@@ -494,17 +561,17 @@ fn copy_into(
     };
     let from = BlobStore::of(old);
     let to = BlobStore::prepare(new).map_err(|error| write_failed(&error))?;
+    copied.store = Some(to.clone());
     for (sha256, size) in blobs {
         let source = from.open(sha256).map_err(|error| {
             tracing::warn!(%error, "cannot read a blob of the current backups folder");
             damaged()
         })?;
-        let target = to.path_of(sha256);
-        if let Some(shard) = target.parent() {
-            copied.shards.insert(shard.to_owned());
-        }
+        copied
+            .shards
+            .insert(blobs::shard_of(sha256).to_string_lossy().into_owned());
         match to.write(sha256, source, stop) {
-            Ok(Written::Stored { .. }) => copied.files.push(target),
+            Ok(Written::Stored { .. }) => copied.files.push(sha256.clone()),
             Ok(Written::Mismatch { .. }) => return Err(damaged()),
             Err(CopyError::Read(error)) => {
                 tracing::warn!(%error, "cannot read a blob of the current backups folder");
@@ -522,38 +589,48 @@ fn copy_into(
         progress.tick();
     }
     // The renames are durable before the database names the new root.
-    for shard in &copied.shards {
-        sync_folder(shard);
+    if let Some(open) = copied.store.as_ref().and_then(BlobStore::open_folders) {
+        for shard in &copied.shards {
+            if let Ok(folder) = open.blobs.open_folder(OsStr::new(shard)) {
+                folder.sync();
+            }
+        }
+        open.blobs.sync();
+        open.root.sync();
     }
-    sync_folder(&copied.blobs);
-    sync_folder(&new.path);
     Ok(())
 }
 
-/// Deletes the old blob files, then their empty `<aa>/` folders and `blobs/` itself (step 6).
-/// Never the old root folder, and never a file that is not a blob. Returns the number of blob
-/// files that could not be deleted. Blocking.
-fn delete_old(old: &BackupsRoot, blobs: &[(String, i64)]) -> u64 {
-    let store = BlobStore::of(old);
+/// Deletes the old blob files, then their empty `<aa>/` folders and `blobs/` itself (step 6),
+/// all through the handles of the old store: never through a link. Never the old root folder,
+/// and never a file that is not a blob. Returns the number of blob files that could not be
+/// deleted. Blocking.
+pub(super) fn delete_old(old: &BackupsRoot, blobs: &[(String, i64)]) -> u64 {
+    let open = match blobs::open_existing(old) {
+        Ok(Some(open)) => open,
+        Ok(None) => return 0,
+        Err(_) => {
+            tracing::warn!("the old blob store cannot be opened; its files stay");
+            return blobs.len() as u64;
+        }
+    };
     let mut left = 0;
     let mut shards = BTreeSet::new();
+    let mut folders = ShardFolders::new(&open.blobs);
     for (sha256, _) in blobs {
-        let path = store.path_of(sha256);
-        if let Some(shard) = path.parent() {
-            shards.insert(shard.to_owned());
+        if !is_sha256(sha256) {
+            continue;
         }
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                left += 1;
-                tracing::debug!(%error, "cannot delete a blob of the old backups folder");
-            }
+        shards.insert(sha256[..2].to_owned());
+        if let Err(error) = folders.remove_blob(sha256) {
+            left += 1;
+            tracing::debug!(%error, "cannot delete a blob of the old backups folder");
         }
     }
+    drop(folders);
     for shard in shards {
-        let _ = std::fs::remove_dir(shard);
+        let _ = open.blobs.remove_empty_folder(OsStr::new(&shard));
     }
-    let _ = std::fs::remove_dir(old.blobs());
+    remove_blobs_folder(Arc::new(open));
     left
 }

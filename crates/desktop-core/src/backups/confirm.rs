@@ -159,6 +159,8 @@ pub struct RestoreConfirmInfo {
     pub created_at: Timestamp,
     /// The save folder, as stored.
     pub save_path: String,
+    /// The save folder with every link resolved, when that is not the stored path.
+    pub resolved_path: Option<String>,
     /// The files that the restore writes, and their total size in bytes.
     pub write_count: u64,
     pub write_bytes: u64,
@@ -169,7 +171,8 @@ pub struct RestoreConfirmInfo {
 }
 
 /// The confirmation of `backups_restore` ([ADR 0028] § Restore, step 2). Every path (the save
-/// folder and the deleted files) goes through [`escape_hidden`]; at most
+/// folder, its resolved form when that differs, and the deleted files) goes through
+/// [`escape_hidden`]; at most
 /// [`MAX_SHOWN_DELETES`] deleted files are named, then "and N more". The game's name is last, on
 /// its own labelled line. The approve button is **Restore**, or **Restore and delete** for an
 /// exact restore.
@@ -195,12 +198,18 @@ pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> Ba
         format!("Taken: {}", local_time(info.created_at, zone)),
         format!("Trigger: {}", trigger_label(info.trigger)),
         format!("Save folder: {}", escape_hidden(&info.save_path)),
-        format!(
-            "Files to write: {} ({})",
-            info.write_count,
-            size_text(info.write_bytes)
-        ),
     ];
+    if let Some(resolved) = &info.resolved_path {
+        lines.push(format!(
+            "Through links, the files go to: {}",
+            escape_hidden(resolved)
+        ));
+    }
+    lines.extend([format!(
+        "Files to write: {} ({})",
+        info.write_count,
+        size_text(info.write_bytes)
+    )]);
     if info.exact {
         lines.push(format!("Files to delete: {}", info.deletes.len()));
         for path in info.deletes.iter().take(MAX_SHOWN_DELETES) {
@@ -223,6 +232,55 @@ pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> Ba
             "Restore"
         }
         .to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}
+
+/// What the confirmation of a stricter retention shows: each policy that changes, in words,
+/// before and after ([`super::retention::describe`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionChangeInfo {
+    pub game_name: String,
+    /// The automatic snapshots' policy, before and after, when it changes.
+    pub auto: Option<(String, String)>,
+    /// The manual snapshots' policy (manual and before-restore snapshots), before and after,
+    /// when it changes.
+    pub manual: Option<(String, String)>,
+    /// How many of the game's snapshots the new policies delete that the old ones keep.
+    pub deleted_now: usize,
+}
+
+/// The confirmation of a `backups_config_update` that makes a retention policy stricter. The
+/// approve button is **Change**. The game's name is last, on its own labelled line.
+#[must_use]
+pub fn retention_confirm_request(info: &RetentionChangeInfo) -> BackupConfirmRequest {
+    let mut lines = vec![
+        "The new settings keep fewer snapshots of this game's saves. A snapshot that retention \
+         deletes cannot be restored afterwards. The files in the save folder are not touched."
+            .to_owned(),
+        String::new(),
+    ];
+    for (label, change) in [
+        ("Automatic snapshots", &info.auto),
+        ("Manual and before-restore snapshots", &info.manual),
+    ] {
+        if let Some((before, after)) = change {
+            lines.push(format!("{label}: {before} → {after}"));
+        }
+    }
+    lines.push(match info.deleted_now {
+        0 => "Snapshots deleted now: none. The new settings delete more snapshots over time."
+            .to_owned(),
+        n => format!(
+            "Snapshots deleted at the next clean-up: {n} (after the next snapshot of the game, or \
+             the daily clean-up)"
+        ),
+    });
+    lines.push(format!("Game: {}", shown_name(&info.game_name)));
+    BackupConfirmRequest {
+        title: "Keep fewer snapshots?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Change".to_owned(),
         cancel: "Cancel".to_owned(),
     }
 }

@@ -162,6 +162,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
 - **Save backups** ([§ Local save backups](#local-save-backups), [ADR 0028]).
   - Config: `backups_config_get(game_id)`, `backups_config_set_save_path_via_picker(game_id)` (a native folder
     picker; `null` on cancel), `backups_config_update(game_id, patch)` and `backups_config_clear(game_id)`.
+    `backups_config_update` returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when a change that
+    makes a retention policy stricter was not approved in its native dialog
+    ([§ The config](#the-config)).
   - Snapshots: `backups_snapshots_list(game_id)`, `backups_snapshot_files(snapshot_id, after?)` (500 files a page),
     `backups_snapshot_create(game_id, note?)` and `backups_snapshot_delete(id)` (a native confirmation; `deleted` or
     `declined`).
@@ -176,7 +179,11 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
 - **Updates.** `updates_check()` checks for a new version and asks in a native dialog before it installs. It returns
   `up_to_date`, `declined`, `installing` or `opened_releases_page`, or fails with `updates.check_failed`,
   `updates.install_failed` or `updates.bad_signature` ([ADR 0034]). On a deb install, a releases page that cannot
-  open fails with `links.open_failed`, as `links_open` does.
+  open fails with `links.open_failed`, as `links_open` does. After a question that the user did not approve
+  (**Later**, or closed), a check from the page asks nothing for 10 minutes and returns `declined`; the check at
+  start is not limited. Whether the app can replace itself comes from the bundle type compiled into the binary
+  (`tauri::utils::platform::bundle_type()`, as the updater plugin reads it): AppImage and NSIS (or MSI) update
+  themselves; a deb, another package or an unbundled build gets the releases page.
 
 A later milestone adds the cloud commands.
 
@@ -242,18 +249,23 @@ files, and later cloud data.
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
 - **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell: the
   pickers (the folder pickers of the save path and the backups root too), the launch confirmation, the import reviews,
-  the v2 import's Startup shortcut dialog, the restore and snapshot delete confirmations, the root move confirmation,
-  and the update question. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
+  the v2 import's Startup shortcut dialog, the restore, snapshot delete and stricter retention confirmations, the root
+  move confirmation, and the update question. A command that cannot claim the slot opens nothing and returns its "nothing happened" result
   (`null`, `false` or `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds
   the slot throughout. So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
 - **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
   must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
-  trusted to do it. The path that a picker returns for an import gets the same check. An import also refuses a link,
-  a junction or another reparse point there, and never follows it.
+  trusted to do it. The path that a picker returns for an import gets the same check. An import also refuses a link
+  there, and never follows it. On Windows a link is a reparse point whose tag is a name surrogate
+  (`IsReparseTagNameSurrogate`, bit 29 of the tag: symbolic links, junctions, mount points); other reparse points,
+  such as OneDrive's cloud files placeholders, deduplicated or WOF compressed files, are plain files and folders. The
+  tag is read on the open handle (`GetFileInformationByHandleEx(FileAttributeTagInfo)`), and the rule is one pure,
+  tested function.
 - **Save folders come from a picker or a reviewed import** ([ADR 0028]). No command takes a save path from the page.
   Every save path also passes the save path check: never a root, the home folder, a well-known user folder itself, a
-  system folder, or GTT's own data. A restore asks in a native dialog, and writes and deletes only through folder
-  handles that never follow a link.
+  system folder, or GTT's own data, checked on the text and on the folder's resolved form. A restore asks in a native
+  dialog, and writes and deletes only through folder handles that never follow a link. A retention change that could
+  delete more snapshots asks in a native dialog too.
 
 ## Tracking
 
@@ -1061,34 +1073,68 @@ per unique content. The default root is `<data>/backups/`.
 
 - A game has zero or one `game_backup_config`. The save path comes only from a native folder picker
   (`backups_config_set_save_path_via_picker`) or from an import, after the import review ([ADR 0031]). A picked folder
-  that is a link, a junction or another reparse point is refused.
-- **The save path check** runs on every save path, picked or imported, and again before an exact restore. It refuses
+  that is a link (on Windows a name-surrogate reparse point: a symbolic link or a junction) is refused.
+- **The save path check** runs on every save path, picked or imported, before every snapshot and before every
+  restore. It refuses
   a file-system or drive root; the home folder and every folder that contains it; a well-known user folder itself
   (Documents, Desktop, Downloads, `AppData\Roaming`, `~/.config`, `~/.local/share`, …); an OS folder and everything
   in it (`C:\Windows`, `/usr`, `/etc`, `/var`, …, but never a folder inside the home folder); a shared top-level
   folder itself (`Program Files`, `ProgramData`, `/opt`, `/mnt`, …); a Wine prefix's `drive_c` and its user folders;
   and GTT's data folder or the backups root, or a folder inside or around them. The error is
   `backups.save_path_rejected` with a reason code. [ADR 0028] has the full lists.
+  - **Text and resolved form.** A link in a parent can make a harmless name the home folder
+    (`<home>/.wine/dosdevices/z:/<home>`). So the full check runs on the text and, when the folder exists, on its
+    resolved form (`canonicalize`, every link resolved, the `\\?\` prefix taken away), against the known folders,
+    the data folder and the backups root resolved in the same way. At the picker, before a snapshot and before a
+    restore the folder exists; an imported path that does not exist (yet) is checked as text only.
+  - **Windows names.** With the Windows rules, a segment that ends in a dot or a space (`Documents.` is
+    `Documents`, `C:\ ` is the drive root) and a segment that looks like an 8.3 short name (`~` and a digit in a
+    base of at most 8 characters, an extension of at most 3: `DOCUME~1`) make the path invalid: Windows reads them
+    as other names. The picker refuses such a path as `validation.invalid`, an import drops its config as
+    `invalid_path`, and a snapshot or a restore stops with `backups.unsafe_path`. The same rule refuses such a new
+    backups root (`invalid_path`).
 - `backups_config_update` sets the include and exclude globs (at most 32 each, relative, `/`-separated), the auto
   trigger, the minimum session length (0 to 1440 minutes, default 60) and the retention policies.
+- **A stricter retention asks first.** Without a dialog, a script in the page could set both policies to "keep the
+  newest 1" and make a snapshot, and retention and GC would delete the game's history at once. So a change that lets
+  a policy delete a snapshot that the current policy keeps needs a native confirmation, like a snapshot delete: a
+  limit added where there was none (but not a second limit that `or` joins to the first), a lower count or day
+  limit, the rule changed from `or` to `and` while both limits are set, or one of two limits taken away under `or`.
+  One pure, tested function decides it over the old and the new policy. The dialog names each policy that changes,
+  before and after, and how many of the game's snapshots the new policies delete that the old ones keep (from the
+  pure retention function); when that is none, it says that the new settings delete more snapshots over time. Only
+  **Change** applies it; any other answer, or a busy dialog slot, returns `declined` and changes nothing. When the
+  policies change in the database while the dialog is open, the update changes nothing either. Other changes, and
+  retention changes that keep as much or more, need no dialog. The page keeps the values that the user typed after a
+  `declined`. An import is not affected: its review is its confirmation.
 
 ### Creating a snapshot
 
 Snapshot creation, restore, garbage collection and a root move take one lock for each backups root. GC then never
 deletes a blob that a snapshot in progress has just decided to reuse.
 
-1. Check the save folder: it exists, is not a link, and its resolved form is not GTT's data or the backups root.
+1. Check the save folder: it exists and is not a link, and the full save path check passes on its stored text and
+   on its resolved form (`backups.save_path_rejected` otherwise).
 2. Walk it without following links, and keep the files in the scope of the globs. Links, special files, paths that
-   fail the cloud's path rules (possible on Linux), paths that differ only in case, and unreadable files are skipped,
+   fail the path rules (possible on Linux), paths that differ only in case, and unreadable files are skipped,
    counted and listed. More than 100 000 files, or no file at all, stops the snapshot. On Unix each folder and file is
    opened with `openat` and `O_NOFOLLOW` from its parent's descriptor. On Windows each one is opened by a path built
-   from its checked parent, with `FILE_FLAG_OPEN_REPARSE_POINT`, and refused when it is a reparse point; the folder
-   handles are held without `FILE_SHARE_DELETE`, so no folder of the chain can be swapped for a junction meanwhile.
-   A file named as a folder of another path (`a` and `A/b`) is a case clash too, because Windows cannot hold both.
+   from its checked parent, with `FILE_FLAG_OPEN_REPARSE_POINT`, and refused when it is a link (a name-surrogate
+   reparse point); the folder handles are held without `FILE_SHARE_DELETE`, so no folder of the chain can be swapped
+   for a junction meanwhile. A file named as a folder of another path (`a` and `A/b`) is a case clash too, because
+   Windows cannot hold both. A file whose name ends in `.gtt-restore.tmp` (the leftover of a restore that crashed) is
+   skipped silently: not stored, not counted, not listed.
+
+   The path rules of the desktop are a little stricter than [cloud.md § Snapshots](cloud.md#snapshots): they also
+   refuse the characters `< > " | ? *` and the device names `COM0` and `LPT0`, which Microsoft lists as reserved.
+   Windows cannot store such a name, so a snapshot made on Linux would otherwise fail half way when it is restored
+   on Windows. The walk skips such files as `invalid_path`.
 3. For each file, reuse the hash of the game's newest snapshot if `(relative_path, size, mtime)` is unchanged.
    Otherwise, stream the file through SHA-256.
 4. Copy each unknown blob to a `.tmp` file in `blobs/<aa>/`, hash it as it is copied, `fsync` it, then rename it to its
-   final name. A blob is never visible half-written. A file that changes during the copy is read once more, then the
+   final name. The root is opened by its path (it may be a link: the user chose it); `blobs/` and each `<aa>/` are
+   opened and created from their parent's handle, never through a link, and the `.tmp` file is created and renamed
+   in its folder's handle. A blob is never visible half-written. A file that changes during the copy is read once more, then the
    snapshot fails with `backups.file_changed`.
 5. In one transaction, insert the new `backup_blob` rows, the `backup_snapshot` row and its `backup_snapshot_file`
    rows.
@@ -1119,9 +1165,11 @@ flowchart TD
   start["backups_restore"] --> running{"Game running?"}
   running -- yes --> refuse["backups.game_running"]
   running -- no --> plan["Take the root lock, build the plan"]
-  plan --> dialog["Native dialog: game, snapshot time and trigger, file counts, the files an exact restore deletes"]
+  plan --> dialog["Native dialog: game, snapshot time and trigger, save folder and its resolved form,<br/>file counts, the files an exact restore deletes"]
   dialog -- "not Restore" --> declined["declined"]
-  dialog -- Restore --> pre["pre_restore snapshot"]
+  dialog -- Restore --> same{"Held folder still at the checked path?"}
+  same -- no --> unsafe["backups.unsafe_path"]
+  same -- yes --> pre["pre_restore snapshot"]
   pre --> paths["Check every relative path again"]
   paths --> write["Each file: open its folders from the parent without following links,<br/>write .gtt-restore.tmp, verify the hash, fsync, rename"]
   write --> exact{"Exact restore?"}
@@ -1132,17 +1180,20 @@ flowchart TD
 
 1. Refuse while the game is running (`backups.game_running`), and refuse a game with no config.
 2. Ask in a native dialog from Rust. The page's `backups_restore_preview` only explains the choice; the dialog decides.
-3. Make the `pre_restore` snapshot.
+   When the save folder's resolved form is not the stored path (a link in it), the dialog names the resolved folder
+   too.
+3. Check that the save folder that the plan holds open still resolves to the checked path, then make the
+   `pre_restore` snapshot.
 4. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the character
    rules of the server ([cloud.md § Snapshots](cloud.md#snapshots)): no `:`, no Windows device names, and no segment
-   that ends in a dot or a space.
+   that ends in a dot or a space; and the desktop's stricter rules: no `< > " | ? *`, no `COM0` or `LPT0`.
 5. Create and open directories one component at a time, from the handle of the parent, without following symlinks,
    junctions or other reparse points. If any existing component is one, stop the restore (`backups.unsafe_path`).
    Checking the resolved path string alone is not enough, because a symlink inside the save folder can point outside
    it.
 6. Write each file to `<name>.gtt-restore.tmp`, verify its hash, `fsync` it, then rename it into place.
-7. An exact restore deletes the files in the glob scope that are not in the snapshot. It runs the save path check
-   again first, on the stored path and on its resolved form. It never deletes a link or a folder.
+7. An exact restore deletes the files in the glob scope that are not in the snapshot. It never deletes a link or a
+   folder.
 
 A restore that fails half way stops, and its error names the pre-restore snapshot that holds the files as they were
 (`pre_restore_snapshot_id` in the details).
@@ -1151,18 +1202,23 @@ Details of the implementation:
 
 - The restore checks every stored `relative_path` and hash already when it builds the plan, so a bad row stops it
   before the dialog. It checks them again after the pre-restore snapshot.
-- The stored save path must be an absolute path for every restore. The resolved form of the save folder may never be
-  GTT's data folder or the backups root, or be inside or around them, also for a restore that is not exact. For an
-  exact restore the full save path check runs on the stored path and on the resolved form; the resolved form is
-  compared with the known folders in their resolved form too.
-- **A missing save folder** is created, but only its last component. Its parent must exist, and is opened without
-  following a final link (a link there stops the restore with `backups.unsafe_path`). A missing parent is
-  `backups.save_path_missing`.
+- For every restore, exact or not, the full save path check runs on the stored path and on the resolved form of the
+  save folder; the resolved form is compared with the known folders in their resolved form too.
+- **The plan keeps the save folder open.** Before the dialog, the plan opens the save folder (or, when it is
+  missing, its parent) without following a final link, and checks that the handle resolves to the checked path.
+  After the approval, every write goes through that same handle. Before the `pre_restore` snapshot and again before
+  the first write, the handle's real path (`/proc/self/fd/<n>` on Linux, `GetFinalPathNameByHandleW` on Windows,
+  `canonicalize` elsewhere) must still be the checked path: a parent renamed or swapped for a link while the dialog
+  was open stops the restore (`backups.unsafe_path`) before anything is written. On Windows the children are then
+  opened from that real path, so a link in the stored path that changes later cannot redirect them.
+- **A missing save folder** is created, but only its last component, from the handle of its parent. Its parent must
+  exist, and is opened without following a final link (a link there stops the restore with `backups.unsafe_path`).
+  A missing parent is `backups.save_path_missing`.
 - On Unix, folders are created with `mkdirat` and opened with `openat(O_NOFOLLOW | O_DIRECTORY)` from the parent's
   descriptor; files are created with `openat(O_CREAT | O_EXCL | O_NOFOLLOW)` and renamed with `renameat` in the same
   folder. On Windows, a folder is created by its full path, built from its checked parent, whose handle is held
-  without `FILE_SHARE_DELETE`; it is then opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused when it is a reparse
-  point. Files are created with `CREATE_NEW` and `FILE_FLAG_OPEN_REPARSE_POINT`, and renamed with `MoveFileExW`.
+  without `FILE_SHARE_DELETE`; it is then opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused when it is a link
+  (a name-surrogate reparse point). Files are created with `CREATE_NEW` and `FILE_FLAG_OPEN_REPARSE_POINT`, and renamed with `MoveFileExW`.
 - A `<name>.gtt-restore.tmp` left by a crash is removed first when it is a regular file. When it is a link or anything
   else, the restore stops with `backups.unsafe_path`. A `<name>` that is a folder or a special file stops it too.
 - An exact restore deletes a file through the handle of its folder, after it reads its type again without following
@@ -1201,14 +1257,17 @@ UI shows it as one sentence:
   leaves retention to its own end or to the daily job.
 - Blobs that no snapshot references are garbage-collected afterwards, under the backups-root lock (see
   [Creating a snapshot](#creating-a-snapshot)). The daily run also deletes old `.tmp` files and blob files without a
-  row.
+  row. GC works through folder handles: `blobs/` from the root's handle, each `<aa>/` from the handle of `blobs/`,
+  and each file is deleted through its folder's handle after its type is read again there. A folder swapped for a
+  link is never entered.
 
 ### The backups root
 
 The root is internal state, not a setting ([ADR 0030]). `backups_root_change_via_picker` opens a native folder
 picker, checks the folder (not a link, an empty or absent `blobs/`, not inside the old root or GTT's data, not near a
 save path), asks in a native dialog with the size, and copies every blob to the new root under the lock. Only then
-does it write the new root, and it deletes the old blobs last. A failure before that write deletes the copies and
+does it write the new root, and it deletes the old blobs last. The copy, its undo after a failure and the delete of
+the old blobs all work through folder handles, as GC does: a `<aa>/` folder swapped for a link is never entered. A failure before that write deletes the copies and
 keeps the old root (`backups.move_failed`, with a reason such as `blob_corrupt` when a blob of the old store is
 damaged). A refused folder is `backups.root_rejected` with a reason: `invalid_path`, `not_folder`, `link`, `root`,
 `system_folder`, `blobs_not_empty`, `current_root`, `gtt_data` or `save_path`. The command returns `null` (cancelled),
@@ -1320,8 +1379,9 @@ The v2 import asks one more question, on Windows only, after it has written: whe
   - **Addresses**: each URI that the import adds or changes, with its scheme
   - **Save folders**: each save path that the import adds or changes
 
-  Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each line is cut in
-  the middle to at most 120 characters. Game names are not shown. Every value shown has passed checks that refuse
+  Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each value is cut
+  in the middle to at most 120 characters. A program's arguments are on a line of their own under it
+  (`    arguments: …`), cut on their own, so a long target cannot hide them. Game names are not shown. Every value shown has passed checks that refuse
   control characters, line breaks and Unicode format characters, so a value cannot add a line or reorder the text. The
   core builds the text in a pure function (`transfer::confirm_request`), and the shell shows it. The v2 import uses
   the same review.

@@ -195,7 +195,7 @@ mod tests {
         let (_, text) = confirm_text(&counts(), &review);
         assert!(
             text.contains(
-                "Programs that the import adds or changes (1):\n  C:\\Games\\a.exe   arguments: -w"
+                "Programs that the import adds or changes (1):\n  C:\\Games\\a.exe\n    arguments: -w"
             ),
             "{text}"
         );

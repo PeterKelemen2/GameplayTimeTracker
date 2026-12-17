@@ -55,7 +55,7 @@ async fn assert_every_file_has_its_blob(core: &Core) {
 
 /// A game whose save folder is a new temporary folder.
 async fn game(core: &Core, name: &str) -> (GameId, tempfile::TempDir) {
-    let saves = tempfile::tempdir().expect("tempdir");
+    let saves = super::tempdir().expect("tempdir");
     let game = insert_game(core, name).await;
     pick(core, game, saves.path()).await.expect("pick");
     (game, saves)
@@ -192,7 +192,7 @@ async fn the_full_scan_never_follows_a_link() {
         .await
         .expect("snapshot");
     let root = core.backups().root().await.expect("root");
-    let outside = tempfile::tempdir().expect("tempdir");
+    let outside = super::tempdir().expect("tempdir");
     let victim_sha = sha(b"victim");
     std::fs::write(outside.path().join(&victim_sha), b"victim").expect("write");
     // A linked shard folder, and a link named as a blob.
@@ -220,6 +220,43 @@ async fn the_full_scan_never_follows_a_link() {
     assert!(
         std::fs::symlink_metadata(&link_blob).is_ok(),
         "a link stays"
+    );
+}
+
+/// The database step deletes through the handle of the blob's folder: a shard folder swapped
+/// for a link is never entered, and the file of that name outside stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_database_step_never_deletes_through_a_link() {
+    let core = core().await;
+    let (game, saves) = game(&core, "Game").await;
+    write(saves.path(), "a.sav", b"doomed");
+    let first = core
+        .backups()
+        .snapshot_create(game, None)
+        .await
+        .expect("snapshot");
+    let doomed = sha(b"doomed");
+    let shard = blob_file(&core, &doomed)
+        .await
+        .parent()
+        .expect("shard")
+        .to_path_buf();
+    // The shard folder becomes a link to a folder outside that holds a file of the same name.
+    let outside = super::tempdir().expect("tempdir");
+    std::fs::write(outside.path().join(&doomed), b"outside").expect("write");
+    std::fs::remove_dir_all(&shard).expect("rm");
+    std::os::unix::fs::symlink(outside.path(), &shard).expect("symlink");
+
+    core.backups()
+        .snapshot_delete_unconfirmed(first.snapshot.id)
+        .await
+        .expect("delete");
+    core.backups().gc_db().await;
+    assert!(!has_row(&core, &doomed).await, "the row goes");
+    assert_eq!(
+        std::fs::read(outside.path().join(&doomed)).expect("read"),
+        b"outside"
     );
 }
 
