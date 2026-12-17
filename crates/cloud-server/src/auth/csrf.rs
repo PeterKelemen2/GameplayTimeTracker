@@ -5,9 +5,13 @@
 //! rejected, cookie or not.
 //!
 //! The server's origin is the origin of `GTT_PUBLIC_URL` when it is set. Otherwise it is `<scheme>://<Host>`, the
-//! scheme from the request's TLS status ([`RequestContext`]). `X-Forwarded-Host` is never read.
+//! scheme from the request's TLS status ([`RequestContext`]), but only when the host is an IP address or
+//! `localhost` ([ADR 0042]). A host name could be one that an attacker controls and points at the server (DNS
+//! rebinding), so a server reached by a host name needs `GTT_PUBLIC_URL`; without it, every write is refused.
+//! `X-Forwarded-Host` is never read.
 //!
 //! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
+//! [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
 
 use axum::{
     extract::{Request, State},
@@ -15,7 +19,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use url::Url;
+use url::{Host, Url};
 
 use crate::{AppState, config::PublicOrigin, error::ApiError, request_context::RequestContext};
 
@@ -69,6 +73,7 @@ pub fn passes(
 }
 
 /// The origin the browser sends for a page of this server, in the browser's form: lower-case host, no default port.
+/// `None` when there is none to trust: without `GTT_PUBLIC_URL`, a `Host` that is not an IP address or `localhost`.
 pub fn server_origin(
     public_url: Option<&PublicOrigin>,
     tls: bool,
@@ -88,7 +93,11 @@ pub fn server_origin(
     }
     let scheme = if tls { "https" } else { "http" };
     let url = Url::parse(&format!("{scheme}://{host}")).ok()?;
-    url.host()?;
+    match url.host()? {
+        Host::Ipv4(_) | Host::Ipv6(_) => {}
+        Host::Domain("localhost") => {}
+        Host::Domain(_) => return None,
+    }
     Some(url.origin().ascii_serialization())
 }
 
@@ -113,40 +122,87 @@ mod tests {
     #[test]
     fn the_origin_comes_from_the_host_header_and_the_tls_status() {
         let uri = Uri::from_static("/api/v1/auth/login");
-        let h = headers(&[("host", "GTT.lan:8080")]);
+        let h = headers(&[("host", "192.168.1.20:8080")]);
         assert_eq!(
             server_origin(None, false, &h, &uri).as_deref(),
-            Some("http://gtt.lan:8080")
+            Some("http://192.168.1.20:8080")
         );
         assert_eq!(
             server_origin(None, true, &h, &uri).as_deref(),
-            Some("https://gtt.lan:8080")
+            Some("https://192.168.1.20:8080")
         );
         // A default port is dropped, as the browser does.
-        let h = headers(&[("host", "gtt.lan:80")]);
+        let h = headers(&[("host", "192.168.1.20:80")]);
         assert_eq!(
             server_origin(None, false, &h, &uri).as_deref(),
-            Some("http://gtt.lan")
+            Some("http://192.168.1.20")
         );
         // X-Forwarded-Host is never read.
-        let h = headers(&[("host", "gtt.lan"), ("x-forwarded-host", "evil.example")]);
+        let h = headers(&[("host", "127.0.0.1"), ("x-forwarded-host", "evil.example")]);
         assert_eq!(
             server_origin(None, false, &h, &uri).as_deref(),
-            Some("http://gtt.lan")
+            Some("http://127.0.0.1")
         );
         // Junk in Host gives no origin, so the check fails.
-        for bad in ["", "evil.example/x", "user@gtt.lan", "gtt.lan?x"] {
+        for bad in ["", "127.0.0.1/x", "user@127.0.0.1", "127.0.0.1?x"] {
             let mut h = HeaderMap::new();
             h.insert(header::HOST, HeaderValue::from_str(bad).unwrap());
             assert_eq!(server_origin(None, false, &h, &uri), None, "{bad:?}");
         }
         // Without Host: the URI authority (HTTP/2).
-        let uri2 = Uri::from_static("http://gtt.lan:8080/api/v1/auth/login");
+        let uri2 = Uri::from_static("http://10.0.0.5:8080/api/v1/auth/login");
         assert_eq!(
             server_origin(None, false, &HeaderMap::new(), &uri2).as_deref(),
-            Some("http://gtt.lan:8080")
+            Some("http://10.0.0.5:8080")
         );
         assert_eq!(server_origin(None, false, &HeaderMap::new(), &uri), None);
+    }
+
+    #[test]
+    fn without_gtt_public_url_only_an_ip_or_localhost_host_gives_an_origin() {
+        let uri = Uri::from_static("/api/v1/auth/login");
+        for (host, origin) in [
+            ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("[::1]:8080", "http://[::1]:8080"),
+            ("[2001:DB8::1]", "http://[2001:db8::1]"),
+            ("localhost:8080", "http://localhost:8080"),
+            ("LOCALHOST", "http://localhost"),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            assert_eq!(
+                server_origin(None, false, &h, &uri).as_deref(),
+                Some(origin),
+                "{host}"
+            );
+        }
+        // A host name could be an attacker's name that resolves to this server (DNS rebinding).
+        for host in [
+            "gtt.lan:8080",
+            "evil.example",
+            "localhost.evil.example",
+            "sub.localhost",
+            "gtt",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            assert_eq!(server_origin(None, false, &h, &uri), None, "{host}");
+            h.insert(
+                header::ORIGIN,
+                HeaderValue::from_static("http://evil.example"),
+            );
+            h.insert(CSRF_HEADER, HeaderValue::from_static("1"));
+            assert!(!passes(None, false, &h, &uri), "{host}");
+        }
+        // The same names work with GTT_PUBLIC_URL.
+        let url = public("http://gtt.lan:8080");
+        let h = headers(&[
+            ("host", "gtt.lan:8080"),
+            ("origin", "http://gtt.lan:8080"),
+            (CSRF_HEADER, "1"),
+        ]);
+        assert!(passes(Some(&url), false, &h, &uri));
+        assert!(!passes(None, false, &h, &uri));
     }
 
     #[test]
@@ -164,8 +220,8 @@ mod tests {
     fn the_check_needs_the_header_and_the_exact_origin() {
         let uri = Uri::from_static("/api/v1/auth/login");
         let ok = headers(&[
-            ("host", "gtt.lan"),
-            ("origin", "http://gtt.lan"),
+            ("host", "10.1.2.3"),
+            ("origin", "http://10.1.2.3"),
             (CSRF_HEADER, "1"),
         ]);
         assert!(passes(None, false, &ok, &uri));
@@ -173,37 +229,37 @@ mod tests {
         assert!(!passes(None, true, &ok, &uri));
 
         for bad in [
-            headers(&[("host", "gtt.lan"), ("origin", "http://gtt.lan")]),
+            headers(&[("host", "10.1.2.3"), ("origin", "http://10.1.2.3")]),
             headers(&[
-                ("host", "gtt.lan"),
-                ("origin", "http://gtt.lan"),
+                ("host", "10.1.2.3"),
+                ("origin", "http://10.1.2.3"),
                 (CSRF_HEADER, "0"),
             ]),
             headers(&[
-                ("host", "gtt.lan"),
-                ("origin", "http://gtt.lan"),
+                ("host", "10.1.2.3"),
+                ("origin", "http://10.1.2.3"),
                 (CSRF_HEADER, "true"),
             ]),
-            headers(&[("host", "gtt.lan"), (CSRF_HEADER, "1")]),
-            headers(&[("host", "gtt.lan"), ("origin", "null"), (CSRF_HEADER, "1")]),
+            headers(&[("host", "10.1.2.3"), (CSRF_HEADER, "1")]),
+            headers(&[("host", "10.1.2.3"), ("origin", "null"), (CSRF_HEADER, "1")]),
             headers(&[
-                ("host", "gtt.lan"),
+                ("host", "10.1.2.3"),
                 ("origin", "http://evil.example"),
                 (CSRF_HEADER, "1"),
             ]),
             headers(&[
-                ("host", "gtt.lan"),
-                ("origin", "http://gtt.lan:8080"),
+                ("host", "10.1.2.3"),
+                ("origin", "http://10.1.2.3:8080"),
                 (CSRF_HEADER, "1"),
             ]),
             headers(&[
-                ("host", "gtt.lan"),
-                ("origin", "https://gtt.lan"),
+                ("host", "10.1.2.3"),
+                ("origin", "https://10.1.2.3"),
                 (CSRF_HEADER, "1"),
             ]),
             headers(&[
-                ("host", "gtt.lan"),
-                ("origin", "http://gtt.lan/"),
+                ("host", "10.1.2.3"),
+                ("origin", "http://10.1.2.3/"),
                 (CSRF_HEADER, "1"),
             ]),
         ] {

@@ -40,6 +40,8 @@ pub enum ErrorCode {
     CsrfRejected,
     #[serde(rename = "request.too_large")]
     TooLarge,
+    #[serde(rename = "request.timeout")]
+    Timeout,
     #[serde(rename = "validation.failed")]
     ValidationFailed,
     #[serde(rename = "setup.invalid_token")]
@@ -75,6 +77,7 @@ impl ErrorCode {
             Self::RateLimited => "rate_limited",
             Self::CsrfRejected => "csrf.rejected",
             Self::TooLarge => "request.too_large",
+            Self::Timeout => "request.timeout",
             Self::ValidationFailed => "validation.failed",
             Self::SetupInvalidToken => "setup.invalid_token",
             Self::SetupAlreadyDone => "setup.already_done",
@@ -115,6 +118,9 @@ pub enum FieldError {
     /// `current_password` of a password change does not match.
     #[serde(rename = "validation.current_password_wrong")]
     CurrentPasswordWrong,
+    /// `new_password` of a password change is the current password.
+    #[serde(rename = "validation.password_unchanged")]
+    PasswordUnchanged,
     /// The request body is not JSON of the expected shape.
     #[serde(rename = "validation.invalid_body")]
     InvalidBody,
@@ -158,6 +164,11 @@ pub enum ApiError {
     CsrfRejected,
     #[error("the request body is too large")]
     TooLarge,
+    /// The request body stalled for 10 s, or the request took over 30 s ([ADR 0042]).
+    ///
+    /// [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
+    #[error("the request took too long")]
+    Timeout,
     #[error("some fields are not valid")]
     Validation(FieldErrors),
     #[error("the setup token is not valid")]
@@ -203,6 +214,7 @@ impl ApiError {
             | Self::RegistrationClosed => StatusCode::FORBIDDEN,
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Timeout => StatusCode::REQUEST_TIMEOUT,
             Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SetupAlreadyDone
             | Self::EmailTaken
@@ -225,6 +237,7 @@ impl ApiError {
             Self::RateLimited { .. } => ErrorCode::RateLimited,
             Self::CsrfRejected => ErrorCode::CsrfRejected,
             Self::TooLarge => ErrorCode::TooLarge,
+            Self::Timeout => ErrorCode::Timeout,
             Self::Validation(_) => ErrorCode::ValidationFailed,
             Self::SetupInvalidToken => ErrorCode::SetupInvalidToken,
             Self::SetupAlreadyDone => ErrorCode::SetupAlreadyDone,
@@ -334,6 +347,7 @@ mod tests {
             ErrorCode::RateLimited,
             ErrorCode::CsrfRejected,
             ErrorCode::TooLarge,
+            ErrorCode::Timeout,
             ErrorCode::ValidationFailed,
             ErrorCode::SetupInvalidToken,
             ErrorCode::SetupAlreadyDone,

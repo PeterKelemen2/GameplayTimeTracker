@@ -40,6 +40,11 @@ protocol = { path = "crates/protocol" }
 axum = "0.8.9"
 tower = "0.5.3"
 tower-http = "0.7.1"
+# The server's accept loop (ADR 0042): HTTP/1 and HTTP/2 on one port, with timers for the header read timeout and
+# the HTTP/2 keep-alive, and a graceful shutdown. Already in the tree through axum.
+hyper-util = "0.1.22"
+# The `Body` trait, for a test body that sends its bytes slowly. Already in the tree through axum.
+http-body = "1.1.0"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 # GTT_PUBLIC_URL, parsed and checked as an http(s) origin. Already in the tree through reqwest.
 url = "2.5.9"
@@ -59,6 +64,11 @@ hex = "0.4.3"
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 # NFKC for usernames (ADR 0037), the same form as the database's `normalize(username, NFKC)`.
 unicode-normalization = "0.1.26"
+# The general category of a character: display names refuse format characters (Cf: bidi controls, zero-width
+# characters), ADR 0042. Already in the tree through sqlx.
+unicode-properties = { version = "0.1.5", default-features = false, features = [
+  "general-category",
+] }
 # `timestamptz` values, written as RFC 3339 in the API.
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
 

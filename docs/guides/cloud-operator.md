@@ -76,23 +76,35 @@ Do these steps in `<checkout>/docker`. Git ignores the files `Caddyfile` and `se
    The commands in this guide use `compose.yml`. If you use `compose.example.yml` as it is, add
    `-f compose.example.yml` to every `docker compose` command.
 
-2. Create the two secrets, as the header of the compose file says:
+2. Create the three secrets, as the header of the compose file says. There are two passwords:
 
    ```sh
    mkdir secrets && chmod 700 secrets
-   pw=$(openssl rand -hex 32)
-   printf '%s' "$pw" > secrets/postgres_password
-   printf 'postgres://gtt:%s@db:5432/gtt' "$pw" > secrets/gtt_database_url
+   printf '%s' "$(openssl rand -hex 32)" > secrets/postgres_password
+   gtt_pw=$(openssl rand -hex 32)
+   printf '%s' "$gtt_pw" > secrets/gtt_db_password
+   printf 'postgres://gtt:%s@db:5432/gtt' "$gtt_pw" > secrets/gtt_database_url
+   unset gtt_pw
    chmod 644 secrets/*
    ```
 
-   - Both files hold the same password. It is hex, so it needs no escaping in the URL.
+   | File                | What it holds                                                                     |
+   |---------------------|-----------------------------------------------------------------------------------|
+   | `postgres_password` | The password of the database superuser `postgres`. Only you use it.              |
+   | `gtt_db_password`   | The password of the role `gtt`, which the server connects as.                    |
+   | `gtt_database_url`  | `postgres://gtt:<gtt_db_password>@db:5432/gtt`, the same password inside the URL. |
+
+   - At the first start, Postgres runs `postgres-init/10-gtt-role.sh`. It creates the role `gtt` with the password
+     from `gtt_db_password`, and the database `gtt` that this role owns. The role is not a superuser, and it cannot
+     create databases or roles. So a fault in the server cannot use superuser rights: it cannot read files or run
+     programs on the database host, or reach other databases. The server warns at start when its role is a superuser.
+   - The passwords are hex, so they need no escaping in the URL.
      If you write the URL by hand, percent-encode `/`, `@` and `:` in the password.
    - The files are `0644` and the folder is `0700` for a reason. Compose mounts each file with the owner and mode of
-     the host file. The server runs as user 65532, not as you, so a `0600` file gives `Permission denied`.
-     The private folder keeps the other users of the host out.
-   - Postgres sets the password once, when it creates the database. If you change the secret files later, the
-     password inside the existing database does not change.
+     the host file. The containers do not run as you (the server runs as user 65532), so a `0600` file gives
+     `Permission denied`. The private folder keeps the other users of the host out.
+   - Postgres sets both passwords once, when it creates its data. If you change the secret files later, the passwords
+     inside the existing database do not change ([Troubleshooting](#troubleshooting) says how to change them).
 
 3. Put your domain on the first line of `Caddyfile`, in place of `gtt.example.com`.
    Caddy gets and renews the certificate by itself.
@@ -199,8 +211,9 @@ with `Secure`.
 2. **Set `X-Forwarded-For` and `X-Forwarded-Proto`.** The server reads the client address and the TLS status from them.
 3. **Set `GTT_PUBLIC_URL`** to the public `https` origin, such as `https://gtt.example.com`.
    The server compares the `Origin` header of every write with this address. If it is not set, the server uses the
-   `Host` header. A proxy that rewrites `Host` then makes every write fail with `403 csrf.rejected`, and nobody can
-   log in. The server warns at start when `GTT_PUBLIC_URL` is not set. It never reads `X-Forwarded-Host`.
+   `Host` header, but only when it is an IP address or `localhost`. **A server reached by a host name needs
+   `GTT_PUBLIC_URL`**: without it, every write fails with `403 csrf.rejected`, and nobody can log in. The server warns
+   at start when `GTT_PUBLIC_URL` is not set. It never reads `X-Forwarded-Host`.
 4. **Set `GTT_TRUSTED_PROXIES`** to the exact address of the proxy, with `/32` for IPv4 (`/128` for IPv6).
    The server reads the two forwarding headers only from these addresses.
 
@@ -286,9 +299,15 @@ Do not forward the port to the internet.
          - '8080:8080'
    ```
 
-3. Leave `GTT_PUBLIC_URL` unset, or set it to the exact address that people type, such as `http://gtt.lan:8080`.
-   If it is set, writes fail with `csrf.rejected` when someone opens the server under another name or by IP address.
-   If it is not set, the server warns at start. On a LAN you can ignore that warning.
+3. Set `GTT_PUBLIC_URL`, or leave it unset:
+   - **People open the server by a host name**, such as `http://gtt.lan:8080`: set `GTT_PUBLIC_URL` to that exact
+     address. Without it, the server refuses every write from a host name with `csrf.rejected`, because a host name
+     could be a name that an attacker points at your server (DNS rebinding).
+   - **People open it by its IP address only**, such as `http://192.168.1.20:8080`: you can leave it unset. Then the
+     server accepts the address in the `Host` header when it is an IP address or `localhost`. It warns at start; on a
+     LAN you can ignore that warning.
+
+   With `GTT_PUBLIC_URL` set, only that address works for writes, not another name or the IP address.
 4. Run `docker compose up -d` and open `http://<host>:8080`.
 
 What changes:
@@ -309,6 +328,12 @@ Setup and registration allow 10 requests in 15 minutes per IP. The exact rules a
 The limiter keeps its state in the memory of each server process. **The limits apply per replica.**
 With N replicas, a client can make up to N times each limit, and a restart clears the counters.
 The example runs one replica, which is right for most home servers.
+
+The server also limits connections. `GTT_MAX_CONNECTIONS` (default 1024) is the most connections open at once. When
+all are in use, a new connection waits until one closes. A client must send each request head within 10 s, and the
+server closes an idle connection 10 s after its last answer. A request body that stops for 10 s, or a request that
+takes more than 30 s, gets `408 request.timeout`. So a client that sends slowly on purpose cannot hold connections
+open for long. On a small host, set `GTT_MAX_CONNECTIONS` lower: each open connection costs a little memory.
 
 Password hashing has its own limit. One Argon2id hash uses 19 MiB of memory. `GTT_HASH_CONCURRENCY` says how many
 hashes run at once. When all slots are taken, a login gets `429 auth.busy`, and the client tries again after one
@@ -370,10 +395,13 @@ Keep a copy of `compose.yml`, `Caddyfile` and `secrets/` too.
 2. Make an empty database, and load the dump:
 
    ```sh
-   docker compose exec -T db dropdb -U gtt --force gtt
-   docker compose exec -T db createdb -U gtt gtt
+   docker compose exec -T db dropdb -U postgres --force gtt
+   docker compose exec -T db createdb -U postgres -O gtt gtt
    docker compose exec -T db pg_restore -U gtt -d gtt --exit-on-error < <backup-dir>/gtt-<date>.dump
    ```
+
+   The superuser `postgres` makes the database, because the role `gtt` may not. `gtt` loads the dump, so it owns
+   every table, as after a first start.
 
 3. Empty the volume, and unpack the copy that matches the dump:
 
@@ -428,6 +456,26 @@ To go back to an older version, restore the backup from step 1, and start the ol
 Keep the Postgres image in the 17 series. A newer major version cannot open the data of the older one.
 To move to a new major version, dump the database and restore it into a new one.
 
+### From an install where `gtt` is a superuser
+
+Before [ADR 0042](../decisions/0042-m5-security-review-decisions.md), the example compose file made `gtt` the
+database superuser. The server then warns at every start: `the database role is a superuser`. The init script does not
+run on an existing database, so change the roles by hand:
+
+1. Make a superuser for yourself, then take the rights away from `gtt`. `<new-password>` is a new hex password
+   (`openssl rand -hex 32`).
+
+   ```sh
+   docker compose exec -T db psql -U gtt -d gtt -c "CREATE ROLE postgres LOGIN SUPERUSER PASSWORD '<new-password>'"
+   docker compose exec -T db psql -U postgres -d gtt \
+     -c "ALTER ROLE gtt NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+   ```
+
+2. Put `<new-password>` in `secrets/postgres_password`. Copy the password of `gtt` (the one in `gtt_database_url`)
+   into a new file `secrets/gtt_db_password`, and make it `0644`.
+3. Compare your `compose.yml` with the example, and add the `gtt_db_password` secret and the `postgres-init` mount.
+4. Run `docker compose up -d`. The warning is gone.
+
 ## Configuration reference
 
 The server reads these environment variables. An invalid setting stops the server. The message names the variable
@@ -437,9 +485,10 @@ and never contains a secret.
 |--------------------------------|----------------------------|---------|----------------------------------------------------------------------|
 | `GTT_BIND`                     | `0.0.0.0:8080`             | no      | IP address and port to listen on. The image sets it. The health check reads it too. |
 | `GTT_DATABASE_URL`             | required                   | yes     | `postgres://user:password@host:5432/database`. The server uses no TLS to Postgres: keep the database on a private network. |
-| `GTT_PUBLIC_URL`               | unset                      | no      | The public origin, `http` or `https`, with no path. For the CSRF check and the setup link. |
+| `GTT_PUBLIC_URL`               | unset                      | no      | The public origin, `http` or `https`, with no path. For the CSRF check and the setup link. Required when people open the server by a host name. |
 | `GTT_TRUSTED_PROXIES`          | empty                      | no      | IP addresses or CIDRs, separated by commas. A CIDR with host bits set (`10.0.0.1/8`) is refused. |
 | `GTT_DB_MAX_CONNECTIONS`       | `10`                       | no      | Size of the connection pool. A whole number above 0.                 |
+| `GTT_MAX_CONNECTIONS`          | `1024`                     | no      | HTTP connections open at once. A new one waits until one closes. A whole number above 0. |
 | `GTT_HASH_CONCURRENCY`         | number of CPU threads      | no      | Password hashes that may run at once. A whole number above 0.        |
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`    | unset                      | no      | Email of the first admin. Needs the password too.                    |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME` | `admin`                    | no      | Username of the first admin. Needs the email and the password.       |
@@ -462,19 +511,32 @@ The server does not read them yet.
 **Every write fails with `403 csrf.rejected`, and login does nothing.**
 The `Origin` that the browser sends does not match the server's origin. Behind a proxy, set `GTT_PUBLIC_URL` to
 the public `https` origin, as people type it. Check that the proxy passes the original `Host`
-(nginx: `proxy_set_header Host $host;`). On a LAN with `GTT_PUBLIC_URL` set, open the server under that exact address.
+(nginx: `proxy_set_header Host $host;`). Without `GTT_PUBLIC_URL`, the server accepts writes only when the address is
+an IP address or `localhost`: to open it by a host name, set `GTT_PUBLIC_URL` to that address. With
+`GTT_PUBLIC_URL` set, open the server under that exact address.
 
 **`gtt` is `unhealthy`, or restarts again and again.**
 Read `docker compose logs gtt`. A bad setting stops the server with `Error: invalid configuration` and a
 `Caused by` line that names the variable. To run the check yourself, use
 `docker compose exec gtt /cloud-server healthcheck`. It prints one line when it fails.
 `/healthz` answers `503` when Postgres does not answer: read `docker compose logs db`.
-A common cause is a changed secret. The database keeps its old password ([First start](#first-start), step 2).
-To change it, run `ALTER USER gtt PASSWORD '<new>'` in the `db` container, and put the same password in both files.
+A common cause is a changed secret. The database keeps its old passwords ([First start](#first-start), step 2).
+To change the password of `gtt`, run
+`docker compose exec -T db psql -U postgres -c "ALTER ROLE gtt PASSWORD '<new>'"`, then put the same password in
+`gtt_db_password` and inside `gtt_database_url`. For `postgres`, use `ALTER ROLE postgres` and `postgres_password`.
 
 **`GTT_DATABASE_URL_FILE: cannot read /run/secrets/gtt_database_url: Permission denied`.**
 The secret file is not readable by user 65532. Run `chmod 644 secrets/*`, and keep the folder `0700`.
-The `db` container gives the same error for `postgres_password`.
+The `db` container gives the same error for `postgres_password` and `gtt_db_password`.
+
+**The log says `the database role is a superuser`.**
+The server connects as a superuser. It works, but a superuser can read files and run programs on the database host,
+and change every database there. Connect as a role that owns the database and is nothing more:
+[From an install where `gtt` is a superuser](#from-an-install-where-gtt-is-a-superuser).
+
+**`db` stops at the first start with `10-gtt-role.sh: /run/secrets/gtt_db_password is missing or empty`.**
+Create `secrets/gtt_db_password` ([First start](#first-start), step 2). Then remove the half-made database with
+`docker compose down -v`, which deletes the volumes, and start again. Do this only on a new install.
 
 **A warning about `X-Forwarded-*` headers from an untrusted peer, or all users get `429` together.**
 `GTT_TRUSTED_PROXIES` is missing or has the wrong address. Put the exact address of the proxy in it, with `/32`.

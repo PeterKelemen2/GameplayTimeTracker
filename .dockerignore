@@ -1,6 +1,8 @@
 # The build context of docker/Dockerfile is the repository root. An allow list: everything is out
-# unless a line below puts it in, so a file such as .env or a local database can never reach the
-# image. When the Dockerfile needs another file, add it here.
+# unless a line below puts it in, so a file at the root such as .env or a local database never
+# reaches the image. The folders that are put back in come whole, with any file in them, so the last
+# lines take secrets and local files out of them again. When the Dockerfile needs another file, add
+# it here.
 *
 
 # The Cargo workspace. It includes the Tauri crate: Cargo reads every member's manifest, although
@@ -22,3 +24,10 @@
 **/target
 **/node_modules
 **/dist
+
+# Secrets and local files inside the folders above (ADR 0042). They come after the lines that put
+# the folders back in: the last matching line wins.
+**/.env*
+**/*.local
+**/*.pem
+**/*.key

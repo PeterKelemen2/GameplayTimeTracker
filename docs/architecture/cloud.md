@@ -39,9 +39,10 @@ a panic. A secret given both plainly and as `_FILE` is a startup error. A `_FILE
 |-------------------------------------------|-----------------------|----------------------------------------------------------------|
 | `GTT_BIND`                                | `0.0.0.0:8080`        | Address and port to listen on                                  |
 | `GTT_DATABASE_URL` or `_FILE`             | required              | Postgres connection URL                                        |
-| `GTT_PUBLIC_URL`                          | unset                 | Public address: CSRF origin ([ADR 0038]), the setup link       |
+| `GTT_PUBLIC_URL`                          | unset                 | Public address: CSRF origin ([ADR 0038]), the setup link. Required to reach the server by a host name ([ADR 0042]) |
 | `GTT_TRUSTED_PROXIES`                     | empty                 | Proxy IPs or CIDRs, comma-separated ([ADR 0039])               |
 | `GTT_DB_MAX_CONNECTIONS`                  | `10`                  | Size of the connection pool ([ADR 0036])                       |
+| `GTT_MAX_CONNECTIONS`                     | `1024`                | HTTP connections open at once ([ADR 0042])                     |
 | `GTT_HASH_CONCURRENCY`                    | available parallelism | Argon2id hashes that may run at once ([ADR 0037])              |
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin ([ADR 0037])                  |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin                            |
@@ -83,11 +84,24 @@ Limits ([ADR 0039]):
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
   times each limit.
 
+Timeouts and the connection cap ([ADR 0042]). The server runs its own accept loop on hyper-util, with HTTP/1.1 and
+cleartext HTTP/2 on one port:
+
+| Limit                      | Value                         | What happens                                                    |
+|----------------------------|-------------------------------|-----------------------------------------------------------------|
+| Request head (HTTP/1)      | 10 s                          | The connection is closed. Also the first bytes that tell HTTP/1 from HTTP/2 |
+| Idle keep-alive (HTTP/1)   | 10 s after the last response  | The connection is closed. hyper restarts the head timer after each response |
+| HTTP/2 keep-alive          | a ping every 20 s, 10 s to answer | A peer that does not answer is dropped. HTTP/2 has no idle timeout |
+| Request body               | 10 s between two parts        | `408 request.timeout`                                           |
+| Whole request              | 30 s                          | `408 request.timeout`, with the security headers                |
+| Open connections           | `GTT_MAX_CONNECTIONS` (1024)  | The server stops accepting until one closes; new ones wait in the kernel's backlog |
+| Shutdown (SIGTERM, Ctrl-C) | 10 s                          | The server stops accepting and lets open requests finish, then closes what is left |
+
 The middleware order, from the outside in: request log (method and path only), request context (client IP and TLS
-status, then the security headers on the way out), general rate limiter, body limit, CSRF check (API routes only),
-handler. The context comes first because every later step needs it, and so that the headers also cover the `413` and
-`429` answers that no handler writes. The rate limiter comes before the body limit, so a flood is refused before any
-body is read.
+status, then the security headers on the way out), request timeout, general rate limiter, body timeout, body limit,
+CSRF check (API routes only), handler. The context comes first because every later step needs it, and so that the
+headers also cover the `408`, `413` and `429` answers that no handler writes. The rate limiter comes before the body
+limit, so a flood is refused before any body is read.
 
 ## Transport security
 
@@ -135,7 +149,8 @@ and `X-Forwarded-Proto` only from the IPs and CIDRs in `GTT_TRUSTED_PROXIES`, an
 
 The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessions).
 
-- **Login is by email.** Emails are trimmed, stored lower-cased and unique. The username is a display handle, not a
+- **Login is by email.** Emails are trimmed, normalized to Unicode NFC, stored lower-cased and unique ([ADR 0042]).
+  NFC first, so a composed `é` and an `e` with a combining accent are one email. The username is a display handle, not a
   login name.
 - **Passwords** are hashed with Argon2id, m = 19 MiB, t = 2, p = 1 (OWASP). The parameters are stored in the PHC
   string, so they can be raised later; a login with older parameters stores a new hash. A password has at least 12
@@ -169,7 +184,9 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     or `open`).
 - **Invites.** An admin creates an invite with a role (`user` or `admin`) and a lifetime of 1 hour to 30 days
   (default 7 days). The 256-bit token is shown once, as the path `/invite?token=<token>`; only its SHA-256 is stored.
-  An unknown, used or expired token gets the same `403 invite.invalid`. Admins list invites (without tokens, with the
+  An unknown, used or expired token gets the same `403 invite.invalid`, and so does the invite of a creator who is
+  disabled or no longer holds `users.manage` ([ADR 0042]); the invite stays unused and works again if the creator gets
+  the permission back. Admins list invites (without tokens, with the
   status `active`, `used` or `expired`) and revoke unused ones, expired or not; a used or unknown invite is `404`.
 - **Login rate limits** ([ADR 0039]) apply per IP (20 in 5 minutes) and per `(email, IP)` pair, with exponential
   backoff after 5 failures (2^(n−5) s, at most 15 minutes).
@@ -178,6 +195,9 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     login outright. It is keyed by the lower-cased email string, so unknown emails behave the same.
   - Setup and invite redemption allow 10 requests per IP in 15 minutes. Setup and registration share this budget.
   - The rate limit is checked before any password hashing starts.
+  - `POST /api/v1/me/password` counts as a login attempt of the session user's email from the client IP
+    ([ADR 0042]): the same limits run before `current_password` is verified, and a wrong one counts as a failure. A
+    stolen session cookie cannot guess the password faster than the login form.
   - The per-IP limits are GCRA limiters (`governor`): login allows 20 at once, then one more every 15 seconds;
     setup and registration allow 10 at once, then one more every 90 seconds. An IPv6 client is keyed by its /64, so
     a host cannot step around a limit by changing its address inside its block.
@@ -200,7 +220,11 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     revocation was missed.
 - **Usernames** are compared case-insensitively and after Unicode NFKC normalization (unique index on
   `lower(normalize(username, NFKC))`). `Admin` and `admin` cannot both exist on the public feed. A username has 3 to
-  32 characters: letters, digits, `_`, `-` and `.`, with no punctuation at the start or the end.
+  32 characters after NFKC: the ASCII letters and digits, `_`, `-` and `.`, with no punctuation at the start or the
+  end ([ADR 0042]). ASCII only, so a name in another script cannot look like an existing one (Cyrillic `а` and Latin
+  `a`). A full-width `ａｄｍｉｎ` is still accepted: NFKC makes it `admin`.
+- **Display names** have at most 64 characters, with no control characters (Cc) and no format characters (Cf: bidi
+  controls such as U+202E, zero-width spaces), except U+200D, the zero-width joiner of emoji sequences ([ADR 0042]).
 - **Admins** create users with a password they choose; such a user gets `must_change_password`. The last active
   admin cannot be disabled or lose the `admin` role (`409 users.last_admin`), and an admin cannot disable themselves
   (`409 users.cannot_disable_self`).
@@ -219,7 +243,8 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   3. At the next login, the user must choose a new password before doing anything else. The server enforces this,
      not only the UI. While `must_change_password` is set, every API call returns
      `403 auth.password_change_required`, except `POST /api/v1/me/password` (which needs the temporary password as
-     `current_password`), `POST /api/v1/auth/logout` and `GET /api/v1/me`. The UI reads `GET /me` after a reload to
+     `current_password`), `POST /api/v1/auth/logout` and `GET /api/v1/me`. A new password that equals the current one
+     gets `422` (`new_password: validation.password_unchanged`), with or without the flag ([ADR 0042]). The UI reads `GET /me` after a reload to
      know that it must show the change form.
 
 ### Web sessions
@@ -232,11 +257,14 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
 - **CSRF.** Every mutating request under `/api/` must carry `X-GTT-CSRF: 1`, and its `Origin` must equal the
   server's own origin; otherwise `403 csrf.rejected`. With `SameSite=Lax`, this blocks cross-site form posts.
   - **The server's origin** is the origin of `GTT_PUBLIC_URL` when it is set. Otherwise it is
-    `<scheme>://<Host header>`, with the scheme from the request's TLS status. `X-Forwarded-Host` is never read. The
-    server warns at start when `GTT_PUBLIC_URL` is not set.
+    `<scheme>://<Host header>`, with the scheme from the request's TLS status, but only when the host is an IP address
+    (v4 or v6) or `localhost` ([ADR 0042]). For any other host the check fails: a host name could be an attacker's
+    name that resolves to the server (DNS rebinding). So **a server reached by a host name needs `GTT_PUBLIC_URL`**.
+    `X-Forwarded-Host` is never read. The server warns at start when `GTT_PUBLIC_URL` is not set.
   - A request with no `Origin` header is rejected, with or without a cookie.
   - The check runs on the API routes that exist. A request to an unknown `/api/` path gets `404 not_found` without
-    it, as it changes nothing.
+    it, as it changes nothing. A mutating method that a known path does not have gets the check too, so it answers
+    `403 csrf.rejected` instead of `405` when it fails the check ([ADR 0042]).
   - Login, setup, register and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim
     into the attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a
     plain HTML form. M6 exempts requests that carry a bearer token and no cookie.
@@ -698,13 +726,15 @@ services:
     image: postgres:17.12-bookworm
     restart: unless-stopped
     environment:
-      POSTGRES_USER: gtt
-      POSTGRES_DB: gtt
+      POSTGRES_USER: postgres # the superuser, for the operator only
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets:
       - postgres_password
+      - gtt_db_password
     volumes:
       - gtt-db:/var/lib/postgresql/data
+      # docker/postgres-init/10-gtt-role.sh: creates the role and the database `gtt` on the first start.
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     networks:
       - backend
     healthcheck:
@@ -717,6 +747,8 @@ services:
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
+  gtt_db_password:
+    file: ./secrets/gtt_db_password
   gtt_database_url:
     file: ./secrets/gtt_database_url
 
@@ -740,9 +772,14 @@ volumes:
   and in process listings. The example contains no default passwords, because people copy examples as they are. The
   compose file mounts each secret file from `docker/secrets/` by bind mount, so the file keeps the owner and mode that
   it has on the host. The server runs as user 65532, not as the operator, so the files must be readable by every user
-  (`chmod 644`) while the folder stays private (`chmod 700`). The password is in two files: in
-  `postgres_password`, and inside the URL in `gtt_database_url` (`postgres://gtt:<password>@db:5432/gtt`). Use a hex
-  password (`openssl rand -hex 32`): it needs no escaping in the URL.
+  (`chmod 644`) while the folder stays private (`chmod 700`). Three files ([ADR 0042]):
+  - `postgres_password`: the database superuser `postgres`, for the operator only.
+  - `gtt_db_password`: the role `gtt` that the server connects as. `docker/postgres-init/10-gtt-role.sh` creates it on
+    the first start, `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, with the database `gtt` that it owns.
+  - `gtt_database_url`: `postgres://gtt:<gtt_db_password>@db:5432/gtt`.
+
+  Use hex passwords (`openssl rand -hex 32`): they need no escaping in the URL. The server logs a warning at start
+  when its role is a superuser.
 - **Without a proxy** (plain HTTP on a LAN), publish `8080:8080` on `gtt` and leave `GTT_TRUSTED_PROXIES` unset.
 - **Image.** A multi-stage build: the web UI with node and pnpm, then `cloud-server` in release mode, then the runtime
   image `gcr.io/distroless/cc-debian12:nonroot`. All three base images are pinned by digest. It runs as the nonroot
@@ -772,3 +809,4 @@ volumes:
 [ADR 0039]: ../decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 [ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
 [ADR 0041]: ../decisions/0041-the-m5-web-ui.md
+[ADR 0042]: ../decisions/0042-m5-security-review-decisions.md

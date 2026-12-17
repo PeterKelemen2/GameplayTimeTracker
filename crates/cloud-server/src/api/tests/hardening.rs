@@ -13,7 +13,7 @@ use crate::{
 };
 
 const CLIENT: &str = "198.51.100.9";
-const TLS_ORIGIN: &str = "https://gtt.test:8080";
+const TLS_ORIGIN: &str = "https://127.0.0.1:8080";
 
 /// A server behind a proxy: the test peer [`PEER`] and `10.0.0.0/8` are trusted.
 fn behind_proxy(pool: PgPool) -> Server {

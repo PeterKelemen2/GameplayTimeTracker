@@ -13,6 +13,7 @@ base64.workspace = true
 getrandom.workspace = true
 governor.workspace = true
 hex.workspace = true
+hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service", "tokio"] }
 ipnet.workspace = true
 protocol.workspace = true
 rust-embed.workspace = true
@@ -28,14 +29,18 @@ thiserror.workspace = true
 time.workspace = true
 # `io-util`: the healthcheck reads and writes a plain TCP stream.
 tokio = { workspace = true, features = ["net", "io-util"] }
-tower-http = { workspace = true, features = ["limit", "trace"] }
+# `Service`: the accept loop calls the router's make-service (`crate::server`).
+tower.workspace = true
+tower-http = { workspace = true, features = ["limit", "timeout", "trace"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-normalization.workspace = true
+unicode-properties.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+http-body.workspace = true
 specta-serde.workspace = true
 specta-typescript.workspace = true
 tempfile.workspace = true

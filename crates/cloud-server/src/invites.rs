@@ -117,18 +117,35 @@ pub struct Consumed {
     pub role_id: Uuid,
 }
 
+/// The condition that the invite `i`'s creator can still invite: an active user who holds `users.manage` through a
+/// role ([ADR 0042]). An invite of an admin who was disabled or demoted no longer works. A macro, so `concat!` can
+/// build static SQL with it.
+///
+/// [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
+macro_rules! creator_can_invite {
+    () => {
+        "EXISTS (SELECT 1 FROM users c
+                 JOIN user_roles ur ON ur.user_id = c.id
+                 JOIN role_permissions rp ON rp.role_id = ur.role_id
+                 JOIN permissions p ON p.id = rp.permission_id
+                 WHERE c.id = i.created_by_user_id AND c.is_active AND p.name = 'users.manage')"
+    };
+}
+
 /// Consumes the invite with this token: one conditional `UPDATE`, so of two concurrent transactions only one gets the
-/// row; the other waits for the first to commit, then finds it used. `None` for an unknown, used or expired token.
+/// row; the other waits for the first to commit, then finds it used. `None` for an unknown, used or expired token,
+/// and for an invite whose creator is no longer an active user with `users.manage`; such an invite stays unused.
 /// Call [`mark_used_by`] after the user exists, in the same transaction.
 pub async fn consume(
     conn: &mut PgConnection,
     token: &str,
 ) -> Result<Option<Consumed>, sqlx::Error> {
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "UPDATE invites SET used_at = now()
-         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
-         RETURNING id, role_id",
-    )
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(concat!(
+        "UPDATE invites i SET used_at = now()
+         WHERE i.token_hash = $1 AND i.used_at IS NULL AND i.expires_at > now() AND ",
+        creator_can_invite!(),
+        " RETURNING i.id, i.role_id"
+    ))
     .bind(token::hash_hex(token))
     .fetch_optional(&mut *conn)
     .await?;
@@ -149,12 +166,15 @@ pub async fn mark_used_by(
     Ok(())
 }
 
-/// `true` when the token names an unused invite that has not expired. A cheap check before hashing; only
-/// [`consume`] decides.
+/// `true` when the token names an unused invite that has not expired and whose creator can still invite. A cheap
+/// check before hashing; only [`consume`] decides.
 pub async fn is_usable(conn: &mut PgConnection, token: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM invites WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now())",
-    )
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM invites i
+                        WHERE i.token_hash = $1 AND i.used_at IS NULL AND i.expires_at > now() AND ",
+        creator_can_invite!(),
+        ")"
+    ))
     .bind(token::hash_hex(token))
     .fetch_one(&mut *conn)
     .await

@@ -23,7 +23,7 @@ const confirm = defineModel<string>('confirm', { required: true })
     v-model="username"
     label="Username"
     autocomplete="nickname"
-    hint="3 to 32 characters: letters, digits, _, - and . only."
+    hint="3 to 32 characters: A to Z, a to z, 0 to 9, _, - and . only."
     :error="errors.username"
   />
   <TextField

@@ -7,6 +7,7 @@
 //! | `GTT_PUBLIC_URL`                          | unset                 | The public http(s) origin                  |
 //! | `GTT_TRUSTED_PROXIES`                     | empty                 | Proxy IPs or CIDRs, comma-separated        |
 //! | `GTT_DB_MAX_CONNECTIONS`                  | `10`                  | Size of the connection pool                |
+//! | `GTT_MAX_CONNECTIONS`                     | `1024`                | HTTP connections open at once              |
 //! | `GTT_HASH_CONCURRENCY`                    | available parallelism | Password hashes that may run at once       |
 //! | `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin           |
 //! | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin        |
@@ -37,6 +38,7 @@ use url::Url;
 
 pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8080));
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 pub const DEFAULT_BOOTSTRAP_USERNAME: &str = "admin";
 
 const BIND: &str = "GTT_BIND";
@@ -45,6 +47,7 @@ const DATABASE_URL_FILE: &str = "GTT_DATABASE_URL_FILE";
 const PUBLIC_URL: &str = "GTT_PUBLIC_URL";
 const TRUSTED_PROXIES: &str = "GTT_TRUSTED_PROXIES";
 const DB_MAX_CONNECTIONS: &str = "GTT_DB_MAX_CONNECTIONS";
+const MAX_CONNECTIONS: &str = "GTT_MAX_CONNECTIONS";
 const HASH_CONCURRENCY: &str = "GTT_HASH_CONCURRENCY";
 const BOOTSTRAP_EMAIL: &str = "GTT_BOOTSTRAP_ADMIN_EMAIL";
 const BOOTSTRAP_USERNAME: &str = "GTT_BOOTSTRAP_ADMIN_USERNAME";
@@ -63,6 +66,8 @@ pub struct Config {
     /// [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
     pub trusted_proxies: Vec<IpNet>,
     pub db_max_connections: u32,
+    /// The most HTTP connections open at once ([`crate::server`]); a new one waits until a slot frees.
+    pub max_connections: NonZeroUsize,
     pub hash_concurrency: NonZeroUsize,
     /// Set when `GTT_BOOTSTRAP_ADMIN_EMAIL` and the password are set. The bootstrap uses it only while no user exists
     /// ([ADR 0037]). The email, username and password rules are checked there, not here.
@@ -195,6 +200,16 @@ impl Config {
                 })?,
         };
 
+        let max_connections = match source.get(MAX_CONNECTIONS)? {
+            None => NonZeroUsize::new(DEFAULT_MAX_CONNECTIONS).expect("the default is not zero"),
+            Some(value) => value.parse::<NonZeroUsize>().map_err(|_| {
+                invalid(
+                    MAX_CONNECTIONS,
+                    format!("`{value}` is not a whole number above 0"),
+                )
+            })?,
+        };
+
         let hash_concurrency = match source.get(HASH_CONCURRENCY)? {
             None => std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
             Some(value) => value.parse::<NonZeroUsize>().map_err(|_| {
@@ -213,6 +228,7 @@ impl Config {
             public_url,
             trusted_proxies,
             db_max_connections,
+            max_connections,
             hash_concurrency,
             bootstrap_admin,
         })
@@ -462,6 +478,7 @@ mod tests {
         assert_eq!(config.public_url, None);
         assert!(config.trusted_proxies.is_empty());
         assert_eq!(config.db_max_connections, 10);
+        assert_eq!(config.max_connections.get(), 1024);
         assert!(config.hash_concurrency.get() >= 1);
         assert!(config.bootstrap_admin.is_none());
         assert_eq!(config.database.expose().get_host(), "db");
@@ -483,9 +500,11 @@ mod tests {
         let config = parse_db(&[
             (BIND, "127.0.0.1:9000"),
             (DB_MAX_CONNECTIONS, "3"),
+            (MAX_CONNECTIONS, "50"),
             (HASH_CONCURRENCY, "2"),
         ])
         .unwrap();
+        assert_eq!(config.max_connections.get(), 50);
         assert_eq!(config.bind, "127.0.0.1:9000".parse().unwrap());
         assert_eq!(config.db_max_connections, 3);
         assert_eq!(config.hash_concurrency.get(), 2);
@@ -523,6 +542,8 @@ mod tests {
             (DB_MAX_CONNECTIONS, "0"),
             (DB_MAX_CONNECTIONS, "-1"),
             (DB_MAX_CONNECTIONS, "ten"),
+            (MAX_CONNECTIONS, "0"),
+            (MAX_CONNECTIONS, "lots"),
             (HASH_CONCURRENCY, "0"),
             (HASH_CONCURRENCY, "1.5"),
         ] {

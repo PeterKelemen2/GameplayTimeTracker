@@ -17,6 +17,7 @@ pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
 pub mod request_context;
+pub mod server;
 pub mod settings;
 #[cfg(test)]
 mod testing;
@@ -28,13 +29,14 @@ use std::sync::{Arc, atomic::AtomicBool};
 use axum::{
     Router,
     extract::{DefaultBodyLimit, FromRef},
-    http::Request,
+    http::{Request, StatusCode},
     middleware,
     routing::get,
 };
 use sqlx::PgPool;
 use tower_http::{
     limit::RequestBodyLimitLayer,
+    timeout::{RequestBodyTimeoutLayer, TimeoutLayer},
     trace::{DefaultOnResponse, TraceLayer},
 };
 use tracing::Level;
@@ -141,13 +143,19 @@ pub fn app(state: AppState) -> Router {
     // 2. request context: the client IP and the TLS status ([ADR 0039]), which every layer below needs. It is the
     //    outermost of ours, so the security headers and the JSON 413 cover every response, also the 413 and 429
     //    that the layers below answer without a handler.
-    // 3. general rate limiter: cheap, and before anything reads a body, so a flood (also of oversized bodies) is
+    // 3. request timeout, 30 s ([ADR 0042]): a plain 408 that 2 turns into `408 request.timeout`.
+    // 4. general rate limiter: cheap, and before anything reads a body, so a flood (also of oversized bodies) is
     //    refused at once. It needs the client IP from 2.
-    // 4. body limit, 64 KiB: `RequestBodyLimitLayer` refuses a large `Content-Length` before any handler runs and
+    // 5. body timeout, 10 s between two parts of the body ([ADR 0042]): [`api::ApiJson`] answers a stalled body
+    //    with `408 request.timeout`.
+    // 6. body limit, 64 KiB: `RequestBodyLimitLayer` refuses a large `Content-Length` before any handler runs and
     //    caps a streamed body; `DefaultBodyLimit` is the extractors' limit ([`hardening::BODY_LIMIT`] on M7 routes).
-    // 5. CSRF, on the API routes only (`route_layer` in [`api::router`]), then the handlers.
+    // 7. CSRF, on the API routes only (`route_layer` in [`api::router`]), then the handlers.
+    //
+    // The connection timeouts (the request head, idle keep-alive) are in [`server`].
     //
     // [ADR 0039]: ../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+    // [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
     Router::new()
         .route("/healthz", get(web::healthz))
         .merge(api::router(state.clone()))
@@ -155,9 +163,16 @@ pub fn app(state: AppState) -> Router {
         .fallback(web::fallback)
         .layer(DefaultBodyLimit::max(hardening::BODY_LIMIT))
         .layer(RequestBodyLimitLayer::new(hardening::BODY_LIMIT))
+        .layer(RequestBodyTimeoutLayer::new(
+            hardening::REQUEST_BODY_TIMEOUT,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::limits::general,
+        ))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            hardening::REQUEST_TIMEOUT,
         ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -171,8 +186,9 @@ pub fn app(state: AppState) -> Router {
 pub fn warn_about_config(config: &Config) {
     if config.public_url.is_none() {
         tracing::warn!(
-            "GTT_PUBLIC_URL is not set: the CSRF check takes the server's origin from the Host header, and the setup \
-             link is logged without a host. Set it to the address users open, for example https://gtt.example.com"
+            "GTT_PUBLIC_URL is not set: the CSRF check takes the server's origin from the Host header, but only when \
+             it is an IP address or localhost, and the setup link is logged without a host. To reach the server by a \
+             host name, set GTT_PUBLIC_URL to the address users open, for example https://gtt.example.com"
         );
     }
 }

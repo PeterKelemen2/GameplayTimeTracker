@@ -39,8 +39,8 @@ use crate::{
     users::{self, NewUser},
 };
 
-const HOST: &str = "gtt.test:8080";
-const ORIGIN: &str = "http://gtt.test:8080";
+const HOST: &str = "127.0.0.1:8080";
+const ORIGIN: &str = "http://127.0.0.1:8080";
 const PASSWORD: &str = "correct horse battery";
 const PEER: ([u8; 4], u16) = ([203, 0, 113, 7], 40000);
 
@@ -737,7 +737,7 @@ db_test! {
             .await
             .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
         patch()
-            .origin(Some("https://gtt.test:8080"))
+            .origin(Some("https://127.0.0.1:8080"))
             .send()
             .await
             .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
@@ -1030,6 +1030,13 @@ db_test! {
         reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
         assert_eq!(reply.json["details"], json!({ "display_name": "validation.display_name_too_long" }));
 
+        // A bidi override could make the name read backwards; zero-width characters hide a difference.
+        for bad in ["Alice\u{202e}gnp.exe", "Al\u{200b}ice"] {
+            let reply = patch(json!({ "display_name": bad })).await;
+            reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+            assert_eq!(reply.json["details"], json!({ "display_name": "validation.display_name_invalid" }));
+        }
+
         let reply = patch(json!({ "display_name": null })).await;
         assert_eq!(reply.json["display_name"], Value::Null);
     }
@@ -1073,6 +1080,10 @@ db_test! {
         assert_eq!(reply.json["details"], json!({ "current_password": "validation.current_password_wrong" }));
         let reply = change(PASSWORD, "short").await;
         assert_eq!(reply.json["details"], json!({ "new_password": "validation.password_too_short" }));
+        // The new password must differ from the current one.
+        let reply = change(PASSWORD, PASSWORD).await;
+        reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+        assert_eq!(reply.json["details"], json!({ "new_password": "validation.password_unchanged" }));
 
         let reply = change(PASSWORD, "a brand new password").await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);

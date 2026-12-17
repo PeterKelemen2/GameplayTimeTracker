@@ -1,6 +1,6 @@
 # 0037: Accounts: Argon2id behind a semaphore, email login, a setup token or env bootstrap, and hashed single-use invites
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md)
 
 ## Context
 

@@ -231,3 +231,29 @@ db_test! {
         prepare(&pool, &config, &hasher).await.unwrap();
     }
 }
+
+db_test! {
+    async fn a_superuser_role_is_warned_about_and_a_plain_role_is_not(pool: PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        let superuser: bool =
+            sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        let log = crate::testing::LogCapture::start();
+        assert_eq!(warn_if_superuser(&mut conn).await.unwrap(), superuser);
+        assert_eq!(log.text().contains("the database role is a superuser"), superuser);
+
+        // A plain role, for this connection only. Role names are cluster-wide, so the name is unique.
+        if superuser {
+            let role = format!("gtt_plain_{}", Uuid::now_v7().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} NOLOGIN"))).execute(&mut *conn).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {role}"))).execute(&mut *conn).await.unwrap();
+            let log = crate::testing::LogCapture::start();
+            assert!(!warn_if_superuser(&mut conn).await.unwrap());
+            assert!(!log.text().contains("superuser"), "{}", log.text());
+            sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}"))).execute(&mut *conn).await.unwrap();
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # 0036: One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md)
 
 ## Context
 
@@ -90,7 +90,8 @@ bounded wait gives an error instead of a hung request when the database is slow 
   creates each table.
 - Two foreign keys are missing until M6 and M7. Until then nothing writes `auth_sessions.device_id` or
   `users.profile_picture_blob_id`, so no row can point at a row that does not exist.
-- A bug or an injected query cannot change or delete audit entries. An operator with database access still can.
+- A bug or an injected query cannot change or delete audit entries. This holds only when the app role is not a
+  superuser ([ADR 0042](0042-m5-security-review-decisions.md)). An operator with database access still can.
 - No user is ever deleted in M5 (admins disable users), so the trigger never blocks a cascade from `users`. A later
   feature that deletes users must keep their audit rows.
 - `cargo test` stays green on a machine without Docker. A developer who changes queries must start the test database

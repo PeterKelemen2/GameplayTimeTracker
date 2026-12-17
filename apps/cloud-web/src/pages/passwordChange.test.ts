@@ -59,6 +59,22 @@ describe('the forced password change', () => {
     expect(document.querySelector('nav[aria-label="Main"]')).not.toBeNull()
   })
 
+  it('refuses a new password that is the current one before it asks the server', async () => {
+    const api = mockApi({
+      'GET /api/v1/server-info': json(serverInfo()),
+      'GET /api/v1/me': json(forced()),
+    })
+    await mountApp('/profile')
+    await fill('Temporary password', 'temporary-password-1')
+    await fill('New password', 'temporary-password-1')
+    await fill('Confirm new password', 'temporary-password-1')
+    await button('Change password').trigger('click')
+    await settle()
+    expect(api.to('POST /api/v1/me/password')).toHaveLength(0)
+    expect(field('New password').attributes('aria-invalid')).toBe('true')
+    expect(alerts()).toEqual(['The new password must be different from the current one.'])
+  })
+
   it('shows "this is not your current password" next to the field', async () => {
     mockApi({
       'GET /api/v1/server-info': json(serverInfo()),

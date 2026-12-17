@@ -5,6 +5,7 @@ import { ref } from 'vue'
 import { changePassword } from '../api/endpoints'
 import { useForm } from '../composables/useForm'
 import { passwordChanged } from '../stores/session'
+import { fieldMessage } from '../messages'
 import { newPasswordErrors } from '../validation'
 import StatusMessage from './StatusMessage.vue'
 import TextField from './TextField.vue'
@@ -32,6 +33,9 @@ async function onSubmit(): Promise<void> {
     problems.current_password = props.forced
       ? 'Enter the temporary password.'
       : 'Enter your current password.'
+  } else if (!problems.new_password && password.value === current.value) {
+    // The server refuses it too (ADR 0042).
+    problems.new_password = fieldMessage('new_password', 'validation.password_unchanged')
   }
   if (Object.keys(problems).length > 0) {
     invalid(problems)

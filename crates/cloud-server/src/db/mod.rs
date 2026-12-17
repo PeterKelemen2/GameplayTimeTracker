@@ -102,6 +102,7 @@ async fn startup_steps(
         .await
         .context("cannot run the database migrations")?;
     tracing::info!("database migrations are up to date");
+    warn_if_superuser(conn).await?;
 
     // The first admin (ADR 0037): after the migrations, under the same lock.
     bootstrap::at_startup(conn, config, hasher).await
@@ -121,6 +122,27 @@ async fn connect_for_startup(options: &PgConnectOptions) -> anyhow::Result<PgCon
             Err(error) => return Err(error).context("cannot connect to the database"),
         }
     }
+}
+
+/// Logs a warning when the server's database role is a superuser, and returns whether it is. A superuser can drop
+/// the triggers that keep `audit_log` append-only ([ADR 0036], [ADR 0042]), so the server should connect as a role
+/// that owns its database and nothing more.
+///
+/// [ADR 0036]: ../../../../docs/decisions/0036-postgres-schema-migrations-and-test-database.md
+/// [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
+pub async fn warn_if_superuser(conn: &mut PgConnection) -> anyhow::Result<bool> {
+    let superuser: bool =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&mut *conn)
+            .await
+            .context("cannot read the database role")?;
+    if superuser {
+        tracing::warn!(
+            "the database role is a superuser: it can turn off the append-only audit log. Connect as a role that \
+             is not a superuser and owns the database (docs/guides/cloud-operator.md)"
+        );
+    }
+    Ok(superuser)
 }
 
 /// `true` when the database answers `SELECT 1` within [`HEALTH_TIMEOUT`].

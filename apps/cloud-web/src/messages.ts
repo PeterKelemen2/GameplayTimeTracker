@@ -9,12 +9,14 @@ const FIELD_MESSAGES: Record<FieldError, string> = {
   'validation.username_too_short': 'The username needs at least 3 characters.',
   'validation.username_too_long': 'The username can have at most 32 characters.',
   'validation.username_invalid':
-    'Use only letters, digits, "_", "-" and ".", with no punctuation at the start or the end.',
+    'Use only the letters A to Z (upper or lower case), the digits 0 to 9, "_", "-" and ".", with no punctuation at the start or the end.',
   'validation.display_name_too_long': 'The display name can have at most 64 characters.',
-  'validation.display_name_invalid': 'The display name cannot contain control characters.',
+  'validation.display_name_invalid':
+    'The display name cannot contain control characters or invisible formatting characters.',
   'validation.password_too_short': 'The password needs at least 12 characters.',
   'validation.password_too_long': 'The password is too long. It can have at most 1024 bytes.',
   'validation.current_password_wrong': 'This is not your current password.',
+  'validation.password_unchanged': 'The new password must be different from the current one.',
   'validation.invalid_body': 'The server could not read the form. Reload the page and try again.',
   'validation.role_unknown': 'This role does not exist.',
   'validation.out_of_range': 'This value is out of range.',
@@ -59,9 +61,11 @@ export function describeError(error: ApiError): string {
         ? 'Too many attempts. Try again later.'
         : `Too many attempts. Try again in ${error.retryAfter} s.`
     case 'csrf.rejected':
-      return 'The server refused the request as a cross-site request. Reload the page. If this keeps happening, the server needs GTT_PUBLIC_URL set to its address.'
+      return 'The server refused the request as a cross-site request. Reload the page. If this keeps happening, the server needs GTT_PUBLIC_URL set to the address you open.'
     case 'request.too_large':
       return 'The request was too large.'
+    case 'request.timeout':
+      return 'The request took too long. Check your connection and try again.'
     case 'validation.failed':
       return 'Some fields are not valid.'
     case 'setup.invalid_token':

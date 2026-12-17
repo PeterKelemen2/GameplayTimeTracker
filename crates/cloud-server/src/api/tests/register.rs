@@ -287,3 +287,98 @@ db_test! {
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
     }
 }
+
+db_test! {
+    async fn an_invite_of_a_disabled_or_demoted_admin_is_invalid_and_stays_unused(pool: PgPool) {
+        let server = Server::new(pool);
+        server.set_mode(RegistrationMode::Invite).await;
+        let (invite_id, token) = server.invite(USER_ROLE_ID).await;
+        let inviter: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'inviter'")
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+        let unused = || async {
+            sqlx::query_scalar::<_, bool>("SELECT used_at IS NULL AND used_by_user_id IS NULL FROM invites WHERE id = $1")
+                .bind(invite_id)
+                .fetch_one(server.pool())
+                .await
+                .unwrap()
+        };
+
+        // Disabled: the invite does not work.
+        sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+            .bind(inviter)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        server.register("a@example.com", "alice", Some(&token)).await
+            .assert_error(StatusCode::FORBIDDEN, "invite.invalid");
+        assert!(unused().await);
+
+        // Active again, but demoted to a plain user: still not.
+        sqlx::query("UPDATE users SET is_active = true WHERE id = $1")
+            .bind(inviter)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE user_roles SET role_id = $2 WHERE user_id = $1")
+            .bind(inviter)
+            .bind(USER_ROLE_ID)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        server.register("a@example.com", "alice", Some(&token)).await
+            .assert_error(StatusCode::FORBIDDEN, "invite.invalid");
+        assert!(unused().await);
+        assert_eq!(server.count("SELECT count(*) FROM users WHERE username = 'alice'").await, 0);
+
+        // An admin again: the same invite works.
+        sqlx::query("UPDATE user_roles SET role_id = $2 WHERE user_id = $1")
+            .bind(inviter)
+            .bind(ADMIN_ROLE_ID)
+            .execute(server.pool())
+            .await
+            .unwrap();
+        assert_eq!(server.register("a@example.com", "alice", Some(&token)).await.status, StatusCode::CREATED);
+        assert!(!unused().await);
+    }
+}
+
+db_test! {
+    async fn invites_consume_checks_the_creator_in_the_same_statement(pool: PgPool) {
+        let server = Server::new(pool);
+        let (invite_id, token) = server.invite(USER_ROLE_ID).await;
+        sqlx::query("UPDATE users SET is_active = false WHERE username = 'inviter'")
+            .execute(server.pool())
+            .await
+            .unwrap();
+        let mut conn = server.pool().acquire().await.unwrap();
+        assert!(!invites::is_usable(&mut conn, &token).await.unwrap());
+        assert!(invites::consume(&mut conn, &token).await.unwrap().is_none());
+        let used: bool = sqlx::query_scalar("SELECT used_at IS NOT NULL FROM invites WHERE id = $1")
+            .bind(invite_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert!(!used);
+    }
+}
+
+db_test! {
+    async fn usernames_must_be_ascii_and_emails_are_compared_in_nfc(pool: PgPool) {
+        let server = Server::new(pool);
+        server.set_mode(RegistrationMode::Open).await;
+        // A Cyrillic а (U+0430) that looks like the Latin a.
+        let reply = server.register("a@example.com", "\u{430}lice", None).await;
+        reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+        assert_eq!(reply.json["details"], json!({ "username": "validation.username_invalid" }));
+
+        // `é` composed and decomposed: one account, which logs in with either spelling.
+        let reply = server.register("Jos\u{e9}@example.com", "jose", None).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        assert_eq!(reply.json["email"], "jos\u{e9}@example.com");
+        server.register("jose\u{301}@example.com", "jose2", None).await
+            .assert_error(StatusCode::CONFLICT, "users.email_taken");
+        server.login("JOSE\u{301}@example.com", PASSWORD).await;
+    }
+}

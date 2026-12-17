@@ -17,8 +17,8 @@ use crate::{
     testing::LogCapture,
 };
 
-const HOST: &str = "gtt.test:8080";
-const ORIGIN: &str = "http://gtt.test:8080";
+const HOST: &str = "127.0.0.1:8080";
+const ORIGIN: &str = "http://127.0.0.1:8080";
 
 fn router_from(state: &AppState, ip: [u8; 4]) -> Router {
     app(state.clone()).layer(MockConnectInfo(SocketAddr::from((ip, 40000))))
@@ -381,4 +381,91 @@ async fn query_strings_never_reach_the_log() {
     }
     assert!(!text.contains("SECRET"), "{text}");
     assert!(!text.contains("token="), "{text}");
+}
+
+/// A request body that sends one byte, then waits `pause`, `bytes` times; on tokio's clock, so a test with paused time
+/// runs at once.
+struct Trickle {
+    pause: Duration,
+    bytes: usize,
+    sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl Trickle {
+    fn new(pause: Duration, bytes: usize) -> Self {
+        Self {
+            pause,
+            bytes,
+            sleep: None,
+        }
+    }
+}
+
+impl http_body::Body for Trickle {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        if self.bytes == 0 {
+            return std::task::Poll::Ready(None);
+        }
+        let pause = self.pause;
+        let sleep = self
+            .sleep
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(pause)));
+        std::task::ready!(sleep.as_mut().poll(cx));
+        self.sleep = None;
+        self.bytes -= 1;
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(
+            axum::body::Bytes::from_static(b" "),
+        ))))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_request_body_gets_408_after_the_body_timeout() {
+    let router = router_from(&built_state(), [203, 0, 113, 7]);
+    let start = tokio::time::Instant::now();
+    // The first byte would come after 11 s: the body timeout is 10 s.
+    let request = api_post("/api/v1/auth/login")
+        .body(Body::new(Trickle::new(Duration::from_secs(11), 3)))
+        .unwrap();
+    let answer = send_request(&router, request).await;
+    assert_eq!(
+        answer.status,
+        StatusCode::REQUEST_TIMEOUT,
+        "{}",
+        answer.json
+    );
+    assert_eq!(answer.code(), "request.timeout");
+    assert_eq!(start.elapsed(), crate::hardening::REQUEST_BODY_TIMEOUT);
+    assert_security_headers(&answer, "body timeout");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_takes_too_long_gets_408_after_the_request_timeout() {
+    let router = router_from(&built_state(), [203, 0, 113, 7]);
+    let start = tokio::time::Instant::now();
+    // A byte every 9 s never trips the body timeout, but the whole request ends at 30 s.
+    let request = api_post("/api/v1/auth/login")
+        .body(Body::new(Trickle::new(Duration::from_secs(9), 100)))
+        .unwrap();
+    let answer = send_request(&router, request).await;
+    assert_eq!(
+        answer.status,
+        StatusCode::REQUEST_TIMEOUT,
+        "{}",
+        answer.json
+    );
+    assert_eq!(answer.code(), "request.timeout");
+    assert_eq!(
+        answer.header(header::CONTENT_TYPE),
+        Some("application/json")
+    );
+    assert_eq!(start.elapsed(), crate::hardening::REQUEST_TIMEOUT);
+    assert_security_headers(&answer, "request timeout");
+    assert_eq!(answer.header(header::CACHE_CONTROL), Some("no-store"));
 }

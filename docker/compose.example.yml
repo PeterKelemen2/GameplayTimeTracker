@@ -5,24 +5,34 @@
 #
 # Set up, from this folder (docker/):
 #
-#   1. Create the two secrets. The folder stays private to you. The files are readable by every user
-#      of the host, because the server runs as user 65532, not as you, and reads its file through a
-#      bind mount that keeps the owner and mode of the host file. Both files hold the same password.
-#      It is hex, so it needs no escaping inside the URL.
+#   1. Create the three secrets. The folder stays private to you. The files are readable by every
+#      user of the host, because the containers run as other users (the server as 65532), not as
+#      you, and read the files through bind mounts that keep the owner and mode of the host files.
+#      Two passwords, both hex, so they need no escaping inside the URL:
 #
 #        mkdir secrets && chmod 700 secrets
-#        pw=$(openssl rand -hex 32)
-#        printf '%s' "$pw" > secrets/postgres_password
-#        printf 'postgres://gtt:%s@db:5432/gtt' "$pw" > secrets/gtt_database_url
+#        printf '%s' "$(openssl rand -hex 32)" > secrets/postgres_password
+#        gtt_pw=$(openssl rand -hex 32)
+#        printf '%s' "$gtt_pw" > secrets/gtt_db_password
+#        printf 'postgres://gtt:%s@db:5432/gtt' "$gtt_pw" > secrets/gtt_database_url
+#        unset gtt_pw
 #        chmod 644 secrets/*
 #
-#      gtt_database_url is postgres://gtt:<password>@db:5432/gtt. If you write it by hand, the
-#      password must be the same as in postgres_password, and a character such as / @ or : in it must
-#      be percent-encoded. Postgres sets the password once, when it creates the database. Changing the
-#      secret files later does not change the password inside an existing database.
+#      - postgres_password: the database superuser `postgres`. Only you use it, for maintenance and
+#        backups. The server never gets it.
+#      - gtt_db_password: the role `gtt` that the server connects as. It owns the database `gtt` and
+#        is not a superuser. postgres-init/10-gtt-role.sh creates both on the first start (ADR 0042).
+#      - gtt_database_url: postgres://gtt:<gtt_db_password>@db:5432/gtt. If you write it by hand, the
+#        password must be the one in gtt_db_password, and a character such as / @ or : in it must be
+#        percent-encoded.
+#
+#      Postgres sets both passwords once, when it creates its data folder. Changing the secret files
+#      later does not change the passwords inside an existing database: change them there with
+#      ALTER ROLE first.
 #
 #   2. Name your domain: copy Caddyfile.example to Caddyfile and edit it, then set GTT_PUBLIC_URL
-#      below to the same address.
+#      below to the same address. The server refuses every write from a browser whose address is a
+#      host name other than GTT_PUBLIC_URL.
 #
 #   3. Start it:
 #
@@ -82,19 +92,24 @@ services:
       db:
         condition: service_healthy
     # No published port: only the proxy reaches the server, over the edge network. Without a proxy
-    # (plain HTTP on a LAN), add `ports: ['8080:8080']` and remove GTT_TRUSTED_PROXIES.
+    # (plain HTTP on a LAN), add `ports: ['8080:8080']` and remove GTT_TRUSTED_PROXIES. Then set
+    # GTT_PUBLIC_URL to the address users open, such as http://gtt.lan:8080, or remove it when they
+    # open the server by its IP address.
 
   db:
     image: postgres:17.12-bookworm
     restart: unless-stopped
     environment:
-      POSTGRES_USER: gtt
-      POSTGRES_DB: gtt
+      # The superuser, for you only. The server connects as `gtt`, which the init script creates.
+      POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets:
       - postgres_password
+      - gtt_db_password
     volumes:
       - gtt-db:/var/lib/postgresql/data
+      # Runs once, on the first start: creates the role and the database `gtt` (ADR 0042).
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     networks:
       - backend
     healthcheck:
@@ -109,6 +124,8 @@ services:
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
+  gtt_db_password:
+    file: ./secrets/gtt_db_password
   gtt_database_url:
     file: ./secrets/gtt_database_url
 

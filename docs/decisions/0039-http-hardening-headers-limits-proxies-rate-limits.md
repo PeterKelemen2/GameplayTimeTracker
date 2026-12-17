@@ -1,6 +1,6 @@
 # 0039: HTTP hardening: headers, a 64 KiB body limit, trusted proxies, per-replica rate limits and the server-info endpoint
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md)
 
 ## Context
 

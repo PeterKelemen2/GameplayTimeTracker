@@ -84,12 +84,15 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/api/v1/admin/settings/registration",
             get(admin::get_registration).put(admin::set_registration),
         )
-        // `route_layer`: only matched routes. An unknown path stays a 404, and a wrong method a 405.
+        // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the
+        // CSRF check too, so a `PUT` there is `403 csrf.rejected`, and only a request that passes it gets the 405
+        // (ADR 0042 accepts this).
         .route_layer(middleware::from_fn_with_state(state, csrf::require))
 }
 
 /// `Json<T>`, with a body that does not parse answered in the API's error shape: `422 validation.failed` with
-/// `{ "body": "validation.invalid_body" }`.
+/// `{ "body": "validation.invalid_body" }`. A body over the limit is `413 request.too_large`, a body that stalls
+/// longer than [`crate::hardening::REQUEST_BODY_TIMEOUT`] is `408 request.timeout`.
 #[derive(Debug, Clone)]
 pub struct ApiJson<T>(pub T);
 
@@ -108,9 +111,24 @@ where
             {
                 Err(ApiError::TooLarge)
             }
+            Err(JsonRejection::BytesRejection(error)) if is_body_timeout(&error) => {
+                Err(ApiError::Timeout)
+            }
             Err(_) => Err(ApiError::field("body", FieldError::InvalidBody)),
         }
     }
+}
+
+/// `true` when reading the body failed because it stalled ([`tower_http::timeout::RequestBodyTimeoutLayer`]).
+fn is_body_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if error.is::<tower_http::timeout::TimeoutError>() {
+            return true;
+        }
+        current = error.source();
+    }
+    false
 }
 
 #[cfg(test)]

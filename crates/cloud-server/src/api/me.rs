@@ -14,8 +14,14 @@ use crate::{
         ApiJson,
         types::{ChangePasswordRequest, SessionInfo, UpdateMeRequest, User},
     },
-    auth::{AuthUser, AuthUserAllowingPasswordChange, password::check_policy, session, validate},
+    auth::{
+        AuthUser, AuthUserAllowingPasswordChange,
+        limits::{self, LoginOutcome},
+        password::{PASSWORD_MAX_BYTES, check_policy},
+        session, validate,
+    },
     error::{ApiError, FieldError, FieldErrors},
+    request_context::RequestContext,
     users,
 };
 
@@ -44,10 +50,17 @@ pub async fn update(
 
 /// `POST /api/v1/me/password {current_password, new_password}` → `204`.
 ///
-/// Needs the current password, also when `must_change_password` is set (then it is the temporary one). Clears the
-/// flag, and revokes every other session of the user; the current one stays.
+/// Needs the current password, also when `must_change_password` is set (then it is the temporary one). The new one
+/// must differ from it. Clears the flag, and revokes every other session of the user; the current one stays.
+///
+/// A guess at `current_password` is a login attempt for the rate limits ([ADR 0042]): the login limits of the
+/// user's email and the client IP run before the hash is verified, and a wrong password counts as a failed login. So
+/// a stolen session cookie cannot guess the password faster than the login form can.
+///
+/// [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
 pub async fn change_password(
     State(state): State<AppState>,
+    context: RequestContext,
     AuthUserAllowingPasswordChange(user): AuthUserAllowingPasswordChange,
     ApiJson(body): ApiJson<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -57,28 +70,33 @@ pub async fn change_password(
     if body.current_password.is_empty() {
         return Err(ApiError::field("current_password", FieldError::Required));
     }
+    if body.new_password == body.current_password {
+        return Err(ApiError::field(
+            "new_password",
+            FieldError::PasswordUnchanged,
+        ));
+    }
     let wrong_current = || {
         ApiError::Validation(FieldErrors::from([(
             "current_password",
             FieldError::CurrentPasswordWrong,
         )]))
     };
-    if body.current_password.len() > crate::auth::password::PASSWORD_MAX_BYTES {
+
+    // The login limits, before any hashing.
+    let email = &user.user.email;
+    limits::before_login(&state, &context, email).await?;
+    let result = verify_current(&state, user.user.id, &body.current_password).await;
+    let outcome = match &result {
+        Ok(true) => LoginOutcome::Succeeded,
+        Ok(false) => LoginOutcome::Failed,
+        Err(_) => LoginOutcome::NotChecked,
+    };
+    limits::after_login(&state, &context, email, outcome);
+    if !result? {
         return Err(wrong_current());
     }
 
-    // No pooled connection is held while the passwords are hashed.
-    let stored = users::password_hash(&mut *state.db().acquire().await?, user.user.id)
-        .await?
-        .ok_or(ApiError::Unauthenticated)?;
-    // Each hash takes its own slot, so a busy server answers `auth.busy` before anything changes.
-    let verified = state
-        .hasher()
-        .verify(&body.current_password, &stored)
-        .await?;
-    if !verified.matches {
-        return Err(wrong_current());
-    }
     let new_hash = state.hasher().hash(&body.new_password).await?;
 
     let mut tx = state.db().begin().await?;
@@ -86,6 +104,19 @@ pub async fn change_password(
     session::revoke_others(&mut tx, user.user.id, user.session_id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `true` when `password` is the user's password. Never hashes more than the policy allows.
+async fn verify_current(state: &AppState, user_id: Uuid, password: &str) -> Result<bool, ApiError> {
+    if password.len() > PASSWORD_MAX_BYTES {
+        return Ok(false);
+    }
+    // No pooled connection is held while the password is hashed.
+    let stored = users::password_hash(&mut *state.db().acquire().await?, user_id)
+        .await?
+        .ok_or(ApiError::Unauthenticated)?;
+    // Each hash takes its own slot, so a busy server answers `auth.busy` before anything changes.
+    Ok(state.hasher().verify(password, &stored).await?.matches)
 }
 
 /// `GET /api/v1/me/sessions`: the caller's web sessions that still work.

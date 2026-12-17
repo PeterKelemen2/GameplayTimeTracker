@@ -195,6 +195,23 @@ db_test! {
             .await
             .assert_error(StatusCode::CONFLICT, "users.email_taken");
         assert_eq!(server.audit().await.len(), 1);
+
+        // NFC before lower case: a decomposed `é` is the same email as a composed one.
+        let create = |email: &str, username: &str| {
+            server
+                .post(
+                    "/api/v1/admin/users",
+                    json!({ "email": email, "username": username, "password": PASSWORD, "role": "user" }),
+                )
+                .session(&admin)
+                .send()
+        };
+        let reply = create("Ren\u{e9}@example.com", "rene").await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json);
+        create("rene\u{301}@example.com", "rene2").await.assert_error(StatusCode::CONFLICT, "users.email_taken");
+        // ASCII usernames only.
+        let reply = create("c@example.com", "\u{441}arol").await;
+        assert_eq!(reply.json["details"], json!({ "username": "validation.username_invalid" }));
     }
 }
 

@@ -133,3 +133,64 @@ db_test! {
         assert_eq!(server.clock().slept() - before, Duration::from_secs(3));
     }
 }
+
+db_test! {
+    async fn a_password_change_counts_as_a_login_attempt_for_the_limits(pool: PgPool) {
+        let server = Server::with_manual_clock(pool);
+        server.user("a@example.com", "alice", USER_ROLE_ID, false).await;
+        let cookie = server.login("a@example.com", PASSWORD).await;
+        let change = |current: &str| {
+            server
+                .post(
+                    "/api/v1/me/password",
+                    json!({ "current_password": current, "new_password": "a brand new password" }),
+                )
+                .session(&cookie)
+                .send()
+        };
+        for _ in 0..5 {
+            let reply = change(WRONG).await;
+            reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, "validation.failed");
+            assert_eq!(reply.json["details"], json!({ "current_password": "validation.current_password_wrong" }));
+        }
+        // The (email, IP) backoff: refused before anything is hashed, even with the right password.
+        let work = server.state.hasher().work_done();
+        let reply = change(PASSWORD).await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(retry_after(&reply), "1");
+        assert_eq!(server.state.hasher().work_done(), work, "nothing was hashed");
+        // The same counter as the login form: a login from this IP waits too.
+        server.try_login("a@example.com", PASSWORD).await
+            .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+
+        // After the wait the right password works, and the success clears the counter.
+        server.clock().advance(Duration::from_secs(1));
+        let reply = change(PASSWORD).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
+        assert_eq!(server.try_login("a@example.com", "a brand new password").await.status, StatusCode::OK);
+    }
+}
+
+db_test! {
+    async fn password_changes_from_one_ip_meet_the_per_ip_login_limit(pool: PgPool) {
+        let server = Server::with_manual_clock(pool);
+        server.user("a@example.com", "alice", USER_ROLE_ID, false).await;
+        let cookie = server.login("a@example.com", PASSWORD).await;
+        // The login above used one attempt of the burst. Other emails, so no pair backoff starts.
+        for n in 1..LOGIN_PER_IP_BURST {
+            server.try_login(&format!("{n}@example.com"), WRONG).await
+                .assert_error(StatusCode::UNAUTHORIZED, "auth.invalid_credentials");
+        }
+        let work = server.state.hasher().work_done();
+        let reply = server
+            .post(
+                "/api/v1/me/password",
+                json!({ "current_password": PASSWORD, "new_password": "a brand new password" }),
+            )
+            .session(&cookie)
+            .send()
+            .await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(server.state.hasher().work_done(), work, "nothing was hashed");
+    }
+}

@@ -41,11 +41,12 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted |
 | 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted; release workflow superseded by 0035 |
 | 0035 | [The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own](0035-m4-security-review-decisions.md) | Accepted |
-| 0036 | [One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17](0036-postgres-schema-migrations-and-test-database.md) | Accepted |
-| 0037 | [Accounts: Argon2id behind a semaphore, email login, a setup token or env bootstrap, and hashed single-use invites](0037-accounts-passwords-bootstrap-registration-invites.md) | Accepted |
-| 0038 | [Web sessions: a hashed cookie token, an Origin and header check on every write, and permissions as marker types](0038-web-sessions-csrf-and-permission-checks.md) | Accepted |
-| 0039 | [HTTP hardening: headers, a 64 KiB body limit, trusted proxies, per-replica rate limits and the server-info endpoint](0039-http-hardening-headers-limits-proxies-rate-limits.md) | Accepted |
-| 0040 | [A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file](0040-docker-image-and-example-compose.md) | Accepted |
+| 0036 | [One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17](0036-postgres-schema-migrations-and-test-database.md) | Accepted, amended by 0042 |
+| 0037 | [Accounts: Argon2id behind a semaphore, email login, a setup token or env bootstrap, and hashed single-use invites](0037-accounts-passwords-bootstrap-registration-invites.md) | Accepted, amended by 0042 |
+| 0038 | [Web sessions: a hashed cookie token, an Origin and header check on every write, and permissions as marker types](0038-web-sessions-csrf-and-permission-checks.md) | Accepted, amended by 0042 |
+| 0039 | [HTTP hardening: headers, a 64 KiB body limit, trusted proxies, per-replica rate limits and the server-info endpoint](0039-http-hardening-headers-limits-proxies-rate-limits.md) | Accepted, amended by 0042 |
+| 0040 | [A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file](0040-docker-image-and-example-compose.md) | Accepted, amended by 0042 |
 | 0041 | [The M5 web UI: shared `@gtt/ui` parts, account and admin pages, tokens kept out of the address bar, and generated API types](0041-the-m5-web-ui.md) | Accepted |
+| 0042 | [The M5 security review: connection timeouts and a cap, rate-limited password changes, invites bound to their creator, a non-superuser database role, a stricter CSRF origin and ASCII usernames](0042-m5-security-review-decisions.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

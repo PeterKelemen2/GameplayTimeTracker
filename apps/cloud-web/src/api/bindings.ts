@@ -53,7 +53,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "internal";
 
 /**  The code of one invalid field, in the `details` of `validation.failed`. */
 export type FieldError = 
@@ -63,6 +63,8 @@ export type FieldError =
 "validation.username_invalid" | "validation.display_name_too_long" | "validation.display_name_invalid" | "validation.password_too_short" | "validation.password_too_long" | 
 /**  `current_password` of a password change does not match. */
 "validation.current_password_wrong" | 
+/**  `new_password` of a password change is the current password. */
+"validation.password_unchanged" | 
 /**  The request body is not JSON of the expected shape. */
 "validation.invalid_body" | 
 /**  A role name that does not exist. */

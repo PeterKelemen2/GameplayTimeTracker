@@ -7,11 +7,11 @@
 //!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
 
-use std::{env, ffi::OsString, net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{env, ffi::OsString, process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use cloud_server::{
-    AppState, Config, Embedded, Hasher, app, config::bind_from_env, db, healthcheck,
+    AppState, Config, Embedded, Hasher, app, config::bind_from_env, db, healthcheck, server,
     warn_about_config,
 };
 use tokio::net::TcpListener;
@@ -103,17 +103,13 @@ async fn serve() -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on {}", config.bind))?;
     tracing::info!(address = %listener.local_addr()?, "listening");
 
+    let options = server::Options::new(config.max_connections.get());
     let state = AppState::new(pool.clone(), config, hasher, Embedded);
     // Prunes the rate limit state every minute (ADR 0039); ends with the server.
     let housekeeping = state.spawn_housekeeping();
-    // The peer address feeds the client IP (`cloud_server::request_context`).
-    axum::serve(
-        listener,
-        app(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .context("server error")?;
+    // The timeouts, the connection cap and the graceful shutdown (ADR 0042). The peer address feeds the client IP
+    // (`cloud_server::request_context`).
+    server::serve(listener, app(state), options, shutdown_signal()).await;
 
     housekeeping.abort();
     pool.close().await;
