@@ -646,7 +646,8 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 
 The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). The file below is
 `docker/compose.example.yml` without its comments. The real file has them, and its header lists the set-up steps (the
-secret files, the Caddyfile, the first admin).
+secret files, the Caddyfile, the first admin). The [operator guide](../guides/cloud-operator.md) walks through them, and
+covers TLS and proxies, plain HTTP on a LAN, backups, upgrades and troubleshooting.
 
 ```yaml
 name: gtt-cloud
@@ -757,7 +758,7 @@ volumes:
 - **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
   lock, so several replicas can start at the same time safely ([ADR 0036]).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
-  operator guide must say this clearly.
+  [operator guide](../guides/cloud-operator.md#backups) says how, and how to restore.
 - **Test database.** `docker/compose.test.yml` runs the pinned Postgres 17 on `127.0.0.1:55432` for the DB tests
   only ([cloud-schema.md § Migrations and tests](../data/cloud-schema.md#migrations-and-tests)).
 
