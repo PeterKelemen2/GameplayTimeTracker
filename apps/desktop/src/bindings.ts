@@ -216,6 +216,25 @@ export const commands = {
 	/** The backups root: its path, whether it is the default, and whether it is there now (ADR 0030). */
 	backupsRootGet: (options?: InvokeOptions) => typedError<BackupsRootInfo, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_root_get", undefined, options)),
 	/**
+	 * A game's snapshots, newest first (ADR 0028 § IPC and events). A soft-deleted game's snapshots
+	 * are listed too.
+	 */
+	backupsSnapshotsList: (gameId: GameId, options?: InvokeOptions) => typedError<Snapshot_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("backups_snapshots_list", { gameId }, options)),
+	/** At most 500 files of a snapshot in `relative_path` order, after `after` when it is given. */
+	backupsSnapshotFiles: (snapshotId: SnapshotId, after: string | null, options?: InvokeOptions) => typedError<SnapshotFile[], ErrorPayload_Serialize>(__TAURI_INVOKE("backups_snapshot_files", { snapshotId, after }, options)),
+	/**
+	 * Makes a manual snapshot of the game's save folder, with an optional note of up to 200
+	 * characters. Returns the snapshot and the first 100 files it skipped. Progress goes out as
+	 * `backup-progress`. `backups.busy` while a snapshot of the game waits or runs.
+	 */
+	backupsSnapshotCreate: (gameId: GameId, note: string | null, options?: InvokeOptions) => typedError<SnapshotCreated_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_snapshot_create", { gameId, note }, options)),
+	/**
+	 * Deletes a snapshot after a native confirmation that Rust shows, with the game, the time, the
+	 * trigger and the file count (ADR 0028 § Deleting a snapshot). Returns `declined` when the user
+	 * does not confirm or another native dialog is open. The page cannot answer the dialog.
+	 */
+	backupsSnapshotDelete: (id: SnapshotId, options?: InvokeOptions) => typedError<SnapshotDeleteOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_snapshot_delete", { id }, options)),
+	/**
 	 * Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
 	 * ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
 	 * drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
@@ -229,6 +248,7 @@ export const commands = {
 /** Events */
 export const events = {
 	assetsChanged: makeEvent<AssetsChangedEvent, AssetsChangedEvent>("assets-changed"),
+	backupProgress: makeEvent<BackupProgressEvent_Serialize, BackupProgressEvent_Deserialize>("backup-progress"),
 	backupsChanged: makeEvent<BackupsChangedEvent, BackupsChangedEvent>("backups-changed"),
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
@@ -417,6 +437,72 @@ export type BackupConfig_Serialize = {
 	manual_keep_rule: KeepRule,
 	created_at: number,
 	updated_at: number | null,
+};
+
+/**  What a `backup-progress` event is about. */
+export type BackupOperation = "snapshot" | "restore" | "gc" | "move";
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
+ *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
+ *  one with `finished: true`.
+ * 
+ *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupProgress = BackupProgress_Serialize | BackupProgress_Deserialize;
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is. At
+ *  most about 4 a second for each operation, and always a last one with `finished: true`.
+ */
+export type BackupProgressEvent = BackupProgressEvent_Serialize | BackupProgressEvent_Deserialize;
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is. At
+ *  most about 4 a second for each operation, and always a last one with `finished: true`.
+ */
+export type BackupProgressEvent_Deserialize = BackupProgress_Deserialize;
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is. At
+ *  most about 4 a second for each operation, and always a last one with `finished: true`.
+ */
+export type BackupProgressEvent_Serialize = BackupProgress_Serialize;
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
+ *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
+ *  one with `finished: true`.
+ * 
+ *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupProgress_Deserialize = {
+	/**  `None` for `gc` and `move`. */
+	game_id?: GameId | null,
+	operation: BackupOperation,
+	done_files: number,
+	total_files: number,
+	done_bytes: number,
+	total_bytes: number,
+	finished: boolean,
+};
+
+/**
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
+ *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
+ *  one with `finished: true`.
+ * 
+ *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+ */
+export type BackupProgress_Serialize = {
+	/**  `None` for `gc` and `move`. */
+	game_id: GameId | null,
+	operation: BackupOperation,
+	done_files: number,
+	total_files: number,
+	done_bytes: number,
+	total_bytes: number,
+	finished: boolean,
 };
 
 /**
@@ -1535,6 +1621,103 @@ export type SkippedTheme_Serialize = {
 	index: number,
 	name: string | null,
 	reason: ThemeSkipReason,
+};
+
+/**  A row of `backup_snapshot`. */
+export type Snapshot = Snapshot_Serialize | Snapshot_Deserialize;
+
+/**  `backups_snapshot_create`: the snapshot, and the first 100 files it skipped. */
+export type SnapshotCreated = SnapshotCreated_Serialize | SnapshotCreated_Deserialize;
+
+/**  `backups_snapshot_create`: the snapshot, and the first 100 files it skipped. */
+export type SnapshotCreated_Deserialize = {
+	snapshot: Snapshot_Deserialize,
+	skipped: SnapshotSkippedFile[],
+};
+
+/**  `backups_snapshot_create`: the snapshot, and the first 100 files it skipped. */
+export type SnapshotCreated_Serialize = {
+	snapshot: Snapshot_Serialize,
+	skipped: SnapshotSkippedFile[],
+};
+
+/**  What `backups_snapshot_delete` did. */
+export type SnapshotDeleteOutcome = "deleted" | 
+/**  The user declined, or the dialog could not open. Nothing was deleted. */
+"declined";
+
+/**  A row of `backup_snapshot_file`. */
+export type SnapshotFile = {
+	/**  `/`-separated. */
+	relative_path: string,
+	sha256: string,
+	size: number,
+	/**  Epoch milliseconds. */
+	mtime: number,
+};
+
+/**  A row of `backup_snapshot`. */
+export type SnapshotId = string;
+
+/**  Why the walk skipped a file. */
+export type SnapshotSkipReason = 
+/**  A symbolic link, a junction or another reparse point. A link to a folder is not entered. */
+"link" | 
+/**  A FIFO, a socket or a device. */
+"special" | 
+/**  The relative path breaks the path rules of the cloud: it could not be restored on Windows. */
+"invalid_path" | 
+/**  The path differs only in case from one that comes before it in sorted order. */
+"case_clash" | 
+/**  The file (or its folder) could not be opened or read. */
+"unreadable";
+
+/**  A skipped file, as the snapshot lists it. */
+export type SnapshotSkippedFile = {
+	/**  `/`-separated. A name that is no valid Unicode is shown with U+FFFD in its place. */
+	relative_path: string,
+	reason: SnapshotSkipReason,
+};
+
+/**  What made a snapshot. */
+export type SnapshotTrigger = 
+/**  After a session, when the game's config has `auto_enabled`. */
+"auto" | 
+/**  `backups_snapshot_create`. */
+"manual" | 
+/**  Before a restore writes: the undo of the restore. */
+"pre_restore";
+
+/**  A row of `backup_snapshot`. */
+export type Snapshot_Deserialize = {
+	id: SnapshotId,
+	game_id: GameId,
+	trigger: SnapshotTrigger,
+	created_at: number,
+	/**  Manual snapshots only. */
+	note?: string | null,
+	file_count: number,
+	total_size: number,
+	/**  Files the walk skipped. */
+	skipped_count: number,
+	/**  The session that triggered an auto snapshot, while it exists. */
+	session_id?: SessionId | null,
+};
+
+/**  A row of `backup_snapshot`. */
+export type Snapshot_Serialize = {
+	id: SnapshotId,
+	game_id: GameId,
+	trigger: SnapshotTrigger,
+	created_at: number,
+	/**  Manual snapshots only. */
+	note: string | null,
+	file_count: number,
+	total_size: number,
+	/**  Files the walk skipped. */
+	skipped_count: number,
+	/**  The session that triggered an auto snapshot, while it exists. */
+	session_id: SessionId | null,
 };
 
 /**  The result of `stats_totals`: every game that is not deleted, and their sum. */

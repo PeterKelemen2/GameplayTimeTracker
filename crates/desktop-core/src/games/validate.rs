@@ -133,11 +133,11 @@ const fn is_bidi_control(c: char) -> bool {
 }
 
 /// What a name refuses: see the module documentation.
-fn is_hidden_in_name(c: char) -> bool {
+pub(crate) fn is_hidden_in_name(c: char) -> bool {
     c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 

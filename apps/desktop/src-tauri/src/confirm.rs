@@ -429,3 +429,50 @@ mod import_tests {
         assert_eq!(shown_import_text(&request.message), request.message);
     }
 }
+
+/// The native confirmations of save backups ([ADR 0028]): deleting a snapshot, and later the
+/// restore. The core writes the text ([`desktop_core::backups::confirm`]); a name or a path in it
+/// is already escaped there. Only the button with the core's approve label approves.
+///
+/// The dialog takes the one native-dialog slot (`crate::picker::begin`): while a picker or another
+/// confirmation is open, the request is declined without a dialog.
+///
+/// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+pub(crate) struct NativeBackupConfirmer {
+    window: WebviewWindow<Wry>,
+}
+
+impl NativeBackupConfirmer {
+    pub(crate) const fn new(window: WebviewWindow<Wry>) -> Self {
+        Self { window }
+    }
+}
+
+impl desktop_core::backups::BackupConfirmer for NativeBackupConfirmer {
+    /// As [`NativeConfirmer::confirm`]: the dialog runs on the main thread and this task only
+    /// awaits a channel.
+    async fn confirm(&self, request: &desktop_core::backups::BackupConfirmRequest) -> Confirmation {
+        let Some(_slot) = crate::picker::begin() else {
+            return Confirmation::Declined;
+        };
+        let approve = request.approve.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .dialog()
+            .message(shown_import_text(&request.message))
+            .title(shown_import_text(&request.title))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                request.approve.clone(),
+                request.cancel.clone(),
+            ))
+            .parent(&self.window)
+            .show_with_result(move |result| {
+                let _ = tx.send(result);
+            });
+        match rx.await {
+            Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
+            _ => Confirmation::Declined,
+        }
+    }
+}

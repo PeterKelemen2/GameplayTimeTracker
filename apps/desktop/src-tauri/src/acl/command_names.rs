@@ -64,5 +64,9 @@ pub const COMMANDS: &[&str] = &[
     "backups_config_update",
     "backups_config_clear",
     "backups_root_get",
+    "backups_snapshots_list",
+    "backups_snapshot_files",
+    "backups_snapshot_create",
+    "backups_snapshot_delete",
     "links_open",
 ];

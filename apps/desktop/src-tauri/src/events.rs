@@ -72,6 +72,14 @@ pub(crate) struct AssetsChangedEvent(core_events::AssetsChanged);
 #[tauri_specta(event_name = "backups-changed")]
 pub(crate) struct BackupsChangedEvent(core_events::BackupsChanged);
 
+/// `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is. At
+/// most about 4 a second for each operation, and always a last one with `finished: true`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "backup-progress")]
+pub(crate) struct BackupProgressEvent(core_events::BackupProgress);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -88,6 +96,7 @@ pub(crate) fn collect() -> Events {
         CoreResync,
         AssetsChangedEvent,
         BackupsChangedEvent,
+        BackupProgressEvent,
     ]
 }
 
@@ -132,6 +141,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::ThemeChanged(payload) => ThemeChangedEvent(payload).emit(app),
         CoreEvent::AssetsChanged(payload) => AssetsChangedEvent(payload).emit(app),
         CoreEvent::BackupsChanged(payload) => BackupsChangedEvent(payload).emit(app),
+        CoreEvent::BackupProgress(payload) => BackupProgressEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -163,6 +173,8 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         }
         // The native window follows the active theme: its theme and its background color.
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
-        CoreEvent::AssetsChanged(_) | CoreEvent::BackupsChanged(_) => {}
+        CoreEvent::AssetsChanged(_)
+        | CoreEvent::BackupsChanged(_)
+        | CoreEvent::BackupProgress(_) => {}
     }
 }

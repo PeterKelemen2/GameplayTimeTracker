@@ -72,6 +72,10 @@ id_type!(
     /// A row of `theme_profile`. The built-in themes have fixed ids (see `themes`).
     ThemeProfileId
 );
+id_type!(
+    /// A row of `backup_snapshot`.
+    SnapshotId
+);
 
 #[cfg(test)]
 mod tests {

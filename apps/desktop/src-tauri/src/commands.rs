@@ -33,13 +33,16 @@ use std::collections::BTreeMap;
 
 use desktop_core::Core;
 use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
-use desktop_core::backups::{BackupConfig, BackupConfigPatch, BackupsRootInfo};
+use desktop_core::backups::{
+    BackupConfig, BackupConfigPatch, BackupsRootInfo, Snapshot, SnapshotCreated,
+    SnapshotDeleteOutcome, SnapshotFile,
+};
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
     NewLaunchConfig, NewMatcher, Relocated,
 };
-use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
+use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, SnapshotId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
 use desktop_core::legacy::{LegacyDetection, LegacyImportOutcome};
 use desktop_core::model::Timestamp;
@@ -116,6 +119,10 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_config_update,
         backups_config_clear,
         backups_root_get,
+        backups_snapshots_list,
+        backups_snapshot_files,
+        backups_snapshot_create,
+        backups_snapshot_delete,
         links_open,
     ]
 }
@@ -760,6 +767,51 @@ pub(crate) async fn backups_config_clear(core: State<'_, Core>, game_id: GameId)
 #[tauri::command]
 pub(crate) async fn backups_root_get(core: State<'_, Core>) -> IpcResult<BackupsRootInfo> {
     ipc(core.backups().root_get().await)
+}
+
+/// A game's snapshots, newest first (ADR 0028 § IPC and events). A soft-deleted game's snapshots
+/// are listed too.
+#[tauri::command]
+pub(crate) async fn backups_snapshots_list(
+    core: State<'_, Core>,
+    game_id: GameId,
+) -> IpcResult<Vec<Snapshot>> {
+    ipc(core.backups().snapshots_list(game_id).await)
+}
+
+/// At most 500 files of a snapshot in `relative_path` order, after `after` when it is given.
+#[tauri::command]
+pub(crate) async fn backups_snapshot_files(
+    core: State<'_, Core>,
+    snapshot_id: SnapshotId,
+    after: Option<String>,
+) -> IpcResult<Vec<SnapshotFile>> {
+    ipc(core.backups().snapshot_files(snapshot_id, after).await)
+}
+
+/// Makes a manual snapshot of the game's save folder, with an optional note of up to 200
+/// characters. Returns the snapshot and the first 100 files it skipped. Progress goes out as
+/// `backup-progress`. `backups.busy` while a snapshot of the game waits or runs.
+#[tauri::command]
+pub(crate) async fn backups_snapshot_create(
+    core: State<'_, Core>,
+    game_id: GameId,
+    note: Option<String>,
+) -> IpcResult<SnapshotCreated> {
+    ipc(core.backups().snapshot_create(game_id, note).await)
+}
+
+/// Deletes a snapshot after a native confirmation that Rust shows, with the game, the time, the
+/// trigger and the file count (ADR 0028 § Deleting a snapshot). Returns `declined` when the user
+/// does not confirm or another native dialog is open. The page cannot answer the dialog.
+#[tauri::command]
+pub(crate) async fn backups_snapshot_delete(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    id: SnapshotId,
+) -> IpcResult<SnapshotDeleteOutcome> {
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.backups().snapshot_delete(id, &confirmer).await)
 }
 
 /// Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an

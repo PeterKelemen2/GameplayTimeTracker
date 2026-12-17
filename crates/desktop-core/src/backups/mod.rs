@@ -11,6 +11,11 @@
 //! - **The backups root** ([`root`]): internal state, default `<data>/backups`.
 //! - **The root lock** ([`lock`]): one operation at a time.
 //!
+//! On top of it, snapshots ([`snapshot`]): the walk of the save folder ([`walk`], through
+//! handles opened by [`folder`]), the path rules ([`paths`]), the blob store ([`blobs`]), the
+//! worker pool ([`workers`]), `backup-progress` events ([`progress`]), the native confirmations'
+//! text ([`confirm`]) and the `auto` trigger ([`auto`]).
+//!
 //! A config of a soft-deleted game cannot be read or changed here (`game.not_found`).
 //!
 //! [ADR 0006]: ../../../../docs/decisions/0006-content-addressed-backups.md
@@ -19,18 +24,29 @@
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
 //! [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
 
+mod auto;
+pub(crate) mod blobs;
 mod config;
+pub mod confirm;
+pub(crate) mod folder;
 pub(crate) mod known;
-// Snapshots, restores, GC and root moves (later M4 tasks) take the lock; only tests use it yet.
+// Restores, GC and root moves (later M4 tasks) use the parts that snapshots do not.
 #[allow(dead_code)]
 pub(crate) mod lock;
+pub mod paths;
+pub(crate) mod progress;
 pub mod root;
 pub mod save_path;
+mod snapshot;
+pub mod walk;
+pub(crate) mod workers;
 
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -39,9 +55,17 @@ pub use self::config::{
     BackupConfig, BackupConfigPatch, KeepRule, MAX_GLOB_BYTES, MAX_GLOBS, MAX_KEEP_DAYS,
     MAX_KEEP_LAST, MAX_MIN_SESSION_MINUTES,
 };
+pub use self::confirm::{
+    BackupConfirmRequest, BackupConfirmer, SnapshotDeleteInfo, delete_confirm_request,
+};
 use self::lock::OperationLock;
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
+pub use self::snapshot::{
+    FILES_PAGE, MAX_NOTE_CHARS, Snapshot, SnapshotCreated, SnapshotDeleteOutcome, SnapshotFile,
+    SnapshotTrigger,
+};
+pub use self::walk::{MAX_FILES, SnapshotSkipReason, SnapshotSkippedFile};
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{BackupsChanged, EventBus};
@@ -302,6 +326,12 @@ pub struct Backups {
     data_folder: PathBuf,
     /// The root lock, for snapshots, restores, GC and root moves.
     lock: OperationLock,
+    /// The most files of a snapshot: [`MAX_FILES`], smaller in tests.
+    max_files: Arc<AtomicUsize>,
+    /// Set at shutdown: a running snapshot stops before its next file.
+    stop: Arc<AtomicBool>,
+    /// The listener of the `auto` trigger ([`auto`]).
+    auto: Arc<StdMutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl Backups {
@@ -311,7 +341,17 @@ impl Backups {
             events,
             data_folder,
             lock: OperationLock::new(),
+            max_files: Arc::new(AtomicUsize::new(MAX_FILES)),
+            stop: Arc::new(AtomicBool::new(false)),
+            auto: Arc::default(),
         }
+    }
+
+    /// Sets the most files of a snapshot, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_max_files(&self, max_files: usize) {
+        self.max_files
+            .store(max_files, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// GTT's data folder.
@@ -321,7 +361,7 @@ impl Backups {
     }
 
     /// The root lock of the backups root.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // The restore, GC and root moves (later M4 tasks) take it here.
     pub(crate) const fn lock(&self) -> &OperationLock {
         &self.lock
     }

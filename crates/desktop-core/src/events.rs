@@ -1,8 +1,7 @@
 //! The core's internal event bus. The Tauri shell subscribes and forwards each event to the webview
 //! (docs/architecture/desktop.md § IPC surface).
 //!
-//! The payloads match the events table in desktop.md. Later milestones add `backup-progress` and
-//! `sync-status`.
+//! The payloads match the events table in desktop.md. A later milestone adds `sync-status`.
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -72,6 +71,33 @@ pub struct BackupsChanged {
     pub game_id: GameId,
 }
 
+/// What a `backup-progress` event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupOperation {
+    Snapshot,
+    Restore,
+    Gc,
+    Move,
+}
+
+/// `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
+/// ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
+/// one with `finished: true`.
+///
+/// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct BackupProgress {
+    /// `None` for `gc` and `move`.
+    pub game_id: Option<GameId>,
+    pub operation: BackupOperation,
+    pub done_files: u64,
+    pub total_files: u64,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub finished: bool,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -84,6 +110,7 @@ pub enum CoreEvent {
     ThemeChanged(ThemeChanged),
     AssetsChanged(AssetsChanged),
     BackupsChanged(BackupsChanged),
+    BackupProgress(BackupProgress),
 }
 
 impl CoreEvent {
@@ -98,6 +125,7 @@ impl CoreEvent {
             Self::ThemeChanged(_) => "theme-changed",
             Self::AssetsChanged(_) => "assets-changed",
             Self::BackupsChanged(_) => "backups-changed",
+            Self::BackupProgress(_) => "backup-progress",
         }
     }
 }
@@ -141,6 +169,12 @@ impl From<AssetsChanged> for CoreEvent {
 impl From<BackupsChanged> for CoreEvent {
     fn from(payload: BackupsChanged) -> Self {
         Self::BackupsChanged(payload)
+    }
+}
+
+impl From<BackupProgress> for CoreEvent {
+    fn from(payload: BackupProgress) -> Self {
+        Self::BackupProgress(payload)
     }
 }
 
@@ -268,6 +302,20 @@ mod tests {
             })
         );
         assert_eq!(json["event"], event.name());
+        let event = CoreEvent::from(BackupProgress {
+            game_id: None,
+            operation: BackupOperation::Gc,
+            done_files: 1,
+            total_files: 2,
+            done_bytes: 3,
+            total_bytes: 4,
+            finished: false,
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(json["event"], "backup-progress");
+        assert_eq!(json["event"], event.name());
+        assert_eq!(json["payload"]["operation"], "gc");
+        assert_eq!(json["payload"]["game_id"], serde_json::Value::Null);
     }
 
     #[tokio::test]

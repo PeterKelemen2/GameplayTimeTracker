@@ -293,6 +293,8 @@ impl Core {
             assets.clone(),
         );
         let backups = Backups::new(pool.clone(), events.clone(), data_folder);
+        // Auto snapshots follow `session-ended` from now on (ADR 0028 § Triggers).
+        backups.start_auto();
         tracing::info!(%local_user_id, "desktop core started");
         Ok(Self {
             inner: Arc::new(Inner {
@@ -506,6 +508,9 @@ impl Core {
         if lifecycle.shut_down {
             return;
         }
+        // First, so that the sessions that the tracker ends now get no auto snapshot: the game
+        // may still run. A snapshot that runs stops before its next file.
+        self.inner.backups.stop();
         if let Some(tracking) = lifecycle.tracking.take() {
             tracking.stop().await;
         }

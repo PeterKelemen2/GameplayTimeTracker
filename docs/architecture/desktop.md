@@ -1078,7 +1078,11 @@ deletes a blob that a snapshot in progress has just decided to reuse.
 1. Check the save folder: it exists, is not a link, and its resolved form is not GTT's data or the backups root.
 2. Walk it without following links, and keep the files in the scope of the globs. Links, special files, paths that
    fail the cloud's path rules (possible on Linux), paths that differ only in case, and unreadable files are skipped,
-   counted and listed. More than 100 000 files, or no file at all, stops the snapshot.
+   counted and listed. More than 100 000 files, or no file at all, stops the snapshot. On Unix each folder and file is
+   opened with `openat` and `O_NOFOLLOW` from its parent's descriptor. On Windows each one is opened by a path built
+   from its checked parent, with `FILE_FLAG_OPEN_REPARSE_POINT`, and refused when it is a reparse point; the folder
+   handles are held without `FILE_SHARE_DELETE`, so no folder of the chain can be swapped for a junction meanwhile.
+   A file named as a folder of another path (`a` and `A/b`) is a case clash too, because Windows cannot hold both.
 3. For each file, reuse the hash of the game's newest snapshot if `(relative_path, size, mtime)` is unchanged.
    Otherwise, stream the file through SHA-256.
 4. Copy each unknown blob to a `.tmp` file in `blobs/<aa>/`, hash it as it is copied, `fsync` it, then rename it to its
@@ -1099,7 +1103,9 @@ that the user starts next. Progress goes out as `backup-progress`, and every cha
 | `manual`      | When the user asks, at any time (`backups_snapshot_create`).                                                              |
 | `pre_restore` | Always, before a restore writes, when the save folder has files, so a restore can be undone.                              |
 
-`cloud_restore` comes with cloud save sync. Deleting a snapshot by hand asks in a native dialog, because a script in
+The auto trigger listens from the start of the core to its shutdown. The shutdown stops it first: the sessions that
+the quit ends get no auto snapshot (the game may still run), and a snapshot that runs stops before its next file
+without writing a row. `cloud_restore` comes with cloud save sync. Deleting a snapshot by hand asks in a native dialog, because a script in
 the page could otherwise delete every backup.
 
 ### Restore
