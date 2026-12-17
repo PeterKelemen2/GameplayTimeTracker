@@ -21,12 +21,12 @@ Report how far along the rewrite is, as percentages. Read only; change no files.
    - Scaffolding and setup milestones are small.
    - A milestone that adds a new subsystem (a backend, a sync protocol, a storage format) is large.
    - The cloud milestones together are a second project: a new server, auth, sync and a web UI.
-   Give each milestone a relative weight, and say what the weights are.
+     Give each milestone a relative weight, and say what the weights are.
 4. Work out two numbers:
    - **Whole plan:** the share of the weighted work in all milestones that is done. Count a partly done milestone
      by the share of its bullets that are done.
    - **To the first release:** the same, for the milestones up to and including the release milestone.
-   Give each one as a range (for example 35–40%), because the weights are a judgment.
+     Give each one as a range (for example 35–40%), because the weights are a judgment.
 
 ## Output
 
