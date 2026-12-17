@@ -91,7 +91,7 @@ async fn a_version_1_file_still_imports() {
     push(
         &mut file,
         "launch_configs",
-        config(2, 1, &absolute("hades")),
+        config(2, 1, &absolute("hades.exe")),
     );
     let summary = imported(&core, &file, ImportMode::Merge).await;
     assert_eq!(summary.games.new, 1);
@@ -382,7 +382,7 @@ async fn the_review_lists_programs_addresses_and_save_folders_that_change() {
     insert_game(&core, game_id(1), "Hades").await;
     let mut file = base_v2();
     push(&mut file, "games", game(1, "Hades"));
-    let mut with_args = config(10, 1, &absolute("hades"));
+    let mut with_args = config(10, 1, &absolute("hades.exe"));
     with_args["launch_arguments"] = json!("-windowed");
     push(&mut file, "launch_configs", with_args);
     push(
@@ -400,7 +400,7 @@ async fn the_review_lists_programs_addresses_and_save_folders_that_change() {
     assert!(
         message.contains(&format!(
             "Programs that the import adds or changes (1):\n  {}   arguments: -windowed",
-            absolute("hades")
+            absolute("hades.exe")
         )),
         "{message}"
     );
@@ -423,7 +423,7 @@ async fn the_review_shows_at_most_15_programs_and_cuts_long_ones() {
         push(
             &mut file,
             "launch_configs",
-            config(200 + n, 1, &absolute(&format!("p{n}"))),
+            config(200 + n, 1, &absolute(&format!("p{n}.exe"))),
         );
     }
     let answer = Answer::no();
@@ -459,7 +459,7 @@ async fn the_import_never_writes_what_the_review_did_not_show() {
     push(
         &mut file,
         "launch_configs",
-        config(10, 1, &absolute("hades")),
+        config(10, 1, &absolute("hades.exe")),
     );
     push(&mut file, "backup_configs", backup(1, "/games/hades"));
     imported(&core, &file, ImportMode::Merge).await;
