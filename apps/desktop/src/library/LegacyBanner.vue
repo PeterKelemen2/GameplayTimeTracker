@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import LinkButton from '../components/LinkButton.vue'
 import { formatDuration } from '../format'
 import LegacySummary from '../transfer/LegacySummary.vue'
 import { count } from '../transfer/words'
@@ -91,6 +92,7 @@ function close(): void {
     <div v-if="error" class="alert" role="alert">
       <p>{{ error.message }}</p>
       <p v-if="error.releaseUrl">Release page: <code>{{ error.releaseUrl }}</code></p>
+      <LinkButton v-if="error.link" :link="error.link" label="Open the release page" />
     </div>
   </div>
 </template>

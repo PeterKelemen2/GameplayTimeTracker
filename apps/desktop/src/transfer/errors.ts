@@ -2,21 +2,25 @@
 // legacy-import.md § Supported versions). The code decides the text. The core's message is shown only where it is a
 // fixed text that names a place in the file (`transfer.invalid_file`) or the reason (`validation.invalid`), and as
 // extra detail for a code that this page has no text for.
-import type { ImportMode } from '../bindings'
+import type { ImportMode, LinkId } from '../bindings'
 import type { IpcError } from '../ipc'
 
-/** The text for a failed action, and a web address to show next to it as text. */
+/** The text for a failed action, and a web page to offer next to it. */
 export interface Failure {
   message: string
   /**
-   * The page that explains how to convert old data (`legacy.unsupported_version`), as text. The app has no way to
-   * open a link in the system browser yet, and the window may not navigate to a web address, so the page shows the
-   * address and does not link it.
+   * The page that explains how to convert old data (`legacy.unsupported_version`), as text. The window may not
+   * navigate to a web address, so the page shows the address and never links it (ADR 0033).
    */
   releaseUrl: string | null
+  /**
+   * The page to offer with a button that calls `links_open` (ADR 0033). The page sends only this ID; Rust holds the
+   * address. Never made from the error's details.
+   */
+  link: LinkId | null
 }
 
-const plain = (message: string): Failure => ({ message, releaseUrl: null })
+const plain = (message: string): Failure => ({ message, releaseUrl: null, link: null })
 
 /** A number from the error's details, or `null`. The details are data from the core, so their shape is checked. */
 function numberDetail(error: IpcError, key: string): number | null {
@@ -93,6 +97,7 @@ export function describeLegacyError(error: IpcError, source: 'folder' | 'detecte
           releaseUrl !== null && /^https:\/\/[\x21-\x7e]{1,300}$/.test(releaseUrl)
             ? releaseUrl
             : null,
+        link: 'release_v2',
       }
     }
     case 'transfer.backup_failed':

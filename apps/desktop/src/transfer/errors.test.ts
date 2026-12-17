@@ -90,6 +90,7 @@ describe('describeLegacyError', () => {
       'folder',
     )
     expect(failure.releaseUrl).toBe(URL)
+    expect(failure.link).toBe('release_v2')
     expect(failure.message).toContain('Download v2.0.0 from the releases page')
   })
 
@@ -116,6 +117,8 @@ describe('describeLegacyError', () => {
       'folder',
     )
     expect(failure.releaseUrl).toBeNull()
+    // The button needs no address from the details: Rust holds it.
+    expect(failure.link).toBe('release_v2')
     expect(failure.message).toContain('Download v2.0.0 from the releases page')
   })
 
@@ -127,11 +130,11 @@ describe('describeLegacyError', () => {
     }
   })
 
-  it('gives an address for no other code, even when the details have one', () => {
+  it('gives an address or a link for no other code, even when the details have one', () => {
     for (const code of ['legacy.damaged', 'legacy.not_found', 'internal.io']) {
-      expect(
-        describeLegacyError(error(code, 'x', { release_url: URL }), 'folder').releaseUrl,
-      ).toBeNull()
+      const failure = describeLegacyError(error(code, 'x', { release_url: URL }), 'folder')
+      expect(failure.releaseUrl).toBeNull()
+      expect(failure.link).toBeNull()
     }
   })
 

@@ -6,7 +6,7 @@ import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
 import { commands, fail, ok, resetCore } from '../test/core'
 import { deferred } from '../test/deferred'
-import { alerts, button, field, text } from '../test/dom'
+import { alerts, button, field, hasButton, text } from '../test/dom'
 
 vi.mock('../bindings', () => import('../test/core'))
 
@@ -933,10 +933,56 @@ describe('import from Gameplay Time Tracker 2', () => {
       'This data was not created by Gameplay Time Tracker 2.0.0. Download v2.0.0 from the releases page, open it once so it converts your data, then run the import again.',
       `Release page: ${url}`,
     ])
-    // The page cannot open the system browser, and the window may not navigate: the address is text, not a link.
+    // The window may not navigate: the address is text, not a link. A button opens the page through Rust.
     expect(section().querySelectorAll('a')).toHaveLength(0)
     expect(section().querySelector('[role="alert"] code')?.textContent).toBe(url)
     expect(dataText()).not.toContain('finished')
+    expect(hasButton('Open the release page', section())).toBe(true)
+  })
+
+  it('opens the release page with the link ID only', async () => {
+    commands.legacyImportViaPicker.mockResolvedValue(
+      fail('legacy.unsupported_version', 'not v2.0.0', { release_url: 'https://example.test/x' }),
+    )
+    commands.linksOpen.mockResolvedValue(ok(true))
+    await open()
+    await button(LEGACY).trigger('click')
+    await flushPromises()
+    await button('Open the release page').trigger('click')
+    await flushPromises()
+    expect(commands.linksOpen).toHaveBeenCalledTimes(1)
+    expect(commands.linksOpen).toHaveBeenCalledWith('release_v2')
+    // The error stays.
+    expect(alerts()[0]).toContain('This data was not created by Gameplay Time Tracker 2.0.0.')
+  })
+
+  it('says so when the browser cannot be opened, and shows no address in that text', async () => {
+    commands.legacyImportViaPicker.mockResolvedValue(
+      fail('legacy.unsupported_version', 'not v2.0.0', { release_url: 'https://example.test/x' }),
+    )
+    commands.linksOpen.mockResolvedValue(fail('links.open_failed', 'core text'))
+    await open()
+    await button(LEGACY).trigger('click')
+    await flushPromises()
+    await button('Open the release page').trigger('click')
+    await flushPromises()
+    expect(dataText()).toContain('GTT could not open the page in a web browser.')
+    expect(dataText()).not.toContain('core text')
+    expect(button('Open the release page').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows nothing more when the rate limit drops the call', async () => {
+    commands.legacyImportViaPicker.mockResolvedValue(
+      fail('legacy.unsupported_version', 'not v2.0.0', { release_url: 'https://example.test/x' }),
+    )
+    commands.linksOpen.mockResolvedValue(ok(false))
+    await open()
+    await button(LEGACY).trigger('click')
+    await flushPromises()
+    const before = dataText()
+    await button('Open the release page').trigger('click')
+    await flushPromises()
+    expect(dataText()).toBe(before)
   })
 
   it('shows the unsupported version message without an address when the details are not one', async () => {
@@ -946,9 +992,14 @@ describe('import from Gameplay Time Tracker 2', () => {
     await open()
     await button(LEGACY).trigger('click')
     await flushPromises()
-    expect(alerts()).toEqual([
+    const paragraphs = [...section().querySelectorAll('[role="alert"] p')].map((p) =>
+      (p.textContent ?? '').trim(),
+    )
+    expect(paragraphs).toEqual([
       'This data was not created by Gameplay Time Tracker 2.0.0. Download v2.0.0 from the releases page, open it once so it converts your data, then run the import again.',
     ])
+    // The button still opens the release page: its address comes from Rust, not from the details.
+    expect(hasButton('Open the release page', section())).toBe(true)
     expect(dataText()).not.toContain('javascript')
   })
 

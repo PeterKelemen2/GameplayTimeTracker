@@ -15,10 +15,20 @@ use self::command_names::COMMANDS;
 ///
 /// No `dialog:*` permission ([ADR 0014]): the dialog plugin's JS `open()` takes a `defaultPath`
 /// from the page and touches it. Commands that need a file open the native picker from Rust
-/// (`games_add_via_picker`), which needs no webview permission.
+/// (`games_add_via_picker`), which needs no webview permission. The same goes for the other
+/// plugins that only Rust drives ([`RUST_ONLY_PLUGINS`]): no `autostart:*` (launch on login follows
+/// a setting), no `opener:*` (`links_open` takes an ID from a fixed list, [ADR 0033]) and no
+/// `updater:*` ([ADR 0034]).
 ///
 /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+/// [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+/// [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
 const OTHER_PERMISSIONS: &[&str] = &["core:event:allow-listen", "core:event:allow-unlisten"];
+
+/// Plugins that only Rust uses. The main window holds no permission of theirs, so the page cannot
+/// open a dialog, register a program to run at login, open an address or install an update
+/// (desktop.md § Webview hardening).
+const RUST_ONLY_PLUGINS: &[&str] = &["dialog", "autostart", "opener", "updater"];
 
 #[cfg(test)]
 mod tests {
@@ -85,10 +95,29 @@ mod tests {
             missing.is_empty() && stray.is_empty(),
             "capabilities/main.json: missing {missing:?}, not expected {stray:?}"
         );
-        assert!(
-            granted.iter().all(|p| !p.starts_with("dialog:")),
-            "the webview must not open dialogs itself (ADR 0014)"
-        );
+    }
+
+    /// The page holds no permission of a plugin that only Rust drives: no `dialog:*` (ADR 0014),
+    /// `autostart:*`, `opener:*` (ADR 0033) or `updater:*` (ADR 0034), not even a `default` set.
+    #[test]
+    fn the_capability_grants_nothing_of_the_rust_only_plugins() {
+        let capability = capability();
+        let permissions = capability["permissions"]
+            .as_array()
+            .expect("permissions is an array");
+        for permission in permissions {
+            // A permission with a scope is an object with an `identifier`.
+            let identifier = permission
+                .as_str()
+                .or_else(|| permission["identifier"].as_str())
+                .expect("a permission is a string or has an identifier");
+            for plugin in RUST_ONLY_PLUGINS {
+                assert!(
+                    !identifier.starts_with(&format!("{plugin}:")),
+                    "capabilities/main.json grants `{identifier}`; only Rust may use the {plugin} plugin"
+                );
+            }
+        }
     }
 
     /// No command takes a file path from the page (ADR 0014), and the page cannot drop files on

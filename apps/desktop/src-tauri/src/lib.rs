@@ -14,9 +14,11 @@
 //! - [`legacy_import`]: the native dialogs of the v2.0.0 import (docs/legacy-import.md).
 //! - [`autostart`]: starting at login, driven by a setting, from Rust only.
 //! - [`asset_scope`]: the asset protocol may read the images folder and nothing else.
+//! - [`links`]: a fixed list of web pages, opened in the system browser from Rust ([ADR 0033]).
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
+//! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
 
 #[cfg(test)]
 mod acl;
@@ -28,6 +30,7 @@ mod confirm;
 mod events;
 mod legacy_import;
 mod lifecycle;
+mod links;
 mod logging;
 mod navigation;
 mod paths;
@@ -81,7 +84,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // Used from Rust only ([`autostart`]). The webview has no `autostart:*` permission.
         .plugin(autostart::plugin())
+        // Used from Rust only ([`links`]). The webview has no `opener:*` permission.
+        .plugin(links::plugin())
         .manage(Lifecycle::default())
+        .manage(links::Links::default())
         .invoke_handler(specta.invoke_handler())
         .on_window_event(window::on_window_event)
         .setup(move |app| {

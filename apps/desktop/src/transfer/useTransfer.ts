@@ -45,7 +45,11 @@ export function useTransfer() {
         return (await unwrap(commands.transferExportViaPicker())) ? { kind: 'exported' } : null
       } catch (thrown) {
         const message = describeExportError(toIpcError(thrown))
-        return { kind: 'failed', part: 'transfer', failure: { message, releaseUrl: null } }
+        return {
+          kind: 'failed',
+          part: 'transfer',
+          failure: { message, releaseUrl: null, link: null },
+        }
       }
     })
 

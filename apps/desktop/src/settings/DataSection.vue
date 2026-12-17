@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, useId } from 'vue'
+import LinkButton from '../components/LinkButton.vue'
 import ImportSummary from '../transfer/ImportSummary.vue'
 import LegacySummary from '../transfer/LegacySummary.vue'
 import { useTransfer } from '../transfer/useTransfer'
@@ -152,6 +153,12 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
         <p v-if="result.failure.releaseUrl" class="release">
           Release page: <code>{{ result.failure.releaseUrl }}</code>
         </p>
+        <LinkButton
+          v-if="result.failure.link"
+          class="release"
+          :link="result.failure.link"
+          label="Open the release page"
+        />
       </div>
       <LegacySummary
         v-else-if="result?.kind === 'legacy'"

@@ -18,6 +18,8 @@ tauri-plugin-single-instance = "2.5.5"
 # Launch on login: the registry Run key on Windows, an XDG autostart entry on Linux. Driven from Rust only.
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.9.0"
+# Opens a fixed list of web pages in the system browser (ADR 0033). Driven from Rust only.
+tauri-plugin-opener = "2.7.2"
 tracing-appender = "0.2.6"
 desktop-core = { path = "crates/desktop-core" }
 # The platform folders; Tauri's path API is built on it. Same major as Tauri's, so one copy.

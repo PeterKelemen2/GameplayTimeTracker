@@ -215,6 +215,15 @@ export const commands = {
 	backupsConfigClear: (gameId: GameId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_clear", { gameId }, options)),
 	/** The backups root: its path, whether it is the default, and whether it is there now (ADR 0030). */
 	backupsRootGet: (options?: InvokeOptions) => typedError<BackupsRootInfo, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_root_get", undefined, options)),
+	/**
+	 * Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
+	 * ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
+	 * drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
+	 * could not open it.
+	 * 
+	 * [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+	 */
+	linksOpen: (link: LinkId, options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("links_open", { link }, options)),
 };
 
 /** Events */
@@ -1072,6 +1081,22 @@ export type LegacySummary_Serialize = {
 	/**  `settings.json` holds an SFTP password. It was not imported, and stays in that file. */
 	remote_password_left_behind: boolean,
 };
+
+/**
+ *  A web page that the app can open. The page sends one of these IDs (a string union in the
+ *  TypeScript bindings); any other value fails to deserialize before a command runs.
+ */
+export type LinkId = 
+/**  The v2.0.0 release, which converts older data (`legacy.unsupported_version`). */
+"release_v2" | 
+/**  The guide to the import from v2, at the `v3.0.0` tag. */
+"import_guide" | 
+/**
+ *  The releases page, for the updater on a deb install ([ADR 0034]).
+ * 
+ *  [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+ */
+"releases";
 
 /**  A row of `game_processes`. */
 export type Matcher = {

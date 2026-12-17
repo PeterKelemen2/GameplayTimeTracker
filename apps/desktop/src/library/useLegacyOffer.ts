@@ -76,6 +76,7 @@ export function useLegacyOffer() {
       error.value = {
         message: `The offer could not be dismissed. ${toIpcError(thrown).message}`,
         releaseUrl: null,
+        link: null,
       }
       return false
     } finally {

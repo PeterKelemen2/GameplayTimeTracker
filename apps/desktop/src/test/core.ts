@@ -91,6 +91,7 @@ const COMMAND_NAMES = [
   'legacyImportDetected',
   'legacyImportViaPicker',
   'legacyOfferDismiss',
+  'linksOpen',
 ] as const
 
 export const commands = Object.fromEntries(

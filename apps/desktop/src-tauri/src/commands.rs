@@ -19,8 +19,12 @@
 //! [`launcher_launch`] starts programs. It takes only ids; the core reads the launch config, checks
 //! it again, and asks for any confirmation in a native dialog opened from Rust ([ADR 0018]).
 //!
+//! [`links_open`] opens a web page in the system browser. It takes an ID from a fixed list, never
+//! an address ([ADR 0033]).
+//!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
+//! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
 //!
 //! A new command needs three changes: the function here, its entry in [`collect`], and its name in
 //! `command_names.rs`, which build.rs turns into a permission that capabilities/main.json grants.
@@ -43,8 +47,10 @@ use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
 use desktop_core::stats::{DailyStats, StatsTotals};
 use desktop_core::themes::{ActiveTheme, ImportedTheme, ThemePatch, ThemeProfile, ThemeSummary};
-use tauri::{State, WebviewWindow, Wry};
+use tauri::{AppHandle, State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
+
+use crate::links::LinkId;
 
 /// What every command returns.
 type IpcResult<T> = Result<T, ErrorPayload>;
@@ -110,6 +116,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_config_update,
         backups_config_clear,
         backups_root_get,
+        links_open,
     ]
 }
 
@@ -753,6 +760,17 @@ pub(crate) async fn backups_config_clear(core: State<'_, Core>, game_id: GameId)
 #[tauri::command]
 pub(crate) async fn backups_root_get(core: State<'_, Core>) -> IpcResult<BackupsRootInfo> {
     ipc(core.backups().root_get().await)
+}
+
+/// Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
+/// ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
+/// drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
+/// could not open it.
+///
+/// [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+#[tauri::command]
+pub(crate) async fn links_open(app: AppHandle<Wry>, link: LinkId) -> IpcResult<bool> {
+    crate::links::open(&app, link).await
 }
 
 #[cfg(test)]

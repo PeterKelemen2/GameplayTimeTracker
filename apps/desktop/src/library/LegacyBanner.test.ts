@@ -313,6 +313,29 @@ describe('Import…', () => {
     expect(banner()).not.toBeNull()
   })
 
+  it('opens the release page through its link ID, never through the address in the details', async () => {
+    commands.legacyImportDetected.mockResolvedValue(
+      fail('legacy.unsupported_version', 'x', { release_url: 'https://example.test/other' }),
+    )
+    commands.linksOpen.mockResolvedValue(ok(true))
+    await open()
+    await button('Import…').trigger('click')
+    await flushPromises()
+    const alert = document.querySelector<HTMLElement>('[role="alert"]')!
+    await button('Open the release page', alert).trigger('click')
+    await flushPromises()
+    expect(commands.linksOpen).toHaveBeenCalledTimes(1)
+    expect(commands.linksOpen).toHaveBeenCalledWith('release_v2')
+  })
+
+  it('offers no release page for other errors', async () => {
+    commands.legacyImportDetected.mockResolvedValue(fail('legacy.damaged', 'x'))
+    await open()
+    await button('Import…').trigger('click')
+    await flushPromises()
+    expect(hasButton('Open the release page')).toBe(false)
+  })
+
   it('shows the backup failure, and that nothing was imported', async () => {
     commands.legacyImportDetected.mockResolvedValue(
       fail('transfer.backup_failed', 'The database could not be backed up'),
