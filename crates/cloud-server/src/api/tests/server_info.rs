@@ -17,6 +17,7 @@ db_test! {
                 "tls": false,
                 "sgdb_proxy": false,
                 "setup_required": true,
+                "api_version": 1,
             })
         );
     }

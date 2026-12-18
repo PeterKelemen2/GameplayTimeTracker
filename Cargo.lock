@@ -991,6 +991,7 @@ dependencies = [
  "keyring",
  "libc",
  "pelite",
+ "protocol",
  "serde",
  "serde_json",
  "sgdb",
@@ -3513,6 +3514,8 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "time",
+ "uuid",
 ]
 
 [[package]]

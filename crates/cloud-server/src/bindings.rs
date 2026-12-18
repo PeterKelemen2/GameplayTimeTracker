@@ -5,13 +5,19 @@
 //! To rewrite the file: `UPDATE_BINDINGS=1 cargo test -p cloud-server bindings`. oxfmt ignores `**/bindings.ts`.
 //!
 //! [ADR 0041]: ../../../docs/decisions/0041-the-m5-web-ui.md
+//! [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 
 use std::path::Path;
 
 use specta::Types;
 use specta_typescript::Typescript;
 
-use protocol::{RegistrationMode, ServerInfo};
+use protocol::{
+    AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, DailyStats, DailyStatsDay,
+    DailyStatsQuery, Device, DevicePatch, GameSeconds, GameTotals, GameTotalsQuery, Platform,
+    RegistrationMode, ServerInfo, SessionListItem, SessionListPage, SessionListQuery,
+    SessionSource, SourceSeconds, Totals, UserGame, UserGameDetail, Visibility,
+};
 
 use crate::{
     api::types::{
@@ -58,6 +64,28 @@ fn types() -> Types {
         .register::<ErrorBody>()
         .register::<ErrorCode>()
         .register::<FieldError>()
+        // M6 ([ADR 0048]): the consent page, devices, games, sessions and stats. The types live in `protocol`.
+        .register::<AuthorizeRequest>()
+        .register::<AuthorizeDecision>()
+        .register::<AuthorizeResponse>()
+        .register::<Device>()
+        .register::<DevicePatch>()
+        .register::<Platform>()
+        .register::<UserGame>()
+        .register::<UserGameDetail>()
+        .register::<Totals>()
+        .register::<SourceSeconds>()
+        .register::<SessionListQuery>()
+        .register::<SessionListItem>()
+        .register::<SessionListPage>()
+        .register::<SessionSource>()
+        .register::<Visibility>()
+        .register::<GameTotalsQuery>()
+        .register::<GameTotals>()
+        .register::<DailyStatsQuery>()
+        .register::<DailyStats>()
+        .register::<DailyStatsDay>()
+        .register::<GameSeconds>()
 }
 
 fn export(path: &Path) -> Result<(), specta_typescript::Error> {

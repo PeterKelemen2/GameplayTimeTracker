@@ -3,7 +3,7 @@
 //! [ADR 0039]: ../../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 
 use axum::{Json, extract::State};
-use protocol::{MIN_DESKTOP_VERSION, ServerInfo};
+use protocol::{API_VERSION, MIN_DESKTOP_VERSION, ServerInfo};
 
 use crate::{AppState, error::ApiError, request_context::RequestContext, settings, users};
 
@@ -22,5 +22,6 @@ pub async fn get(
         tls: context.tls,
         sgdb_proxy: false,
         setup_required,
+        api_version: API_VERSION,
     }))
 }

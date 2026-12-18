@@ -8,6 +8,9 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 specta.workspace = true
+# RFC 3339 parsing for `WireTime` (see `wire_time`). No time zone database.
+time.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

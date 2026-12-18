@@ -13,6 +13,38 @@ export type AdminUser = {
 	created_at: string,
 };
 
+/**  The consent page's choice. */
+export type AuthorizeDecision = "approve" | "deny";
+
+/**
+ *  `POST /api/v1/oauth/authorize` (cookie session and CSRF header): the consent page's decision, with the fields of
+ *  the `GET /oauth/authorize` query. The page checks `response_type` itself; the server never receives it.
+ */
+export type AuthorizeRequest = {
+	/**  [`CLIENT_ID`]. */
+	client_id: string,
+	/**  `http://127.0.0.1:<port>/cb` or `http://[::1]:<port>/cb`. */
+	redirect_uri: string,
+	/**  43 base64url characters. */
+	code_challenge: string,
+	/**  [`CODE_CHALLENGE_METHOD`]. */
+	code_challenge_method: string,
+	/**  16 to 128 base64url characters. */
+	state: string,
+	/**  1 to [`DEVICE_NAME_MAX_CHARS`] characters; the user can edit it on the page. */
+	device_name: string,
+	decision: AuthorizeDecision,
+};
+
+/**
+ *  The answer to [`AuthorizeRequest`]. The page only calls `location.assign(redirect_to)`; it never builds the
+ *  address itself.
+ */
+export type AuthorizeResponse = {
+	/**  The loopback address with `code` and `state`, or with `error=access_denied` and `state`. */
+	redirect_to: string,
+};
+
 /**  `POST /api/v1/me/password`. */
 export type ChangePasswordRequest = {
 	current_password: string,
@@ -44,6 +76,63 @@ export type CreatedInvite = {
 	expires_at: string,
 };
 
+/**  The answer of `GET /api/v1/stats/daily`: every day from `from` to `to`, in order, also the empty ones. */
+export type DailyStats = {
+	days: DailyStatsDay[],
+};
+
+/**  One local day of [`DailyStats`]. */
+export type DailyStatsDay = {
+	/**  `YYYY-MM-DD`. */
+	date: string,
+	/**  The games played that day; empty on a day without play. Imported offsets have no date and never appear. */
+	games: GameSeconds[],
+};
+
+/**  The query of `GET /api/v1/stats/daily`. */
+export type DailyStatsQuery = {
+	/**  The first local day, `YYYY-MM-DD`. */
+	from: string,
+	/**  The last local day, `YYYY-MM-DD`, included. At most [`STATS_DAILY_MAX_DAYS`] days from `from`. */
+	to: string,
+	/**
+	 *  The browser's IANA time zone; days start and end by its rules, DST included ([ADR 0022]).
+	 * 
+	 *  [ADR 0022]: ../../../docs/decisions/0022-time-zones-and-dst-for-stats.md
+	 */
+	tz: string,
+};
+
+/**
+ *  A paired desktop: `GET /api/v1/devices` (revoked ones too), `GET /api/v1/devices/me` and the answer of
+ *  `PATCH /api/v1/devices/{id}`.
+ */
+export type Device = {
+	id: string,
+	name: string,
+	platform?: Platform | null,
+	client_version?: string | null,
+	/**  Stored and shown in M6; M7 enforces it. */
+	can_upload: boolean,
+	/**  Stored and shown in M6; M7 enforces it. */
+	can_download: boolean,
+	/**  Written at most every 5 minutes. */
+	last_seen?: string | null,
+	revoked_at?: string | null,
+	created_at: string,
+};
+
+/**
+ *  `PATCH /api/v1/devices/{id}` (cookie). A missing field stays as it is. A revoked device is
+ *  `409 devices.revoked`.
+ */
+export type DevicePatch = {
+	/**  1 to [`DEVICE_NAME_MAX_CHARS`](crate::DEVICE_NAME_MAX_CHARS) characters after trim and NFC. */
+	name?: string | null,
+	can_upload?: boolean | null,
+	can_download?: boolean | null,
+};
+
 /**  The JSON body of every API error: `{ code, message, details? }`. */
 export type ErrorBody = {
 	code: ErrorCode,
@@ -71,6 +160,27 @@ export type FieldError =
 "validation.role_unknown" | 
 /**  A number outside its allowed range, for example an invite lifetime. */
 "validation.out_of_range";
+
+/**  The seconds of one user game on one day. */
+export type GameSeconds = {
+	user_game_id: string,
+	seconds: number,
+};
+
+/**  One entry of `GET /api/v1/stats/games` (a list, one per user game that is not deleted). */
+export type GameTotals = {
+	user_game_id: string,
+	totals: Totals,
+};
+
+/**  The query of `GET /api/v1/stats/games`. */
+export type GameTotalsQuery = {
+	/**
+	 *  The browser's IANA time zone. An unknown zone is `422 validation.failed` with
+	 *  `validation.time_zone_unknown`.
+	 */
+	tz: string,
+};
 
 /**  An invite, never with its token: `GET /api/v1/admin/invites`. */
 export type InviteInfo = {
@@ -103,6 +213,9 @@ export type LoginRequest = {
 export type PasswordResetRequest = {
 	temporary_password: string,
 };
+
+/**  The desktop's operating system, as stored on its device. */
+export type Platform = "windows" | "linux";
 
 /**
  *  `POST /api/v1/auth/register` ([ADR 0037]). `invite_token` is required in `invite` mode; in `open` mode a given
@@ -161,6 +274,8 @@ export type ServerInfo = {
 	sgdb_proxy: boolean,
 	/**  `true` while the server has no user, so the web UI can show the setup page. */
 	setup_required: boolean,
+	/**  The sync API version: [`API_VERSION`]. An M5 server does not send it and reads as `0`. */
+	api_version?: number,
 };
 
 /**  One web session of the caller: `GET /api/v1/me/sessions`. */
@@ -175,6 +290,45 @@ export type SessionInfo = {
 	expires_at: string,
 };
 
+/**  One session in the web UI's lists. */
+export type SessionListItem = {
+	id: string,
+	user_game_id: string,
+	/**  The device that sent it; `null` once the device row is gone. */
+	device_id?: string | null,
+	started_at: string,
+	ended_at: string,
+	source: SessionSource,
+	/**  The effective visibility that the server stored. */
+	visibility: Visibility,
+};
+
+/**  The answer of `GET /api/v1/sessions`: keyset paging on `started_at`. */
+export type SessionListPage = {
+	sessions: SessionListItem[],
+	/**  The `before` of the next (older) page; `null` on the last page. */
+	next_before?: string | null,
+};
+
+/**  The query of `GET /api/v1/sessions` (cookie): newest first. */
+export type SessionListQuery = {
+	/**  Only this user game's sessions. */
+	user_game_id?: string | null,
+	/**  The `next_before` of the previous page. Opaque: the client passes it back unchanged. */
+	before?: string | null,
+	/**  1 to [`SESSION_LIST_MAX_LIMIT`]; [`SESSION_LIST_DEFAULT_LIMIT`] when missing. */
+	limit?: number | null,
+};
+
+/**  Where a session came from. */
+export type SessionSource = 
+/**  Recorded by the tracker. */
+"tracked" | 
+/**  Added by the user. */
+"manual" | 
+/**  The v2 last session of the legacy import. Deduplicated per user by `local_session_id`. */
+"imported";
+
 /**  `PUT /api/v1/admin/users/{id}/roles`: the user's whole set of roles, by name. */
 export type SetRolesRequest = {
 	roles: string[],
@@ -186,6 +340,25 @@ export type SetupRequest = {
 	email: string,
 	username: string,
 	password: string,
+};
+
+/**  Seconds by source, after the overlap rule. `offset` is the imported v2 playtime, which has no date. */
+export type SourceSeconds = {
+	tracked: number,
+	manual: number,
+	imported: number,
+	offset: number,
+};
+
+/**  The all-time totals of one user game. */
+export type Totals = {
+	/**  [`SourceSeconds::total`] of `sources`. */
+	total_seconds: number,
+	sources: SourceSeconds,
+	/**  The number of stored sessions. */
+	session_count: number,
+	/**  The latest `ended_at`; `null` without sessions. */
+	last_played?: string | null,
 };
 
 /**  `PATCH /api/v1/me`. `null`, a missing field or a blank string clears the display name. */
@@ -220,8 +393,33 @@ export type User = {
 	created_at: string,
 };
 
+/**
+ *  One of the user's games on the server: `GET /api/v1/user-games` (a list), and inside the resolve and map
+ *  answers.
+ */
+export type UserGame = {
+	id: string,
+	display_name: string,
+	/**  The catalog game; `null` for an unidentified user game. */
+	game_id?: string | null,
+	/**  The catalog game's SGDB ID. At most [`MAX_SGDB_ID`]. */
+	sgdb_id?: number | null,
+	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
+	verified: boolean,
+	created_at: string,
+};
+
+/**  `GET /api/v1/user-games/{id}`: the user game with its totals. */
+export type UserGameDetail = {
+	user_game: UserGame,
+	totals: Totals,
+};
+
 /**  A user named in an invite. */
 export type UserRef = {
 	id: string,
 	username: string,
 };
+
+/**  Who may see a session. The server stores the effective value, which can be stricter than the one sent. */
+export type Visibility = "public" | "private";

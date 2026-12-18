@@ -11,6 +11,8 @@ image.workspace = true
 jiff.workspace = true
 keyring.workspace = true
 pelite.workspace = true
+# The wire types of the cloud API (sync.md).
+protocol.workspace = true
 serde.workspace = true
 # `raw_value`: the import keeps each entry of an export file as text until it checks it (transfer).
 serde_json = { workspace = true, features = ["raw_value"] }
