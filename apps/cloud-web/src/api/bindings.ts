@@ -142,7 +142,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "internal";
 
 /**  The code of one invalid field, in the `details` of `validation.failed`. */
 export type FieldError = 

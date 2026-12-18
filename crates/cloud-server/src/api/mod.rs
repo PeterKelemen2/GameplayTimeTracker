@@ -23,13 +23,24 @@
 //! | `DELETE /api/v1/admin/invites/{id}`            | `users.manage`                   | [`admin::revoke_invite`]    |
 //! | `GET /api/v1/admin/settings/registration`      | `server.settings`                | [`admin::get_registration`] |
 //! | `PUT /api/v1/admin/settings/registration`      | `server.settings`                | [`admin::set_registration`] |
+//! | `POST /api/v1/oauth/authorize`                 | session                          | [`oauth::authorize`]        |
+//! | `GET /api/v1/devices`                          | session                          | [`devices::list`]           |
+//! | `PATCH /api/v1/devices/{id}`                   | session                          | [`devices::update`]         |
+//! | `DELETE /api/v1/devices/{id}`                  | session                          | [`devices::revoke`]         |
+//! | `GET /api/v1/devices/me`                       | bearer                           | [`devices::me`]             |
+//! | `DELETE /api/v1/devices/me`                    | bearer                           | [`devices::revoke_me`]      |
 //!
-//! Every route here passes the CSRF check ([`crate::auth::csrf`]). An unknown `/api/...` path falls through to the
+//! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
+//! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
+//!
+//! Every route here passes the CSRF check ([`crate::auth::csrf`]); a bearer request without a cookie is exempt. An unknown `/api/...` path falls through to the
 //! router's fallback, which answers `404 not_found`.
 
 pub mod admin;
 pub mod auth;
+pub mod devices;
 pub mod me;
+pub mod oauth;
 pub mod register;
 pub mod server_info;
 pub mod setup;
@@ -37,9 +48,12 @@ pub mod types;
 
 use axum::{
     Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{
+        FromRequest, Request,
+        rejection::{BytesRejection, JsonRejection},
+    },
     middleware,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde::de::DeserializeOwned;
 
@@ -84,6 +98,17 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/api/v1/admin/settings/registration",
             get(admin::get_registration).put(admin::set_registration),
         )
+        .route("/api/v1/oauth/authorize", post(oauth::authorize))
+        .route("/api/v1/devices", get(devices::list))
+        // A static segment wins over `{id}`.
+        .route(
+            "/api/v1/devices/me",
+            get(devices::me).delete(devices::revoke_me),
+        )
+        .route(
+            "/api/v1/devices/{id}",
+            patch(devices::update).delete(devices::revoke),
+        )
         // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the
         // CSRF check too, so a `PUT` there is `403 csrf.rejected`, and only a request that passes it gets the 405
         // (ADR 0042 accepts this).
@@ -106,16 +131,21 @@ where
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         match axum::Json::<T>::from_request(request, state).await {
             Ok(axum::Json(value)) => Ok(Self(value)),
-            Err(JsonRejection::BytesRejection(error))
-                if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE =>
-            {
-                Err(ApiError::TooLarge)
-            }
-            Err(JsonRejection::BytesRejection(error)) if is_body_timeout(&error) => {
-                Err(ApiError::Timeout)
-            }
+            Err(JsonRejection::BytesRejection(error)) => Err(body_rejection(error)),
             Err(_) => Err(ApiError::field("body", FieldError::InvalidBody)),
         }
+    }
+}
+
+/// A body that could not be read: over the limit `413 request.too_large`, stalled `408 request.timeout`, anything else
+/// `422` with `{ "body": "validation.invalid_body" }`.
+pub(crate) fn body_rejection(error: BytesRejection) -> ApiError {
+    if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+        ApiError::TooLarge
+    } else if is_body_timeout(&error) {
+        ApiError::Timeout
+    } else {
+        ApiError::field("body", FieldError::InvalidBody)
     }
 }
 

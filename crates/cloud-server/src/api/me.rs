@@ -15,21 +15,25 @@ use crate::{
         types::{ChangePasswordRequest, SessionInfo, UpdateMeRequest, User},
     },
     auth::{
-        AuthUser, AuthUserAllowingPasswordChange,
+        AuthAnyAllowingPasswordChange, AuthUser, AuthUserAllowingPasswordChange,
         limits::{self, LoginOutcome},
         password::{PASSWORD_MAX_BYTES, check_policy},
         session, validate,
     },
+    devices,
     error::{ApiError, FieldError, FieldErrors},
     request_context::RequestContext,
     users,
 };
 
-/// `GET /api/v1/me`. Also answers while the password must be changed, so the UI knows to show the change form.
+/// `GET /api/v1/me`, with the cookie or a bearer token ([ADR 0043]). With the cookie it also answers while the password
+/// must be changed, so the UI knows to show the change form; a bearer token is refused then.
+///
+/// [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 pub async fn get(
-    AuthUserAllowingPasswordChange(user): AuthUserAllowingPasswordChange,
+    AuthAnyAllowingPasswordChange(caller): AuthAnyAllowingPasswordChange,
 ) -> Json<User> {
-    Json(user.user)
+    Json(caller.into_user())
 }
 
 /// `PATCH /api/v1/me {display_name}` → the updated user object.
@@ -51,13 +55,15 @@ pub async fn update(
 /// `POST /api/v1/me/password {current_password, new_password}` → `204`.
 ///
 /// Needs the current password, also when `must_change_password` is set (then it is the temporary one). The new one
-/// must differ from it. Clears the flag, and revokes every other session of the user; the current one stays.
+/// must differ from it. Clears the flag, and revokes every other session of the user (the current one stays) and every
+/// paired device ([ADR 0043]): a stolen password could have paired one.
 ///
 /// A guess at `current_password` is a login attempt for the rate limits ([ADR 0042]): the login limits of the
 /// user's email and the client IP run before the hash is verified, and a wrong password counts as a failed login. So
 /// a stolen session cookie cannot guess the password faster than the login form can.
 ///
 /// [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
+/// [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 pub async fn change_password(
     State(state): State<AppState>,
     context: RequestContext,
@@ -102,6 +108,7 @@ pub async fn change_password(
     let mut tx = state.db().begin().await?;
     users::set_password(&mut tx, user.user.id, &new_hash, false).await?;
     session::revoke_others(&mut tx, user.user.id, user.session_id).await?;
+    devices::revoke_all(&mut tx, user.user.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

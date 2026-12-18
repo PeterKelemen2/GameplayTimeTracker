@@ -76,13 +76,35 @@ pub fn display_name(display_name: Option<&str>) -> Result<Option<String>, FieldE
     if name.chars().count() > DISPLAY_NAME_MAX_CHARS {
         return Err(FieldError::DisplayNameTooLong);
     }
-    let forbidden = |c: char| {
-        c.is_control() || (c != '\u{200d}' && c.general_category() == GeneralCategory::Format)
-    };
-    if name.chars().any(forbidden) {
+    if name.chars().any(is_forbidden_in_name) {
         return Err(FieldError::DisplayNameInvalid);
     }
     Ok(Some(name.to_owned()))
+}
+
+/// Checks a device name ([ADR 0043]): trimmed, NFC, 1 to 64 characters, with the character rules of
+/// [`display_name`]. Returns the form to store. Unlike a display name, it cannot be empty: `validation.required`.
+///
+/// [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+pub fn device_name(name: &str) -> Result<String, FieldError> {
+    let name: String = name.trim().nfc().collect();
+    if name.is_empty() {
+        return Err(FieldError::Required);
+    }
+    if name.chars().count() > protocol::DEVICE_NAME_MAX_CHARS {
+        return Err(FieldError::DisplayNameTooLong);
+    }
+    if name.chars().any(is_forbidden_in_name) {
+        return Err(FieldError::DisplayNameInvalid);
+    }
+    Ok(name)
+}
+
+/// Control characters (Cc) and format characters (Cf) but the zero-width joiner ([ADR 0042]).
+///
+/// [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
+fn is_forbidden_in_name(c: char) -> bool {
+    c.is_control() || (c != '\u{200d}' && c.general_category() == GeneralCategory::Format)
 }
 
 #[cfg(test)]
@@ -229,5 +251,27 @@ mod tests {
         // A family emoji is joined with U+200D.
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(display_name(Some(family)), Ok(Some(family.to_owned())));
+    }
+
+    #[test]
+    fn device_names_are_trimmed_nfc_and_checked() {
+        assert_eq!(device_name("  Gaming PC \n").unwrap(), "Gaming PC");
+        // Decomposed é becomes the composed form.
+        assert_eq!(device_name("Caf\u{65}\u{301}").unwrap(), "Caf\u{e9}");
+        assert_eq!(device_name(&"é".repeat(64)).unwrap(), "é".repeat(64));
+        assert_eq!(device_name("   "), Err(FieldError::Required));
+        assert_eq!(device_name(""), Err(FieldError::Required));
+        assert_eq!(
+            device_name(&"a".repeat(65)),
+            Err(FieldError::DisplayNameTooLong)
+        );
+        for bad in ["PC\u{202e}", "PC\u{200b}x", "a\u{7}b", "a\tb"] {
+            assert_eq!(
+                device_name(bad),
+                Err(FieldError::DisplayNameInvalid),
+                "{bad:?}"
+            );
+        }
+        assert!(device_name("👩\u{200d}💻 laptop").is_ok());
     }
 }

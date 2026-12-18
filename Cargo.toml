@@ -115,6 +115,11 @@ jiff = { version = "1.0.2", default-features = false, features = [
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 # The launcher's confirmation hash (ADR 0018). Already in the tree through Tauri.
 sha2 = "0.11.3"
+# The refresh retry grace of the cloud server (ADR 0043): HKDF-SHA256 derives the key from the old refresh secret, and
+# ChaCha20-Poly1305 encrypts the new token pair. RustCrypto, on the same `digest` 0.11 as `sha2` above (hkdf is
+# already in the tree through sqlx-postgres). No default features beyond the cipher's own `alloc`.
+hkdf = "0.13.0"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 # The include and exclude globs of save backups (ADR 0028).
 globset = { version = "0.4.22", default-features = false }
 

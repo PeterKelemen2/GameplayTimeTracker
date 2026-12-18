@@ -9,7 +9,22 @@
 //! No valid session: `401 auth.unauthenticated`. A cookie that names no valid session is cleared on that response.
 //! The session lookup runs once per request; a second extractor reuses it.
 //!
+//! Paired desktops send a bearer token instead ([ADR 0043], [`crate::auth::bearer`]):
+//!
+//! - [`AuthDevice`]: a valid bearer token only, for the device routes. The cookie is never read.
+//! - [`AuthAny`]: a bearer token or the cookie, for the few read routes that both clients use. With an
+//!   `Authorization: Bearer` header the bearer token decides, and the cookie is not read.
+//! - [`AuthAnyAllowingPasswordChange`]: only for `GET /api/v1/me`. The cookie path allows a pending password change,
+//!   as [`AuthUserAllowingPasswordChange`] does; the bearer path does not.
+//! - [`AuthUser`] and the permission checks stay cookie-only, so a stolen desktop token cannot act as the user in the
+//!   admin or profile API.
+//!
+//! A bearer token whose access token has expired gets `401 auth.token_expired`; every other bearer failure gets
+//! `401 auth.unauthenticated`. A user with `must_change_password` gets `403 auth.password_change_required` on every
+//! bearer route.
+//!
 //! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
+//! [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 
 use std::{marker::PhantomData, ops::Deref};
 
@@ -20,6 +35,7 @@ use crate::{
     AppState,
     api::types::User,
     auth::{
+        bearer::{self, BearerOutcome, DeviceUser},
         session::{self, Authenticated},
         token::SessionToken,
     },
@@ -138,6 +154,143 @@ impl FromRequestParts<AppState> for AuthUserAllowingPasswordChange {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         session_user(parts, state).await.map(Self)
+    }
+}
+
+/// The cached result of [`device_user`] for one request.
+#[derive(Clone)]
+struct CachedDevice(Result<DeviceUser, BearerError>);
+
+#[derive(Clone, Copy)]
+enum BearerError {
+    Unauthenticated,
+    Expired,
+}
+
+impl From<BearerError> for ApiError {
+    fn from(error: BearerError) -> Self {
+        match error {
+            BearerError::Unauthenticated => ApiError::Unauthenticated,
+            BearerError::Expired => ApiError::TokenExpired,
+        }
+    }
+}
+
+/// Checks the request's bearer token, touches its session, and caches the result in the request extensions.
+async fn device_user(parts: &mut Parts, state: &AppState) -> Result<DeviceUser, ApiError> {
+    if let Some(CachedDevice(cached)) = parts.extensions.get::<CachedDevice>() {
+        return cached.clone().map_err(ApiError::from);
+    }
+    let context = RequestContext::from_request_parts(parts, state).await?;
+    let result = match bearer::read_bearer(&parts.headers) {
+        None => Err(BearerError::Unauthenticated),
+        Some(raw) => match bearer::authenticate(state.db(), raw).await? {
+            BearerOutcome::Valid(found) => {
+                bearer::touch(state.db(), found.session_id, context.client_ip).await?;
+                Ok(found)
+            }
+            BearerOutcome::Expired => Err(BearerError::Expired),
+            BearerOutcome::Invalid => Err(BearerError::Unauthenticated),
+        },
+    };
+    parts.extensions.insert(CachedDevice(result.clone()));
+    result.map_err(ApiError::from)
+}
+
+/// A paired desktop: a valid bearer token of a user who does not have to change their password. See the module docs.
+#[derive(Debug, Clone)]
+pub struct AuthDevice(pub DeviceUser);
+
+impl Deref for AuthDevice {
+    type Target = DeviceUser;
+
+    fn deref(&self) -> &DeviceUser {
+        &self.0
+    }
+}
+
+impl FromRequestParts<AppState> for AuthDevice {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let device = device_user(parts, state).await?;
+        if device.user.must_change_password {
+            return Err(ApiError::PasswordChangeRequired);
+        }
+        Ok(Self(device))
+    }
+}
+
+/// The caller of a route that both clients use: the web UI's session or a desktop's bearer token.
+#[derive(Debug, Clone)]
+pub enum AuthAny {
+    Session(SessionUser),
+    Device(DeviceUser),
+}
+
+impl AuthAny {
+    pub fn user(&self) -> &User {
+        match self {
+            Self::Session(session) => &session.user,
+            Self::Device(device) => &device.user,
+        }
+    }
+
+    pub fn into_user(self) -> User {
+        match self {
+            Self::Session(session) => session.user,
+            Self::Device(device) => device.user,
+        }
+    }
+
+    /// Either kind of caller, before the password check.
+    async fn extract(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        if bearer::has_bearer(&parts.headers) {
+            device_user(parts, state).await.map(Self::Device)
+        } else {
+            session_user(parts, state).await.map(Self::Session)
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AuthAny {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let caller = Self::extract(parts, state).await?;
+        if caller.user().must_change_password {
+            return Err(ApiError::PasswordChangeRequired);
+        }
+        Ok(caller)
+    }
+}
+
+/// [`AuthAny`] that lets a cookie session through while the password must change ([ADR 0038]); a bearer token is still
+/// refused then ([ADR 0043]). Only for `GET /api/v1/me`.
+///
+/// [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
+/// [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+#[derive(Debug, Clone)]
+pub struct AuthAnyAllowingPasswordChange(pub AuthAny);
+
+impl FromRequestParts<AppState> for AuthAnyAllowingPasswordChange {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let caller = AuthAny::extract(parts, state).await?;
+        if matches!(&caller, AuthAny::Device(device) if device.user.must_change_password) {
+            return Err(ApiError::PasswordChangeRequired);
+        }
+        Ok(Self(caller))
     }
 }
 

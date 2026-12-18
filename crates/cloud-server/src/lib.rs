@@ -12,10 +12,12 @@ mod bindings;
 pub mod bootstrap;
 pub mod config;
 pub mod db;
+pub mod devices;
 pub mod error;
 pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
+pub mod oauth;
 pub mod request_context;
 pub mod server;
 pub mod settings;
@@ -31,7 +33,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRef},
     http::{Request, StatusCode},
     middleware,
-    routing::get,
+    routing::{get, post},
 };
 use sqlx::PgPool;
 use tower_http::{
@@ -72,10 +74,13 @@ impl AppState {
         }
     }
 
-    /// Starts the background work of this state: pruning the rate limits every minute. The task ends when the last
-    /// clone of the state is dropped.
-    pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
-        auth::limits::spawn_pruner(&self.limits)
+    /// Starts the background work of this state: pruning the rate limits every minute, and deleting expired grace
+    /// rows and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]). `main` aborts both at shutdown.
+    pub fn spawn_housekeeping(&self) -> Housekeeping {
+        Housekeeping(vec![
+            auth::limits::spawn_pruner(&self.limits),
+            oauth::spawn_cleanup(self.db.clone()),
+        ])
     }
 
     /// Replaces the rate limits, for tests that move their clock.
@@ -103,6 +108,19 @@ impl AppState {
 
     pub(crate) fn proxy_warning_sent(&self) -> &AtomicBool {
         &self.proxy_warning_sent
+    }
+}
+
+/// The background tasks of [`AppState::spawn_housekeeping`].
+#[derive(Debug)]
+pub struct Housekeeping(Vec<tokio::task::JoinHandle<()>>);
+
+impl Housekeeping {
+    /// Stops every task.
+    pub fn abort(&self) {
+        for task in &self.0 {
+            task.abort();
+        }
     }
 }
 
@@ -158,6 +176,8 @@ pub fn app(state: AppState) -> Router {
     // [ADR 0042]: ../../../docs/decisions/0042-m5-security-review-decisions.md
     Router::new()
         .route("/healthz", get(web::healthz))
+        // Not under `/api/`: no CSRF check, and it never reads cookies (ADR 0043). Its own per-IP limit.
+        .route("/oauth/token", post(oauth::token::token))
         .merge(api::router(state.clone()))
         // Everything else: a 404 for an unknown `/api/...` path, otherwise the web UI.
         .fallback(web::fallback)

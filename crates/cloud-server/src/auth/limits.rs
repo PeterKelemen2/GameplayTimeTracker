@@ -8,11 +8,16 @@
 //! | Login failures           | (email, client IP)     | n ≥ 5 failures: `429` until 2^(n−5) s after the last one, ≤ 15 min |
 //! | Login failures           | email, across IPs      | n ≥ 10 failures in 15 minutes: each attempt waits `min(n−9, 5)` s  |
 //! | Setup, register          | client IP              | GCRA: 10 at once, then one more every 90 s (10 in 15 minutes)     |
+//! | General, bearer token    | `sha256` of the session ID | The cookie limit's budget and map (ADR 0043)                  |
+//! | `/oauth/token`           | client IP              | GCRA: 30 at once, then one more every 10 s (30 in 5 minutes)      |
+//! | `POST /api/v1/oauth/authorize` | user ID          | GCRA: 10 at once, then one more every 6 s (10 a minute)           |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
 //! cookie limit keys the session cookie that the request presents (the name for its TLS status), valid or not; a
-//! client that sends a new cookie value each time still meets the per-IP limit.
+//! client that sends a new cookie value each time still meets the per-IP limit. A bearer request is keyed by the
+//! `sha256` of the session ID in its token ([ADR 0043]): the access token changes at each refresh, the session ID does
+//! not. The key is fixed-size, whatever the header holds; a malformed token is keyed by its text before the first `.`.
 //!
 //! The handlers call [`before_login`] and [`before_account_creation`] before any password hashing starts, and
 //! [`after_login`] with the outcome. Keep the call sites where they are: the order "limit, then hash" is what makes a
@@ -28,6 +33,7 @@
 //! - Time comes from a [`Clock`], so the tests move time by hand and never sleep.
 //!
 //! [ADR 0039]: ../../../../docs/decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
+//! [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -49,7 +55,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{AppState, auth::session, error::ApiError, request_context::RequestContext};
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    auth::{bearer, session},
+    error::ApiError,
+    request_context::RequestContext,
+};
 
 /// Login attempts per client IP: a burst of this many …
 pub const LOGIN_PER_IP_BURST: u32 = 20;
@@ -59,6 +72,15 @@ pub const LOGIN_PER_IP_PERIOD: Duration = Duration::from_secs(15);
 pub const CREATION_PER_IP_BURST: u32 = 10;
 /// … then one more each period: 10 in 15 minutes.
 pub const CREATION_PER_IP_PERIOD: Duration = Duration::from_secs(90);
+
+/// `/oauth/token` requests per client IP: a burst of this many …
+pub const TOKEN_PER_IP_BURST: u32 = 30;
+/// … then one more each period: 30 in 5 minutes.
+pub const TOKEN_PER_IP_PERIOD: Duration = Duration::from_secs(10);
+/// `POST /api/v1/oauth/authorize` requests per user: a burst of this many …
+pub const AUTHORIZE_PER_USER_BURST: u32 = 10;
+/// … then one more each period: 10 a minute.
+pub const AUTHORIZE_PER_USER_PERIOD: Duration = Duration::from_secs(6);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -178,7 +200,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Limiter<K> = RateLimiter<K, HashMapStateStore<K>, Clock, NoOpMiddleware<Duration>>;
 type KeyedLimiter = Limiter<IpAddr>;
 type EmailKey = [u8; 32];
-/// `sha256` of a presented session cookie value.
+/// `sha256` of a presented session cookie value, or of a bearer token's session ID.
 type CookieKey = [u8; 32];
 
 /// The failures of one (email, IP) pair.
@@ -214,6 +236,8 @@ pub struct Limits {
     general_per_cookie: Limiter<CookieKey>,
     login_per_ip: KeyedLimiter,
     creation_per_ip: KeyedLimiter,
+    token_per_ip: KeyedLimiter,
+    authorize_per_user: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -225,6 +249,8 @@ impl std::fmt::Debug for Limits {
             .field("general_per_cookie_keys", &self.general_per_cookie.len())
             .field("login_per_ip_keys", &self.login_per_ip.len())
             .field("creation_per_ip_keys", &self.creation_per_ip.len())
+            .field("token_per_ip_keys", &self.token_per_ip.len())
+            .field("authorize_per_user_keys", &self.authorize_per_user.len())
             .finish_non_exhaustive()
     }
 }
@@ -260,6 +286,14 @@ impl Limits {
                 quota(CREATION_PER_IP_BURST, CREATION_PER_IP_PERIOD),
                 clock.clone(),
             ),
+            token_per_ip: RateLimiter::hashmap_with_clock(
+                quota(TOKEN_PER_IP_BURST, TOKEN_PER_IP_PERIOD),
+                clock.clone(),
+            ),
+            authorize_per_user: RateLimiter::hashmap_with_clock(
+                quota(AUTHORIZE_PER_USER_BURST, AUTHORIZE_PER_USER_PERIOD),
+                clock.clone(),
+            ),
             clock,
             failures: Mutex::default(),
         }
@@ -284,14 +318,32 @@ impl Limits {
         &self.clock
     }
 
-    /// The general limits of one request: per client IP, then per presented session cookie.
-    pub fn check_general(&self, ip: Option<IpAddr>, cookie: Option<&str>) -> Result<(), ApiError> {
+    /// The general limits of one request: per client IP, then per presented session cookie, then per bearer
+    /// session ID (`bearer_session` is the token's text before the first `.`).
+    pub fn check_general(
+        &self,
+        ip: Option<IpAddr>,
+        cookie: Option<&str>,
+        bearer_session: Option<&str>,
+    ) -> Result<(), ApiError> {
         check(&self.general_per_ip, &self.clock, ip_key(ip))?;
-        if let Some(cookie) = cookie.filter(|value| !value.is_empty()) {
-            let key: CookieKey = Sha256::digest(cookie.as_bytes()).into();
-            check(&self.general_per_cookie, &self.clock, key)?;
+        for value in [cookie, bearer_session].into_iter().flatten() {
+            if !value.is_empty() {
+                let key: CookieKey = Sha256::digest(value.as_bytes()).into();
+                check(&self.general_per_cookie, &self.clock, key)?;
+            }
         }
         Ok(())
+    }
+
+    /// The per-IP limit of `/oauth/token`.
+    pub fn check_token(&self, ip: Option<IpAddr>) -> Result<(), ApiError> {
+        check(&self.token_per_ip, &self.clock, ip_key(ip))
+    }
+
+    /// The per-user limit of `POST /api/v1/oauth/authorize`.
+    pub fn check_authorize(&self, user_id: Uuid) -> Result<(), ApiError> {
+        check(&self.authorize_per_user, &self.clock, user_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -363,10 +415,13 @@ impl Limits {
             &self.general_per_ip,
             &self.login_per_ip,
             &self.creation_per_ip,
+            &self.token_per_ip,
         ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();
         }
+        self.authorize_per_user.retain_recent();
+        self.authorize_per_user.shrink_to_fit();
         self.general_per_cookie.retain_recent();
         self.general_per_cookie.shrink_to_fit();
         let now = self.clock.elapsed();
@@ -502,9 +557,11 @@ pub async fn general(State(state): State<AppState>, request: Request, next: Next
             .into_response();
     };
     let cookie = session::read_cookie(request.headers(), context.tls);
+    let bearer_session = bearer::read_bearer(request.headers())
+        .map(|token| token.split_once('.').map_or(token, |(session, _)| session));
     match state
         .limits()
-        .check_general(context.client_ip, cookie.as_deref())
+        .check_general(context.client_ip, cookie.as_deref(), bearer_session)
     {
         Ok(()) => next.run(request).await,
         Err(error) => error.into_response(),
@@ -598,19 +655,19 @@ mod tests {
         let limits = limits()
             .with_general_quotas((3, Duration::from_secs(10)), (2, Duration::from_secs(20)));
         // The cookie limit: two per cookie value, from any IP.
-        limits.check_general(IP, Some("a")).unwrap();
-        limits.check_general(ip(1), Some("a")).unwrap();
-        match limits.check_general(ip(2), Some("a")) {
+        limits.check_general(IP, Some("a"), None).unwrap();
+        limits.check_general(ip(1), Some("a"), None).unwrap();
+        match limits.check_general(ip(2), Some("a"), None) {
             Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 20),
             other => panic!("{other:?}"),
         }
         // Another cookie value is another key; an empty value is no cookie.
-        limits.check_general(ip(3), Some("b")).unwrap();
-        limits.check_general(ip(3), Some("")).unwrap();
+        limits.check_general(ip(3), Some("b"), None).unwrap();
+        limits.check_general(ip(3), Some(""), None).unwrap();
         // The IP limit: IP has used one; two more, then refused, cookie or not.
-        limits.check_general(IP, None).unwrap();
-        limits.check_general(IP, Some("c")).unwrap();
-        match limits.check_general(IP, Some("d")) {
+        limits.check_general(IP, None, None).unwrap();
+        limits.check_general(IP, Some("c"), None).unwrap();
+        match limits.check_general(IP, Some("d"), None) {
             Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 10),
             other => panic!("{other:?}"),
         }
@@ -618,14 +675,61 @@ mod tests {
         let a: IpAddr = "2001:db8::1".parse().unwrap();
         let b: IpAddr = "2001:db8::2".parse().unwrap();
         for _ in 0..3 {
-            limits.check_general(Some(a), None).unwrap();
+            limits.check_general(Some(a), None, None).unwrap();
         }
-        assert!(limits.check_general(Some(b), None).is_err());
+        assert!(limits.check_general(Some(b), None, None).is_err());
         assert_eq!(limits.general_sizes(), [5, 3]);
 
         limits.clock().advance(Duration::from_secs(60));
         limits.prune();
         assert_eq!(limits.general_sizes(), [0, 0]);
+    }
+
+    #[test]
+    fn a_bearer_session_shares_the_cookie_budget() {
+        let limits = limits()
+            .with_general_quotas((100, Duration::from_secs(1)), (2, Duration::from_secs(20)));
+        limits.check_general(IP, None, Some("session-a")).unwrap();
+        limits
+            .check_general(ip(1), None, Some("session-a"))
+            .unwrap();
+        assert!(
+            limits
+                .check_general(ip(2), None, Some("session-a"))
+                .is_err()
+        );
+        limits
+            .check_general(ip(2), None, Some("session-b"))
+            .unwrap();
+        assert_eq!(limits.general_sizes(), [3, 2]);
+    }
+
+    #[test]
+    fn the_token_limit_allows_thirty_per_ip_in_five_minutes() {
+        let limits = limits();
+        for _ in 0..TOKEN_PER_IP_BURST {
+            limits.check_token(IP).unwrap();
+        }
+        match limits.check_token(IP) {
+            Err(ApiError::RateLimited { retry_after_secs }) => assert_eq!(retry_after_secs, 10),
+            other => panic!("{other:?}"),
+        }
+        limits.check_token(ip(1)).unwrap();
+        limits.clock().advance(TOKEN_PER_IP_PERIOD);
+        limits.check_token(IP).unwrap();
+    }
+
+    #[test]
+    fn the_authorize_limit_allows_ten_per_user_a_minute() {
+        let limits = limits();
+        let (alice, bob) = (Uuid::now_v7(), Uuid::now_v7());
+        for _ in 0..AUTHORIZE_PER_USER_BURST {
+            limits.check_authorize(alice).unwrap();
+        }
+        assert!(limits.check_authorize(alice).is_err());
+        limits.check_authorize(bob).unwrap();
+        limits.clock().advance(AUTHORIZE_PER_USER_PERIOD);
+        limits.check_authorize(alice).unwrap();
     }
 
     #[test]

@@ -10,9 +10,11 @@ anyhow.workspace = true
 argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
+chacha20poly1305.workspace = true
 getrandom.workspace = true
 governor.workspace = true
 hex.workspace = true
+hkdf.workspace = true
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service", "tokio"] }
 ipnet.workspace = true
 protocol.workspace = true

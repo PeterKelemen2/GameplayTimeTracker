@@ -3,8 +3,10 @@
 //! This file has the helpers and the tests of setup, login, sessions and the CSRF check; the submodules have the rest.
 
 mod admin;
+mod devices;
 mod hardening;
 mod login_limits;
+mod pairing;
 mod register;
 mod server_info;
 

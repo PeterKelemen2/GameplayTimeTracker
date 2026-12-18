@@ -34,6 +34,7 @@ use crate::{
     auth::{
         RequirePermission, ServerSettings, UsersManage, password::check_policy, session, validate,
     },
+    devices,
     error::{ApiError, FieldError, FieldErrors},
     invites,
     request_context::RequestContext,
@@ -198,6 +199,8 @@ pub async fn update_user(
     if disabling {
         let revoked = session::revoke_all(&mut tx, id).await?;
         details.insert("revoked_sessions".into(), json!(revoked));
+        let revoked = devices::revoke_all(&mut tx, id).await?;
+        details.insert("revoked_devices".into(), json!(revoked));
     }
     if let Some(display_name) = display_name
         && display_name != before.display_name
@@ -316,13 +319,14 @@ pub async fn reset_password(
     }
     users::set_password(&mut tx, id, &password_hash, true).await?;
     let revoked = session::revoke_all(&mut tx, id).await?;
+    let revoked_devices = devices::revoke_all(&mut tx, id).await?;
     record(
         &mut tx,
         &admin,
         context,
         "user.password_reset",
         Some(("user", id)),
-        json!({ "revoked_sessions": revoked }),
+        json!({ "revoked_sessions": revoked, "revoked_devices": revoked_devices }),
     )
     .await?;
     tx.commit().await?;

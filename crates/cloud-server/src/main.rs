@@ -105,7 +105,8 @@ async fn serve() -> anyhow::Result<()> {
 
     let options = server::Options::new(config.max_connections.get());
     let state = AppState::new(pool.clone(), config, hasher, Embedded);
-    // Prunes the rate limit state every minute (ADR 0039); ends with the server.
+    // Prunes the rate limit state every minute (ADR 0039) and deletes expired grace rows and codes every 10 minutes
+    // (ADR 0043); ends with the server.
     let housekeeping = state.spawn_housekeeping();
     // The timeouts, the connection cap and the graceful shutdown (ADR 0042). The peer address feeds the client IP
     // (`cloud_server::request_context`).

@@ -10,8 +10,14 @@
 //! rebinding), so a server reached by a host name needs `GTT_PUBLIC_URL`; without it, every write is refused.
 //! `X-Forwarded-Host` is never read.
 //!
+//! **Bearer requests** ([ADR 0043]): a request with an `Authorization: Bearer` header and no `Cookie` header skips the
+//! check. A browser cannot send such a request across sites with the user's credentials: it attaches cookies on its
+//! own, never an `Authorization` header. With both headers the check applies, so a page cannot slip a cookie request
+//! past it by adding a made-up bearer header.
+//!
 //! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
 //! [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
+//! [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 
 use axum::{
     extract::{Request, State},
@@ -21,13 +27,15 @@ use axum::{
 };
 use url::{Host, Url};
 
-use crate::{AppState, config::PublicOrigin, error::ApiError, request_context::RequestContext};
+use crate::{
+    AppState, auth::bearer, config::PublicOrigin, error::ApiError, request_context::RequestContext,
+};
 
 pub const CSRF_HEADER: &str = "x-gtt-csrf";
 
 /// The middleware. Put it on the API routes.
 pub async fn require(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if is_safe(request.method()) {
+    if is_safe(request.method()) || is_bearer_only(request.headers()) {
         return next.run(request).await;
     }
     let tls = request
@@ -48,6 +56,11 @@ pub async fn require(State(state): State<AppState>, request: Request, next: Next
 
 fn is_safe(method: &Method) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+/// `true` for a request with an `Authorization: Bearer` header and no `Cookie` header: exempt from the check.
+pub fn is_bearer_only(headers: &HeaderMap) -> bool {
+    bearer::has_bearer(headers) && !headers.contains_key(header::COOKIE)
 }
 
 /// `true` when a mutating request carries the header and the right `Origin`.
@@ -203,6 +216,19 @@ mod tests {
         ]);
         assert!(passes(Some(&url), false, &h, &uri));
         assert!(!passes(None, false, &h, &uri));
+    }
+
+    #[test]
+    fn only_a_bearer_request_without_a_cookie_is_exempt() {
+        assert!(is_bearer_only(&headers(&[("authorization", "Bearer a.b")])));
+        assert!(is_bearer_only(&headers(&[("authorization", "bearer x")])));
+        assert!(!is_bearer_only(&headers(&[
+            ("authorization", "Bearer a.b"),
+            ("cookie", "gtt_session=x")
+        ])));
+        assert!(!is_bearer_only(&headers(&[("authorization", "Basic a")])));
+        assert!(!is_bearer_only(&headers(&[("cookie", "gtt_session=x")])));
+        assert!(!is_bearer_only(&HeaderMap::new()));
     }
 
     #[test]

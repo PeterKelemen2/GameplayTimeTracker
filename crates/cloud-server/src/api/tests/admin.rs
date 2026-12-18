@@ -258,7 +258,7 @@ db_test! {
         assert!(audit.iter().all(|row| row.actor_user_id == Some(admin_id) && row.target_id == Some(alice)));
         assert_eq!(
             audit[0].details(),
-            json!({ "is_active": { "before": true, "after": false }, "revoked_sessions": 1 })
+            json!({ "is_active": { "before": true, "after": false }, "revoked_sessions": 1, "revoked_devices": 0 })
         );
         assert_eq!(audit[2].details(), json!({ "display_name": { "before": null, "after": "Alice A." } }));
 
@@ -489,7 +489,7 @@ db_test! {
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].action, "user.password_reset");
         assert_eq!(audit[0].target_id, Some(alice));
-        assert_eq!(audit[0].details(), json!({ "revoked_sessions": 1 }));
+        assert_eq!(audit[0].details(), json!({ "revoked_sessions": 1, "revoked_devices": 0 }));
         assert_no_secrets(&audit, &[TEMPORARY, PASSWORD]);
     }
 }

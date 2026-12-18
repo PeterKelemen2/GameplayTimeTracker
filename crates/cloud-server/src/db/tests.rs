@@ -165,9 +165,24 @@ db_test! {
             .await;
         assert!(visibility.is_err(), "default_visibility accepted 'friends'");
 
+        let device = Uuid::now_v7();
+        sqlx::query("INSERT INTO devices (id, user_id, name, created_at) VALUES ($1, $2, 'PC', now())")
+            .bind(device)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+
         let session = "INSERT INTO auth_sessions (id, user_id, device_id, session_type, expires_at, created_at)
                        VALUES ($1, $2, $3, $4, now() + interval '30 days', now())";
-        for (session_type, device) in [("api", None), ("web", Some(Uuid::now_v7()))] {
+        // An unknown type, a web session with a device, a device session without one (M6), and a device session whose
+        // device does not exist (the M6 foreign key).
+        for (session_type, device) in [
+            ("api", None),
+            ("web", Some(device)),
+            ("device", None),
+            ("device", Some(Uuid::now_v7())),
+        ] {
             let result = sqlx::query(session)
                 .bind(Uuid::now_v7())
                 .bind(user)
@@ -177,8 +192,8 @@ db_test! {
                 .await;
             assert!(result.is_err(), "accepted a {session_type} session with device {device:?}");
         }
-        // A web session without a device, and a device session whose device M6 has not created yet.
-        for (session_type, device) in [("web", None), ("device", Some(Uuid::now_v7()))] {
+        // A web session without a device, and a device session with its device.
+        for (session_type, device) in [("web", None), ("device", Some(device))] {
             sqlx::query(session)
                 .bind(Uuid::now_v7())
                 .bind(user)
@@ -255,5 +270,119 @@ db_test! {
             sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}"))).execute(&mut *conn).await.unwrap();
         }
+    }
+}
+
+db_test! {
+    /// Postgres does not index foreign keys on its own: every foreign key's columns lead some index.
+    async fn every_foreign_key_is_indexed(pool: PgPool) {
+        let missing: Vec<(String, String)> = sqlx::query_as(
+            "SELECT c.conrelid::regclass::text, c.conname::text
+             FROM pg_constraint c
+             WHERE c.contype = 'f'
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_index i
+                   WHERE i.indrelid = c.conrelid
+                     AND (string_to_array(i.indkey::text, ' ')::int2[])[1:cardinality(c.conkey)] = c.conkey
+               )
+             ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(missing.is_empty(), "foreign keys without an index: {missing:?}");
+    }
+}
+
+db_test! {
+    /// The M6 tables refuse rows that the server's own checks would never write.
+    async fn m6_check_constraints_refuse_bad_rows(pool: PgPool) {
+        let user = insert_user(&pool, "a@example.com", "alice").await.unwrap();
+        let device = Uuid::now_v7();
+        sqlx::query("INSERT INTO devices (id, user_id, name, created_at) VALUES ($1, $2, 'PC', now())")
+            .bind(device)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let user_game = Uuid::now_v7();
+        sqlx::query("INSERT INTO user_games (id, user_id, display_name, created_at) VALUES ($1, $2, 'Game', now())")
+            .bind(user_game)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let refused = [
+            "INSERT INTO devices (id, user_id, name, created_at) VALUES (gen_random_uuid(), $1, '', now())",
+            "INSERT INTO devices (id, user_id, name, platform, created_at) VALUES (gen_random_uuid(), $1, 'x', 'macos', now())",
+            "INSERT INTO devices (id, user_id, name, client_version, created_at)
+             VALUES (gen_random_uuid(), $1, 'x', repeat('1', 33), now())",
+            "INSERT INTO devices (id, user_id, name, created_at) VALUES (gen_random_uuid(), $1, repeat('a', 65), now())",
+            "INSERT INTO user_games (id, user_id, display_name, auto_keep_rule, created_at)
+             VALUES (gen_random_uuid(), $1, 'G', 'xor', now())",
+            "INSERT INTO user_games (id, user_id, display_name, created_at) VALUES (gen_random_uuid(), $1, '', now())",
+        ];
+        for sql in refused {
+            assert!(sqlx::query(sql).bind(user).execute(&pool).await.is_err(), "{sql}");
+        }
+
+        let session = "INSERT INTO game_sessions
+                (id, user_id, user_game_id, device_id, local_session_id, started_at, ended_at, source, visibility, created_at)
+             VALUES (gen_random_uuid(), $1, $2, $3, gen_random_uuid(), $4::timestamptz, $5::timestamptz, $6, $7, now())";
+        for (started, ended, source, visibility) in [
+            ("2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z", "tracked", "public"),
+            ("2026-01-01T10:00:00Z", "2026-01-01T09:00:00Z", "tracked", "public"),
+            ("2026-01-01T10:00:00Z", "2026-01-08T10:00:01Z", "tracked", "public"),
+            ("1999-12-31T23:00:00Z", "1999-12-31T23:30:00Z", "tracked", "public"),
+            ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "live", "public"),
+            ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "tracked", "friends"),
+        ] {
+            let result = sqlx::query(session)
+                .bind(user).bind(user_game).bind(device)
+                .bind(started).bind(ended).bind(source).bind(visibility)
+                .execute(&pool)
+                .await;
+            assert!(result.is_err(), "{started} {ended} {source} {visibility}");
+        }
+        sqlx::query(session)
+            .bind(user).bind(user_game).bind(device)
+            .bind("2026-01-01T10:00:00Z").bind("2026-01-08T10:00:00Z").bind("imported").bind("private")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let offset = "INSERT INTO imported_offsets (user_id, legacy_key, user_game_id, device_id, seconds, created_at)
+                      VALUES ($1, gen_random_uuid(), $2, $3, $4, now())";
+        for (seconds, ok) in [(-1_i64, false), (360_000_001, false), (0, true), (360_000_000, true)] {
+            let result = sqlx::query(offset)
+                .bind(user).bind(user_game).bind(device).bind(seconds)
+                .execute(&pool)
+                .await;
+            assert_eq!(result.is_ok(), ok, "{seconds}");
+        }
+
+        // One live user game per identified game and user; a deleted one does not count.
+        let game = Uuid::now_v7();
+        sqlx::query("INSERT INTO games (id, name, created_at) VALUES ($1, 'Game', now())")
+            .bind(game)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let identified = "INSERT INTO user_games (id, user_id, game_id, display_name, deleted_at, created_at)
+                          VALUES (gen_random_uuid(), $1, $2, 'G', $3, now())";
+        let deleted: Option<time::OffsetDateTime> = Some(time::OffsetDateTime::now_utc());
+        sqlx::query(identified).bind(user).bind(game).bind(deleted).execute(&pool).await.unwrap();
+        sqlx::query(identified).bind(user).bind(game).bind(None::<time::OffsetDateTime>).execute(&pool).await.unwrap();
+        assert!(
+            sqlx::query(identified).bind(user).bind(game).bind(None::<time::OffsetDateTime>).execute(&pool).await.is_err()
+        );
+
+        // An SGDB ID is a positive decimal integer.
+        let external = "INSERT INTO game_external_ids (id, game_id, provider, external_id) VALUES (gen_random_uuid(), $1, $2, $3)";
+        for (provider, id) in [("sgdb", "0"), ("sgdb", "12a"), ("sgdb", "-5"), ("steam", "570")] {
+            assert!(sqlx::query(external).bind(game).bind(provider).bind(id).execute(&pool).await.is_err(), "{provider} {id}");
+        }
+        sqlx::query(external).bind(game).bind("sgdb").bind("5254").execute(&pool).await.unwrap();
     }
 }

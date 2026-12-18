@@ -26,6 +26,8 @@ pub enum ErrorCode {
     NotFound,
     #[serde(rename = "auth.unauthenticated")]
     Unauthenticated,
+    #[serde(rename = "auth.token_expired")]
+    TokenExpired,
     #[serde(rename = "auth.invalid_credentials")]
     InvalidCredentials,
     #[serde(rename = "auth.password_change_required")]
@@ -60,6 +62,14 @@ pub enum ErrorCode {
     LastAdmin,
     #[serde(rename = "users.cannot_disable_self")]
     CannotDisableSelf,
+    #[serde(rename = "oauth.invalid_grant")]
+    InvalidGrant,
+    #[serde(rename = "oauth.invalid_client")]
+    InvalidClient,
+    #[serde(rename = "oauth.unsupported_grant_type")]
+    UnsupportedGrantType,
+    #[serde(rename = "devices.revoked")]
+    DeviceRevoked,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -67,27 +77,33 @@ pub enum ErrorCode {
 impl ErrorCode {
     /// The code as the client sees it.
     pub fn as_str(self) -> &'static str {
+        use protocol::codes;
         match self {
-            Self::NotFound => "not_found",
-            Self::Unauthenticated => "auth.unauthenticated",
-            Self::InvalidCredentials => "auth.invalid_credentials",
-            Self::PasswordChangeRequired => "auth.password_change_required",
-            Self::Forbidden => "auth.forbidden",
-            Self::Busy => "auth.busy",
-            Self::RateLimited => "rate_limited",
-            Self::CsrfRejected => "csrf.rejected",
-            Self::TooLarge => "request.too_large",
-            Self::Timeout => "request.timeout",
-            Self::ValidationFailed => "validation.failed",
-            Self::SetupInvalidToken => "setup.invalid_token",
-            Self::SetupAlreadyDone => "setup.already_done",
-            Self::InviteInvalid => "invite.invalid",
-            Self::RegistrationClosed => "registration.closed",
-            Self::EmailTaken => "users.email_taken",
-            Self::UsernameTaken => "users.username_taken",
-            Self::LastAdmin => "users.last_admin",
-            Self::CannotDisableSelf => "users.cannot_disable_self",
-            Self::Internal => "internal",
+            Self::NotFound => codes::NOT_FOUND,
+            Self::Unauthenticated => codes::AUTH_UNAUTHENTICATED,
+            Self::TokenExpired => codes::AUTH_TOKEN_EXPIRED,
+            Self::InvalidCredentials => codes::AUTH_INVALID_CREDENTIALS,
+            Self::PasswordChangeRequired => codes::AUTH_PASSWORD_CHANGE_REQUIRED,
+            Self::Forbidden => codes::AUTH_FORBIDDEN,
+            Self::Busy => codes::AUTH_BUSY,
+            Self::RateLimited => codes::RATE_LIMITED,
+            Self::CsrfRejected => codes::CSRF_REJECTED,
+            Self::TooLarge => codes::REQUEST_TOO_LARGE,
+            Self::Timeout => codes::REQUEST_TIMEOUT,
+            Self::ValidationFailed => codes::VALIDATION_FAILED,
+            Self::SetupInvalidToken => codes::SETUP_INVALID_TOKEN,
+            Self::SetupAlreadyDone => codes::SETUP_ALREADY_DONE,
+            Self::InviteInvalid => codes::INVITE_INVALID,
+            Self::RegistrationClosed => codes::REGISTRATION_CLOSED,
+            Self::EmailTaken => codes::USERS_EMAIL_TAKEN,
+            Self::UsernameTaken => codes::USERS_USERNAME_TAKEN,
+            Self::LastAdmin => codes::USERS_LAST_ADMIN,
+            Self::CannotDisableSelf => codes::USERS_CANNOT_DISABLE_SELF,
+            Self::InvalidGrant => codes::OAUTH_INVALID_GRANT,
+            Self::InvalidClient => codes::OAUTH_INVALID_CLIENT,
+            Self::UnsupportedGrantType => codes::OAUTH_UNSUPPORTED_GRANT_TYPE,
+            Self::DeviceRevoked => codes::DEVICES_REVOKED,
+            Self::Internal => codes::INTERNAL,
         }
     }
 }
@@ -140,9 +156,14 @@ pub enum ApiError {
     /// No API route or resource matches the request.
     #[error("not found")]
     NotFound,
-    /// No valid session.
+    /// No valid session or bearer token.
     #[error("not logged in")]
     Unauthenticated,
+    /// The bearer access token has expired: the desktop refreshes and retries ([ADR 0043]).
+    ///
+    /// [ADR 0043]: ../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+    #[error("the access token has expired")]
+    TokenExpired,
     /// Wrong email or password, an unknown email or a disabled account. One error for all of them.
     #[error("wrong email or password")]
     InvalidCredentials,
@@ -187,6 +208,21 @@ pub enum ApiError {
     LastAdmin,
     #[error("you cannot disable your own account")]
     CannotDisableSelf,
+    /// `/oauth/token`: a code that is unknown, used, expired or fails PKCE. `400 oauth.invalid_grant`.
+    #[error("the authorization code is not valid")]
+    InvalidCode,
+    /// `/oauth/token`: a refresh token that does not work. `401 oauth.invalid_grant`.
+    #[error("the refresh token is not valid")]
+    InvalidRefreshToken,
+    /// `/oauth/token`: a `client_id` other than `gtt-desktop`.
+    #[error("unknown client")]
+    InvalidClient,
+    /// `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token`.
+    #[error("unsupported grant type")]
+    UnsupportedGrantType,
+    /// A change to a revoked device.
+    #[error("the device is revoked")]
+    DeviceRevoked,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -205,7 +241,12 @@ impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Unauthenticated | Self::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            Self::Unauthenticated
+            | Self::TokenExpired
+            | Self::InvalidCredentials
+            | Self::InvalidRefreshToken
+            | Self::InvalidClient => StatusCode::UNAUTHORIZED,
+            Self::InvalidCode | Self::UnsupportedGrantType => StatusCode::BAD_REQUEST,
             Self::PasswordChangeRequired
             | Self::Forbidden
             | Self::CsrfRejected
@@ -220,7 +261,8 @@ impl ApiError {
             | Self::EmailTaken
             | Self::UsernameTaken
             | Self::LastAdmin
-            | Self::CannotDisableSelf => StatusCode::CONFLICT,
+            | Self::CannotDisableSelf
+            | Self::DeviceRevoked => StatusCode::CONFLICT,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -230,6 +272,7 @@ impl ApiError {
         match self {
             Self::NotFound => ErrorCode::NotFound,
             Self::Unauthenticated => ErrorCode::Unauthenticated,
+            Self::TokenExpired => ErrorCode::TokenExpired,
             Self::InvalidCredentials => ErrorCode::InvalidCredentials,
             Self::PasswordChangeRequired => ErrorCode::PasswordChangeRequired,
             Self::Forbidden => ErrorCode::Forbidden,
@@ -247,6 +290,10 @@ impl ApiError {
             Self::UsernameTaken => ErrorCode::UsernameTaken,
             Self::LastAdmin => ErrorCode::LastAdmin,
             Self::CannotDisableSelf => ErrorCode::CannotDisableSelf,
+            Self::InvalidCode | Self::InvalidRefreshToken => ErrorCode::InvalidGrant,
+            Self::InvalidClient => ErrorCode::InvalidClient,
+            Self::UnsupportedGrantType => ErrorCode::UnsupportedGrantType,
+            Self::DeviceRevoked => ErrorCode::DeviceRevoked,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -340,6 +387,7 @@ mod tests {
         for code in [
             ErrorCode::NotFound,
             ErrorCode::Unauthenticated,
+            ErrorCode::TokenExpired,
             ErrorCode::InvalidCredentials,
             ErrorCode::PasswordChangeRequired,
             ErrorCode::Forbidden,
@@ -357,11 +405,57 @@ mod tests {
             ErrorCode::UsernameTaken,
             ErrorCode::LastAdmin,
             ErrorCode::CannotDisableSelf,
+            ErrorCode::InvalidGrant,
+            ErrorCode::InvalidClient,
+            ErrorCode::UnsupportedGrantType,
+            ErrorCode::DeviceRevoked,
             ErrorCode::Internal,
         ] {
             assert_eq!(
                 serde_json::to_value(code).unwrap(),
                 serde_json::Value::from(code.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn the_m6_errors_have_their_documented_status_and_code() {
+        for (error, status, code) in [
+            (
+                ApiError::TokenExpired,
+                StatusCode::UNAUTHORIZED,
+                "auth.token_expired",
+            ),
+            (
+                ApiError::InvalidCode,
+                StatusCode::BAD_REQUEST,
+                "oauth.invalid_grant",
+            ),
+            (
+                ApiError::InvalidRefreshToken,
+                StatusCode::UNAUTHORIZED,
+                "oauth.invalid_grant",
+            ),
+            (
+                ApiError::InvalidClient,
+                StatusCode::UNAUTHORIZED,
+                "oauth.invalid_client",
+            ),
+            (
+                ApiError::UnsupportedGrantType,
+                StatusCode::BAD_REQUEST,
+                "oauth.unsupported_grant_type",
+            ),
+            (
+                ApiError::DeviceRevoked,
+                StatusCode::CONFLICT,
+                "devices.revoked",
+            ),
+        ] {
+            assert_eq!(
+                (error.status(), error.code().as_str()),
+                (status, code),
+                "{error}"
             );
         }
     }

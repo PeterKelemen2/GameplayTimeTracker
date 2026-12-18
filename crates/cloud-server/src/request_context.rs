@@ -224,7 +224,8 @@ pub async fn layer(State(state): State<AppState>, mut request: Request, next: Ne
         warn_once(state.proxy_warning_sent(), peer);
     }
     let context = resolved.context;
-    let is_api = web::is_api_path(request.uri().path());
+    // `/oauth/token` answers with tokens: no cache may keep them either (ADR 0043).
+    let is_api = web::is_api_path(request.uri().path()) || request.uri().path() == "/oauth/token";
     let cookie = ResponseCookie::default();
     request.extensions_mut().insert(context);
     request.extensions_mut().insert(cookie.clone());

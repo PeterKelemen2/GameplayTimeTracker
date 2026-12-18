@@ -77,6 +77,23 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The value as stored and sent: `windows` or `linux`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+        }
+    }
+
+    /// Parses [`Platform::as_str`]'s output.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "windows" => Some(Self::Windows),
+            "linux" => Some(Self::Linux),
+            _ => None,
+        }
+    }
+
     /// The platform this code runs on, if it is one of the two.
     pub fn current() -> Option<Self> {
         if cfg!(windows) {
@@ -206,6 +223,18 @@ mod tests {
             }
         ));
         assert_eq!(serde_json::to_value(&parsed).unwrap(), minimal);
+    }
+
+    #[test]
+    fn platforms_round_trip_as_lower_case_strings() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert_eq!(
+                serde_json::to_value(platform).unwrap(),
+                json!(platform.as_str())
+            );
+            assert_eq!(Platform::parse(platform.as_str()), Some(platform));
+        }
+        assert_eq!(Platform::parse("Windows"), None);
     }
 
     #[test]
