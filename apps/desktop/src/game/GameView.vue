@@ -2,6 +2,7 @@
 import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
 import { useRoute } from '@gtt/ui/router'
 import { computed } from 'vue'
+import GameCloudLine from '../cloud/GameCloudLine.vue'
 import BackupSection from '../backups/BackupSection.vue'
 import type { routes } from '../routes'
 import AssetSection from './AssetSection.vue'
@@ -41,6 +42,11 @@ const detail = useGameDetail(() => id.value)
       />
       <SessionSection :key="`sessions-${detail.state.game.id}`" :game-id="detail.state.game.id" />
       <BackupSection :key="`backups-${detail.state.game.id}`" :game-id="detail.state.game.id" />
+      <GameCloudLine
+        :key="`cloud-${detail.state.game.id}`"
+        :game-id="detail.state.game.id"
+        :game-name="detail.state.game.name"
+      />
       <MatcherSection
         :key="`matchers-${detail.state.game.id}`"
         :game-id="detail.state.game.id"

@@ -6,6 +6,7 @@ import LayoutSection from './LayoutSection.vue'
 import SgdbKeySection from './SgdbKeySection.vue'
 import AssetsSection from './AssetsSection.vue'
 import BackupRootSection from './BackupRootSection.vue'
+import CloudSection from '../cloud/CloudSection.vue'
 import DataSection from './DataSection.vue'
 import StatsSection from './StatsSection.vue'
 import UpdatesSection from './UpdatesSection.vue'
@@ -13,7 +14,7 @@ import UpdatesSection from './UpdatesSection.vue'
 
 <!--
   The settings page. Each feature adds its own section component here, in this order: General, Appearance
-  (themes), Layout, SteamGridDB, Game images, Stats, Data, Save backups, Updates. A section reads and writes settings through `useSettings()`.
+  (themes), Layout, SteamGridDB, Game images, Stats, Data, Cloud, Save backups, Updates. A section reads and writes settings through `useSettings()`.
 -->
 <template>
   <main class="page">
@@ -29,6 +30,7 @@ import UpdatesSection from './UpdatesSection.vue'
     <AssetsSection />
     <StatsSection />
     <DataSection />
+    <CloudSection />
     <BackupRootSection />
     <UpdatesSection />
   </main>

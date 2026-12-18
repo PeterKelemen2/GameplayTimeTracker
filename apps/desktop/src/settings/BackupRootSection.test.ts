@@ -49,11 +49,12 @@ const statuses = (): string[] =>
   )
 
 describe('the Save backups section', () => {
-  it('sits after the Data section and before Updates', async () => {
+  it('sits after the Cloud section and before Updates', async () => {
     await open()
     const headings = [...document.querySelectorAll('h2')].map((h) => h.textContent)
     const at = headings.indexOf('Save backups')
-    expect(headings[at - 1]).toBe('Data')
+    expect(headings[at - 1]).toBe('Cloud')
+    expect(headings[at - 2]).toBe('Data')
     expect(headings[at + 1]).toBe('Updates')
   })
 

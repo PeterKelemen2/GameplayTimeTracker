@@ -3,6 +3,7 @@ import PlusIcon from '@gtt/ui/icons/plus.svg?component'
 import { computed, ref } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
+import CloudIndicator from '../cloud/CloudIndicator.vue'
 import { CARDS } from './cards'
 import LegacyBanner from './LegacyBanner.vue'
 import { useLayout } from './layout'
@@ -22,6 +23,7 @@ const heading = ref<HTMLElement | null>(null)
     <header class="page-header">
       <h1 ref="heading" tabindex="-1">Library</h1>
       <div class="page-header__actions">
+        <CloudIndicator />
         <RouterLink to="stats">Stats</RouterLink>
         <RouterLink to="settings">Settings</RouterLink>
         <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">

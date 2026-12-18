@@ -8,6 +8,7 @@ type EventName =
   | 'assets-changed'
   | 'backup-progress'
   | 'backups-changed'
+  | 'cloud-sync-changed'
   | 'core-resync'
   | 'games-changed'
   | 'session-ended'
@@ -32,6 +33,7 @@ export const events = {
   assetsChanged: makeEvent('assets-changed'),
   backupProgress: makeEvent('backup-progress'),
   backupsChanged: makeEvent('backups-changed'),
+  cloudSyncChanged: makeEvent('cloud-sync-changed'),
   coreResync: makeEvent('core-resync'),
   gamesChanged: makeEvent('games-changed'),
   sessionEnded: makeEvent('session-ended'),
@@ -111,6 +113,24 @@ const COMMAND_NAMES = [
   'backupsSnapshotDelete',
   'backupsRestorePreview',
   'backupsRestore',
+  'gamesListDeleted',
+  'gamesRestore',
+  'gamesPurgeViaDialog',
+  'cloudStatus',
+  'cloudConnectBegin',
+  'cloudConnectReplace',
+  'cloudDisconnect',
+  'cloudForget',
+  'cloudAccountChangeUrl',
+  'cloudSyncNow',
+  'cloudBackfill',
+  'cloudSetSessionSync',
+  'cloudUploadHistory',
+  'cloudGamesUnidentified',
+  'cloudGameCandidates',
+  'cloudUserGames',
+  'cloudGameMap',
+  'cloudRejections',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -164,6 +184,10 @@ export function resetCore(): void {
   commands.backupsRootGet.mockResolvedValue(
     ok({ path: '<data>/backups', is_default: true, available: true }),
   )
+  commands.gamesListDeleted.mockResolvedValue(ok([]))
+  commands.cloudStatus.mockResolvedValue(ok(null))
+  commands.cloudGamesUnidentified.mockResolvedValue(ok([]))
+  commands.cloudRejections.mockResolvedValue(ok([]))
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   commands.themesList.mockResolvedValue(ok(builtinThemes()))

@@ -4,6 +4,7 @@ import LinkButton from '../components/LinkButton.vue'
 import ImportSummary from '../transfer/ImportSummary.vue'
 import LegacySummary from '../transfer/LegacySummary.vue'
 import { useTransfer } from '../transfer/useTransfer'
+import DeletedGames from './DeletedGames.vue'
 import SettingToggle from './SettingToggle.vue'
 
 // Data (frontend.md § Settings page, desktop.md § Export, import and database backup): the database backup toggle,
@@ -169,6 +170,8 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
         :level="4"
       />
     </div>
+
+    <DeletedGames />
   </section>
 </template>
 
