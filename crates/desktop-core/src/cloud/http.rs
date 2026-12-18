@@ -61,8 +61,13 @@ pub(crate) enum HttpError {
     /// No answer: DNS, TCP, TLS, a timeout, or the connection broke during the body.
     Network,
     /// The server answered with a status other than 2xx (and not a redirect). `code` is the
-    /// project's error code from the body, if it had one.
-    Status { status: u16, code: Option<String> },
+    /// project's error code from the body, if it had one; `retry_after` the `Retry-After` header
+    /// in seconds, capped at [`MAX_RETRY_AFTER`].
+    Status {
+        status: u16,
+        code: Option<String>,
+        retry_after: Option<Duration>,
+    },
     /// A redirect, a body above the cap, or a body that is not the expected JSON.
     BadResponse,
 }
@@ -72,14 +77,27 @@ impl HttpError {
     pub(crate) fn has_status(&self, status: u16) -> bool {
         matches!(self, Self::Status { status: s, .. } if *s == status)
     }
+
+    /// The server's error code, if it answered with one.
+    pub(crate) fn code(&self) -> Option<&str> {
+        match self {
+            Self::Status { code, .. } => code.as_deref(),
+            _ => None,
+        }
+    }
 }
+
+/// The longest `Retry-After` the desktop honours: 1 hour ([ADR 0047]).
+///
+/// [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
 
 impl From<HttpError> for CoreError {
     fn from(error: HttpError) -> Self {
         match error {
             HttpError::Network => CloudFailure::Unreachable.into(),
             HttpError::BadResponse => CloudFailure::BadResponse.into(),
-            HttpError::Status { status, code } => Self::Cloud {
+            HttpError::Status { status, code, .. } => Self::Cloud {
                 failure: CloudFailure::ServerError,
                 details: Some(serde_json::json!({ "status": status, "code": code })),
             },
@@ -156,7 +174,24 @@ impl CloudClient {
         bearer: Option<&SecretToken>,
         body: Option<&B>,
     ) -> Result<T, HttpError> {
-        let bytes = self.send(method, server, path, bearer, body).await?;
+        let request = Request {
+            method,
+            path,
+            query: &[],
+            max_body: None,
+        };
+        self.call_with(server, &request, bearer, body).await
+    }
+
+    /// [`call`](Self::call) with a query and a body cap of its own.
+    pub(crate) async fn call_with<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        server: &ServerUrl,
+        request: &Request<'_>,
+        bearer: Option<&SecretToken>,
+        body: Option<&B>,
+    ) -> Result<T, HttpError> {
+        let bytes = self.send(server, request, bearer, body).await?;
         serde_json::from_slice(&bytes).map_err(|_| HttpError::BadResponse)
     }
 
@@ -168,16 +203,21 @@ impl CloudClient {
         path: &str,
         bearer: Option<&SecretToken>,
     ) -> Result<(), HttpError> {
-        self.send(method, server, path, bearer, None::<&()>)
+        let request = Request {
+            method,
+            path,
+            query: &[],
+            max_body: None,
+        };
+        self.send(server, &request, bearer, None::<&()>)
             .await
             .map(drop)
     }
 
     async fn send<B: Serialize + ?Sized>(
         &self,
-        method: Method,
         server: &ServerUrl,
-        path: &str,
+        spec: &Request<'_>,
         bearer: Option<&SecretToken>,
         body: Option<&B>,
     ) -> Result<Vec<u8>, HttpError> {
@@ -185,8 +225,13 @@ impl CloudClient {
             tracing::error!(code = %error.code(), ?error, "no HTTP client");
             HttpError::Network
         })?;
+        let mut url = server.endpoint(spec.path);
+        if !spec.query.is_empty() {
+            url.query_pairs_mut()
+                .extend_pairs(spec.query.iter().copied());
+        }
         let mut request = http
-            .request(method, server.endpoint(path))
+            .request(spec.method.clone(), url)
             .header(ACCEPT, "application/json");
         if let Some(token) = bearer {
             let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
@@ -198,7 +243,7 @@ impl CloudClient {
             let json = serde_json::to_vec(body).map_err(|_| HttpError::BadResponse)?;
             request = request.header(CONTENT_TYPE, "application/json").body(json);
         }
-        let max_body = self.limits.max_body;
+        let max_body = spec.max_body.unwrap_or(self.limits.max_body);
         let exchange = async move {
             let mut response = request.send().await.map_err(|error| {
                 // `reqwest` errors name the URL, never a header.
@@ -206,6 +251,7 @@ impl CloudClient {
                 HttpError::Network
             })?;
             let status = response.status();
+            let retry_after = retry_after(response.headers());
             if status.is_redirection() {
                 tracing::warn!(status = status.as_u16(), "the server sent a redirect");
                 return Err(HttpError::BadResponse);
@@ -223,26 +269,49 @@ impl CloudClient {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok((status, bytes))
+            Ok((status, retry_after, bytes))
         };
-        let (status, bytes) = tokio::time::timeout(self.limits.timeout, exchange)
+        let (status, retry_after, bytes) = tokio::time::timeout(self.limits.timeout, exchange)
             .await
             .map_err(|_| HttpError::Network)??;
         if status.is_success() {
             return Ok(bytes);
         }
-        Err(status_error(status, &bytes))
+        Err(status_error(status, retry_after, &bytes))
     }
 }
 
-fn status_error(status: StatusCode, body: &[u8]) -> HttpError {
+/// One request: the method, the path, the query pairs (encoded here) and a body cap other than
+/// the client's.
+#[derive(Debug, Clone)]
+pub(crate) struct Request<'a> {
+    pub(crate) method: Method,
+    pub(crate) path: &'a str,
+    pub(crate) query: &'a [(&'a str, &'a str)],
+    pub(crate) max_body: Option<usize>,
+}
+
+/// `Retry-After` in seconds, capped at [`MAX_RETRY_AFTER`]. The HTTP-date form is ignored.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds: u64 = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
+
+fn status_error(status: StatusCode, retry_after: Option<Duration>, body: &[u8]) -> HttpError {
     let code = serde_json::from_slice::<ErrorBody>(body)
         .ok()
         .map(|b| b.code)
-        .filter(|c| c.len() <= 100);
+        .filter(|c| c.len() <= 100 && c.chars().all(|c| c.is_ascii_graphic()));
     HttpError::Status {
         status: status.as_u16(),
         code,
+        retry_after,
     }
 }
 
@@ -377,6 +446,7 @@ mod tests {
         let payload = crate::error::ErrorPayload::from(CoreError::from(HttpError::Status {
             status: 503,
             code: Some("internal".to_owned()),
+            retry_after: None,
         }));
         assert_eq!(payload.code, "cloud.server_error");
         assert_eq!(

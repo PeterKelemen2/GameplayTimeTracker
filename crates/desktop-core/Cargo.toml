@@ -63,6 +63,8 @@ windows-sys = { workspace = true, features = [
 axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The sync tests read the log to show that no token reaches it.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

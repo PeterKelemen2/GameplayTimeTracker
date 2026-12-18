@@ -31,6 +31,7 @@ fn timing() -> Timing {
         refresh_retry_delay: Duration::from_millis(50),
         access_margin: Duration::from_secs(60),
         pending_lifetime: Duration::from_secs(600),
+        sync: super::sync::SyncTiming::default(),
     }
 }
 

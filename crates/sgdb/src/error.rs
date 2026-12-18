@@ -57,6 +57,13 @@ pub enum SgdbError {
     /// The text is fixed and safe to show.
     #[error("{reason}")]
     InvalidInput { reason: &'static str },
+
+    /// This source cannot do the operation: the cloud proxy of M6 serves search and game lookup,
+    /// not images ([ADR 0046]). The caller falls back to another source.
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+    #[error("This SteamGridDB source cannot do that")]
+    Unsupported,
 }
 
 impl SgdbError {
@@ -75,6 +82,7 @@ impl SgdbError {
             Self::BadResponse { .. } => "sgdb.bad_response",
             Self::Server { .. } => "sgdb.server_error",
             Self::InvalidInput { .. } => "sgdb.invalid_input",
+            Self::Unsupported => "sgdb.unsupported",
         }
     }
 
@@ -117,6 +125,7 @@ mod tests {
             (SgdbError::bad("x"), "sgdb.bad_response"),
             (SgdbError::Server { status: 500 }, "sgdb.server_error"),
             (SgdbError::invalid("x"), "sgdb.invalid_input"),
+            (SgdbError::Unsupported, "sgdb.unsupported"),
         ];
         for (error, code) in all {
             assert_eq!(error.code(), code);

@@ -146,6 +146,15 @@ pub enum CloudFailure {
     DeviceMismatch,
     /// `cloud_connect_replace` with no pairing that waits for the answer.
     NoPendingPairing,
+    /// The server knows no such user game of this user (deleted, or another user's).
+    UserGameNotFound,
+    /// SteamGridDB does not know the SGDB ID (`games.sgdb_unknown`).
+    SgdbUnknown,
+    /// The game's imported playtime is out of the server's range (`games.offset_out_of_range`).
+    OffsetOutOfRange,
+    /// The server asks to wait (`429`, or `503` with `Retry-After`). `details` hold
+    /// `retry_after_secs` when the server sent it.
+    RateLimited,
 }
 
 impl CloudFailure {
@@ -172,6 +181,10 @@ impl CloudFailure {
             Self::NeedsReauth => "needs_reauth",
             Self::DeviceMismatch => "device_mismatch",
             Self::NoPendingPairing => "no_pending_pairing",
+            Self::UserGameNotFound => "user_game_not_found",
+            Self::SgdbUnknown => "sgdb_unknown",
+            Self::OffsetOutOfRange => "offset_out_of_range",
+            Self::RateLimited => "rate_limited",
         }
     }
 
@@ -212,6 +225,12 @@ impl CloudFailure {
                 "The new address belongs to another server, or the server does not know this PC"
             }
             Self::NoPendingPairing => "No connection waits for an answer",
+            Self::UserGameNotFound => "The server no longer has this game. Reload the list",
+            Self::SgdbUnknown => "SteamGridDB does not know this game",
+            Self::OffsetOutOfRange => {
+                "The server does not accept the imported playtime of this game"
+            }
+            Self::RateLimited => "The server is busy. Try again in a moment",
         }
     }
 }
@@ -922,6 +941,10 @@ mod tests {
             (CloudFailure::NeedsReauth, "cloud.needs_reauth"),
             (CloudFailure::DeviceMismatch, "cloud.device_mismatch"),
             (CloudFailure::NoPendingPairing, "cloud.no_pending_pairing"),
+            (CloudFailure::UserGameNotFound, "cloud.user_game_not_found"),
+            (CloudFailure::SgdbUnknown, "cloud.sgdb_unknown"),
+            (CloudFailure::OffsetOutOfRange, "cloud.offset_out_of_range"),
+            (CloudFailure::RateLimited, "cloud.rate_limited"),
         ] {
             cases.push((CoreError::from(failure), code));
         }

@@ -206,6 +206,7 @@ impl Games {
         })
         .await?;
         tracing::info!(game_id = %id, "game restored");
+        self.events.outbox_written();
         emit_changed(&self.events, id);
         Ok(detail)
     }
@@ -308,6 +309,7 @@ impl Games {
         .await?;
         drop(lock);
         tracing::info!(game_id = %id, sessions = sessions.len(), "game purged");
+        self.events.outbox_written();
 
         if let Some(store) = self.images.clone() {
             let removed = tokio::task::spawn_blocking(move || store.remove_game(id)).await;

@@ -164,14 +164,16 @@ struct Lifecycle {
 }
 
 impl Core {
-    /// Opens the database file, runs the migrations, makes sure the local user exists and recovers
-    /// the sessions that a crash left running.
+    /// Opens the database file, runs the migrations, makes sure the local user exists, recovers
+    /// the sessions that a crash left running, and starts the cloud sync worker ([ADR 0047]).
+    ///
+    /// [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
         let images = ImageStore::new(config.effective_images_root());
         let backups = config.effective_db_backups_root();
         let data_folder = data_folder(&config.db_path);
-        Self::start(
+        let core = Self::start(
             pool,
             Secrets::new(config.secrets_file),
             Some(images),
@@ -179,13 +181,16 @@ impl Core {
             data_folder,
             None,
         )
-        .await
+        .await?;
+        core.inner.cloud.start_sync();
+        Ok(core)
     }
 
     /// [`open`](Self::open) on a new, empty database in a temporary folder
     /// ([`db::open_temporary`]), with secrets in an in-memory credential store. For tests: they
     /// never touch the OS credential store. The folder is removed when the last handle drops.
-    /// It has no images root: asset writes fail with `internal.unexpected`.
+    /// It has no images root: asset writes fail with `internal.unexpected`. The sync worker does
+    /// not start; a test that wants it calls `cloud().start_sync()`.
     pub async fn open_temporary() -> CoreResult<Self> {
         let (pool, folder) = db::open_temporary().await?;
         let backups = default_db_backups_root(&folder.db_path());
@@ -263,12 +268,20 @@ impl Core {
         // Before anything else can start a session.
         sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
+        let cloud = Cloud::new(
+            pool.clone(),
+            local_user_id,
+            events.clone(),
+            secrets.clone(),
+            crate::cloud::service::Timing::default(),
+        );
         let assets = Assets::new(
             pool.clone(),
             events.clone(),
             settings.clone(),
             secrets.clone(),
             images,
+            cloud.clone(),
         );
         // The games whose saves a restore writes: the launcher refuses to start them.
         let restoring = crate::backups::RestoringGames::default();
@@ -289,13 +302,6 @@ impl Core {
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         let stats = Stats::new(pool.clone(), local_user_id);
-        let cloud = Cloud::new(
-            pool.clone(),
-            local_user_id,
-            events.clone(),
-            secrets.clone(),
-            crate::cloud::service::Timing::default(),
-        );
         let transfer = Transfer::new(
             pool.clone(),
             local_user_id,
@@ -546,6 +552,7 @@ impl Core {
         // First, so that the sessions that the tracker ends now get no auto snapshot: the game
         // may still run. A snapshot that runs stops before its next file.
         self.inner.backups.stop();
+        self.inner.cloud.stop_sync();
         if let Some(tracking) = lifecycle.tracking.take() {
             tracking.stop().await;
         }

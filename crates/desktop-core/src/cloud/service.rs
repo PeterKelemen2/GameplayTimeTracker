@@ -32,11 +32,14 @@ use sqlx::SqlitePool;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::accounts::{self, AccountStatus, CloudAccount, NewCloudAccount, SessionSync};
+use super::accounts::{
+    self, AccountStatus, BackfillChoice, CloudAccount, NewCloudAccount, SessionSync,
+};
 use super::http::{ClientLimits, CloudClient, DESKTOP_VERSION, HttpError, check_server_info};
 use super::loopback::{Callback, Loopback, LoopbackError, LoopbackLimits};
-use super::outbox;
+use super::outbox::{self, Jitter, SystemJitter};
 use super::pkce::{PairingSecrets, authorize_url};
+use super::sync::{SyncShared, SyncTiming};
 use super::url::{ServerUrl, normalize};
 use crate::backups::BackupConfirmRequest;
 use crate::db;
@@ -61,6 +64,8 @@ pub(crate) struct Timing {
     pub(crate) access_margin: Duration,
     /// How long a pairing for another user waits for `cloud_connect_replace`.
     pub(crate) pending_lifetime: Duration,
+    /// The sync worker's schedule.
+    pub(crate) sync: SyncTiming,
 }
 
 impl Default for Timing {
@@ -72,6 +77,7 @@ impl Default for Timing {
             refresh_retry_delay: Duration::from_secs(2),
             access_margin: Duration::from_secs(60),
             pending_lifetime: Duration::from_secs(10 * 60),
+            sync: SyncTiming::default(),
         }
     }
 }
@@ -146,6 +152,14 @@ pub struct CloudStatus {
     pub pending_changes: u32,
     pub last_connected_at: Option<Timestamp>,
     pub last_synced_at: Option<Timestamp>,
+    /// The answer to the backfill question; `None` until the user answers it (the UI asks after
+    /// the first connect).
+    pub backfill_choice: Option<BackfillChoice>,
+    /// Why the sync worker paused, as an error code (`cloud.server_too_old`, …); `None` while it
+    /// runs. Cleared by `cloud_sync_now` and the next start.
+    pub paused_reason: Option<String>,
+    /// The error of the last sync run, as a code; `None` after a run without one.
+    pub last_error: Option<String>,
 }
 
 /// The access token in memory.
@@ -192,7 +206,7 @@ impl std::fmt::Debug for Cloud {
     }
 }
 
-struct Inner {
+pub(super) struct Inner {
     pool: SqlitePool,
     local_user_id: LocalUserId,
     events: EventBus,
@@ -203,6 +217,10 @@ struct Inner {
     /// One refresh at a time.
     refresh_lock: tokio::sync::Mutex<()>,
     pairing: Mutex<Pairing>,
+    /// The jitter of the sync backoff.
+    jitter: Arc<dyn Jitter>,
+    /// The sync worker's state, its run lock and its task.
+    sync: SyncShared,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -222,6 +240,25 @@ impl Cloud {
         secrets: Secrets,
         timing: Timing,
     ) -> Self {
+        Self::with_jitter(
+            pool,
+            local_user_id,
+            events,
+            secrets,
+            timing,
+            Arc::new(SystemJitter),
+        )
+    }
+
+    /// [`new`](Self::new) with the jitter of the sync backoff; tests pass a fixed one.
+    pub(crate) fn with_jitter(
+        pool: SqlitePool,
+        local_user_id: LocalUserId,
+        events: EventBus,
+        secrets: Secrets,
+        timing: Timing,
+        jitter: Arc<dyn Jitter>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 pool,
@@ -233,8 +270,49 @@ impl Cloud {
                 session: Mutex::default(),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 pairing: Mutex::default(),
+                jitter,
+                sync: SyncShared::default(),
             }),
         }
+    }
+
+    // What the sync, identify and proxy modules use.
+
+    pub(super) fn from_inner(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
+    pub(super) fn downgrade(&self) -> std::sync::Weak<Inner> {
+        Arc::downgrade(&self.inner)
+    }
+
+    pub(super) fn pool(&self) -> &SqlitePool {
+        &self.inner.pool
+    }
+
+    pub(super) fn events(&self) -> &EventBus {
+        &self.inner.events
+    }
+
+    pub(super) fn client(&self) -> &CloudClient {
+        &self.inner.client
+    }
+
+    pub(super) fn timing(&self) -> &Timing {
+        &self.inner.timing
+    }
+
+    pub(super) fn jitter(&self) -> &dyn Jitter {
+        &*self.inner.jitter
+    }
+
+    pub(super) fn sync_shared(&self) -> &SyncShared {
+        &self.inner.sync
+    }
+
+    /// The account of this install, if any.
+    pub(super) async fn current_account(&self) -> CoreResult<Option<CloudAccount>> {
+        self.current().await
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, Session> {
@@ -287,7 +365,11 @@ impl Cloud {
                 None
             }
         };
+        let (paused_reason, last_error) = self.inner.sync.reasons();
         Ok(Some(CloudStatus {
+            backfill_choice: account.backfill_choice,
+            paused_reason,
+            last_error,
             plain_http: account.server_url.starts_with("http://"),
             server_url: account.server_url,
             display_name: account.display_name,
@@ -300,8 +382,10 @@ impl Cloud {
         }))
     }
 
-    /// Emits `cloud-sync-changed` with the current state. A failure to read it is logged.
-    async fn emit_changed(&self) {
+    /// Emits `cloud-sync-changed` with the current state: the account's status, the waiting
+    /// changes, the last sync, and the worker's pause reason and last error. A failure to read it
+    /// is logged.
+    pub(crate) async fn emit_changed(&self) {
         let read = async {
             let mut conn = self.inner.pool.acquire().await?;
             let Some(account) = accounts::current(&mut conn).await? else {
@@ -314,12 +398,13 @@ impl Cloud {
                 });
             };
             let pending = outbox::count_pending(&mut conn, account.id).await?;
+            let (paused_reason, last_error) = self.inner.sync.reasons();
             Ok(CloudSyncChanged {
                 status: Some(account.status),
                 pending: u32::try_from(pending).unwrap_or(u32::MAX),
                 last_synced_at: account.last_synced_at,
-                paused_reason: None,
-                last_error: None,
+                paused_reason,
+                last_error,
             })
         };
         match read.await {
@@ -622,7 +707,10 @@ impl Cloud {
         }
         self.set_access(id, &tokens);
         tracing::info!(%id, queued, "paired with the server");
+        // A pairing checked the versions: a pause or a backoff of the old pairing is over.
+        self.inner.sync.reset();
         self.emit_changed().await;
+        self.inner.events.outbox_written();
         Ok(ConnectOutcome::Connected)
     }
 

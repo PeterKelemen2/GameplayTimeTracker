@@ -807,6 +807,7 @@ impl Games {
         .await?;
 
         tracing::info!(game_id = %id, "game created");
+        self.events.outbox_written();
         emit_changed(&self.events, id);
         Ok(detail)
     }

@@ -29,7 +29,9 @@
 //! The cloud commands ([ADR 0044]) take no token and return none: [`cloud_status`] says where the
 //! refresh token is stored, never what it is. [`cloud_connect_begin`] takes only the text the user
 //! typed; Rust normalizes it, asks in a native dialog that names the server, and builds and opens
-//! the authorize address itself.
+//! the authorize address itself. The sync and identify commands ([`cloud_sync_now`],
+//! [`cloud_game_candidates`], [`cloud_user_games`], [`cloud_game_map`]) talk only to the stored
+//! server address.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
@@ -49,7 +51,10 @@ use desktop_core::backups::{
     RestorePreview, RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome,
     SnapshotFile,
 };
-use desktop_core::cloud::{CloudStatus, ConnectOutcome};
+use desktop_core::cloud::{
+    BackfillChoice, CloudRejection, CloudStatus, ConnectOutcome, GameCandidates, MapChoice,
+    UnidentifiedGame, UserGame,
+};
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     DeletedGame, GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher,
@@ -151,6 +156,15 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_disconnect,
         cloud_forget,
         cloud_account_change_url,
+        cloud_sync_now,
+        cloud_backfill,
+        cloud_set_session_sync,
+        cloud_upload_history,
+        cloud_games_unidentified,
+        cloud_game_candidates,
+        cloud_user_games,
+        cloud_game_map,
+        cloud_rejections,
     ]
 }
 
@@ -1044,6 +1058,85 @@ pub(crate) async fn cloud_forget(core: State<'_, Core>) -> IpcResult<()> {
 #[tauri::command]
 pub(crate) async fn cloud_account_change_url(core: State<'_, Core>, url: String) -> IpcResult<()> {
     ipc(core.cloud().change_url(&url).await)
+}
+
+/// Sync now ([ADR 0047]): a sync run now, also after a version pause and without waiting for the
+/// worker's backoff. It returns when the run ends; the result shows in `cloud_status` and
+/// `cloud-sync-changed` (`paused_reason`, `last_error`). `cloud.no_account`,
+/// `cloud.needs_reauth`, `cloud.not_connected`.
+///
+/// [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+#[tauri::command]
+pub(crate) async fn cloud_sync_now(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.cloud().sync_now().await)
+}
+
+/// Answers the backfill question of the first connect: `all` queues every ended session of the
+/// games that are not deleted, `from_now` nothing, `none` turns session sync off. The answer is
+/// kept (`cloud_status.backfill_choice`). `cloud.no_account`, `cloud.not_connected`.
+#[tauri::command]
+pub(crate) async fn cloud_backfill(core: State<'_, Core>, choice: BackfillChoice) -> IpcResult<()> {
+    ipc(core.cloud().backfill(choice).await)
+}
+
+/// Turns session sync on or off. Off drops the sessions that wait; deletes still reach the
+/// server. `cloud.no_account`.
+#[tauri::command]
+pub(crate) async fn cloud_set_session_sync(core: State<'_, Core>, on: bool) -> IpcResult<()> {
+    ipc(core.cloud().set_session_sync(on).await)
+}
+
+/// Upload all history: turns session sync on and queues every ended session of the games that
+/// are not deleted. Returns how many. `cloud.no_account`, `cloud.not_connected`.
+#[tauri::command]
+pub(crate) async fn cloud_upload_history(core: State<'_, Core>) -> IpcResult<u32> {
+    ipc(core.cloud().upload_history().await)
+}
+
+/// The games that need identifying (not deleted, not mapped, not waiting to be resolved), by
+/// name. Empty without an account.
+#[tauri::command]
+pub(crate) async fn cloud_games_unidentified(
+    core: State<'_, Core>,
+) -> IpcResult<Vec<UnidentifiedGame>> {
+    ipc(core.cloud().games_unidentified().await)
+}
+
+/// Asks the server for one game's candidates: `needs_decision` with the best matches, `mapped`
+/// when the server mapped it on its own (the mapping is written), or `rejected` with a code.
+/// `game.not_found`, and the cloud codes of a call (`cloud.unreachable`, `cloud.rate_limited`,
+/// `cloud.needs_reauth`, …).
+#[tauri::command]
+pub(crate) async fn cloud_game_candidates(
+    core: State<'_, Core>,
+    game_id: GameId,
+) -> IpcResult<GameCandidates> {
+    ipc(core.cloud().game_candidates(game_id).await)
+}
+
+/// All the user's user games on the server, for the Identify game dialog's filter.
+#[tauri::command]
+pub(crate) async fn cloud_user_games(core: State<'_, Core>) -> IpcResult<Vec<UserGame>> {
+    ipc(core.cloud().user_games().await)
+}
+
+/// Sends the Identify game decision: a user game, an SGDB ID, or `unidentified`. An identified
+/// user game or an SGDB result sets the local SGDB ID; `game.conflict` names the local game that
+/// has it already (nothing is sent). `cloud.user_game_not_found`, `cloud.sgdb_unknown`,
+/// `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the cloud codes of a call.
+#[tauri::command]
+pub(crate) async fn cloud_game_map(
+    core: State<'_, Core>,
+    game_id: GameId,
+    choice: MapChoice,
+) -> IpcResult<UserGame> {
+    ipc(core.cloud().game_map(game_id, choice).await)
+}
+
+/// What the server refused (the newest 200), newest first, for the sync details.
+#[tauri::command]
+pub(crate) async fn cloud_rejections(core: State<'_, Core>) -> IpcResult<Vec<CloudRejection>> {
+    ipc(core.cloud().rejections().await)
 }
 
 #[cfg(test)]

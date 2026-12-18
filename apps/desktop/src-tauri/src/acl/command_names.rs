@@ -82,4 +82,13 @@ pub const COMMANDS: &[&str] = &[
     "cloud_disconnect",
     "cloud_forget",
     "cloud_account_change_url",
+    "cloud_sync_now",
+    "cloud_backfill",
+    "cloud_set_session_sync",
+    "cloud_upload_history",
+    "cloud_games_unidentified",
+    "cloud_game_candidates",
+    "cloud_user_games",
+    "cloud_game_map",
+    "cloud_rejections",
 ];

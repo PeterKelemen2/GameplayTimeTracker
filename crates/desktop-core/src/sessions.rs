@@ -405,6 +405,7 @@ impl Sessions {
         .await?;
         if let Some(session) = closed {
             tracing::debug!(session_id = %id, game_id = %session.game_id, "session closed");
+            self.events.outbox_written();
             return Ok(session);
         }
         let session = self.get(id).await?;
@@ -608,6 +609,7 @@ impl Sessions {
             .await?;
             if let Some(session) = inserted {
                 tracing::debug!(session_id = %session.id, %game_id, "manual session added");
+                self.events.outbox_written();
                 self.events.emit(GamesChanged {
                     game_ids: vec![game_id],
                 });
@@ -682,6 +684,7 @@ impl Sessions {
             .await?;
             if let Some(game_id) = deleted {
                 tracing::debug!(session_id = %id, %game_id, "session deleted");
+                self.events.outbox_written();
                 self.events.emit(GamesChanged {
                     game_ids: vec![game_id],
                 });
@@ -746,6 +749,9 @@ impl Sessions {
         // discarded ones ran, so they never went into the outbox and need no tombstone.
         outbox::sessions_ended(&mut tx, &closed, now).await?;
         tx.commit().await?;
+        if !closed.is_empty() {
+            self.events.outbox_written();
+        }
         if !closed.is_empty() || !discarded.is_empty() {
             tracing::info!(
                 closed = closed.len(),

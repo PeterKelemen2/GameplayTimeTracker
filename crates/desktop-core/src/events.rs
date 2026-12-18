@@ -216,16 +216,41 @@ impl From<CloudSyncChanged> for CoreEvent {
 /// does this by sending the webview a "resync" signal, after which the UI reloads its state.
 ///
 /// [`broadcast::error::RecvError::Closed`] means that the core was dropped: stop listening.
+///
+/// # The outbox signal
+///
+/// Next to the events, the bus carries one internal signal that never reaches the webview: "an
+/// outbox row was written" ([`outbox_written`](Self::outbox_written)). Every write that queues
+/// cloud work calls it after its transaction commits, and the sync worker waits on it ([ADR
+/// 0047] § The worker: an outbox write triggers a run, debounced 5 s). A signal with nobody
+/// waiting is kept until the worker next waits, so none is lost; several coalesce into one.
+///
+/// [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 #[derive(Debug, Clone)]
 pub struct EventBus {
     sender: broadcast::Sender<CoreEvent>,
+    outbox: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl EventBus {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(capacity.max(1));
-        Self { sender }
+        Self {
+            sender,
+            outbox: std::sync::Arc::default(),
+        }
+    }
+
+    /// Tells the sync worker that outbox rows may have been written. Call it after the commit of
+    /// the transaction that wrote them; a call when nothing was written costs one local check.
+    pub fn outbox_written(&self) {
+        self.outbox.notify_one();
+    }
+
+    /// The signal that [`outbox_written`](Self::outbox_written) raises, for the sync worker.
+    pub(crate) fn outbox_signal(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        std::sync::Arc::clone(&self.outbox)
     }
 
     /// Sends an event to every current subscriber. An event with no subscriber is dropped, which is

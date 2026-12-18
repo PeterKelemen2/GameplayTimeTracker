@@ -76,6 +76,15 @@
     "allow-cloud-disconnect",
     "allow-cloud-forget",
     "allow-cloud-account-change-url",
+    "allow-cloud-sync-now",
+    "allow-cloud-backfill",
+    "allow-cloud-set-session-sync",
+    "allow-cloud-upload-history",
+    "allow-cloud-games-unidentified",
+    "allow-cloud-game-candidates",
+    "allow-cloud-user-games",
+    "allow-cloud-game-map",
+    "allow-cloud-rejections",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

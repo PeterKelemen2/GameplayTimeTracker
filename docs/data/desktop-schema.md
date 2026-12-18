@@ -33,6 +33,7 @@ Table cloud_accounts {
   status varchar [not null, default: 'active', note: 'active | needs_reauth | disconnected']
   plain_http_acknowledged boolean [not null, default: false]
   session_sync varchar [not null, default: 'on', note: 'on | off (CHECK); off = no session goes into the outbox']
+  backfill_choice varchar [null, note: 'all | from_now | none (CHECK); NULL = the backfill question is not answered yet']
   last_connected_at timestamp
   last_synced_at timestamp
   created_at timestamp [not null]
@@ -284,6 +285,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
 | `cloud_accounts.session_sync`                    | added     | The backfill choice **None**, and the session sync toggle in Settings → Cloud ([ADR 0047]) |
+| `cloud_accounts.backfill_choice`                 | added     | Migration 0009: the answer to the backfill question; **From now on** changes no other data, so the answer is kept here ([ADR 0047]) |
 | `cloud_accounts.server_url` without a base path  | changed   | The server serves from the root; a path is refused when the URL is normalized ([ADR 0044]) |
 | `sync_rejection`                                 | new       | The sync details show what the server refused after the outbox row is gone; the newest 200 per account are kept ([ADR 0047]) |
 

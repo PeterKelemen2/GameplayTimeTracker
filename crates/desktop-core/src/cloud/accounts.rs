@@ -55,12 +55,29 @@ pub enum SessionSync {
     Off,
 }
 
+/// The answer to the backfill question of the first connect ([ADR 0047] § The backfill).
+///
+/// [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum BackfillChoice {
+    /// Every ended session of the games that are not deleted goes into the outbox.
+    All,
+    /// Nothing now; sessions that end from now on sync.
+    FromNow,
+    /// Session sync off.
+    None,
+}
+
 /// The columns of [`CloudAccount`], in its field order.
 macro_rules! account_columns {
     () => {
         "id, local_user_id, server_url, remote_user_id, remote_device_id, display_name, status,
-         plain_http_acknowledged, session_sync, last_connected_at, last_synced_at, created_at,
-         updated_at"
+         plain_http_acknowledged, session_sync, backfill_choice, last_connected_at,
+         last_synced_at, created_at, updated_at"
     };
 }
 
@@ -79,6 +96,8 @@ pub struct CloudAccount {
     pub status: AccountStatus,
     pub plain_http_acknowledged: bool,
     pub session_sync: SessionSync,
+    /// `None` until the user answers the backfill question (migration 0009).
+    pub backfill_choice: Option<BackfillChoice>,
     pub last_connected_at: Option<Timestamp>,
     pub last_synced_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -256,6 +275,25 @@ pub async fn set_session_sync(
             .execute(conn)
             .await?
             .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Records the answer to the backfill question. Returns `false` if there is no such account.
+pub async fn set_backfill_choice(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    choice: BackfillChoice,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let updated = sqlx::query(
+        "UPDATE cloud_accounts SET backfill_choice = ?2, updated_at = ?3 WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(choice)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
     Ok(updated > 0)
 }
 

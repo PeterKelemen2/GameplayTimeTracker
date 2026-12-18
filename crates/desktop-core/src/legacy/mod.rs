@@ -1003,6 +1003,7 @@ impl Legacy {
             settings = summary.settings_imported.len(),
             "imported Gameplay Time Tracker 2 data"
         );
+        self.events.outbox_written();
         if !summary.games.is_empty() {
             self.events.emit(GamesChanged {
                 game_ids: summary.games.iter().map(|game| game.id).collect(),

@@ -351,6 +351,54 @@ export const commands = {
 	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 	 */
 	cloudAccountChangeUrl: (url: string, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_account_change_url", { url }, options)),
+	/**
+	 * Sync now ([ADR 0047]): a sync run now, also after a version pause and without waiting for the
+	 * worker's backoff. It returns when the run ends; the result shows in `cloud_status` and
+	 * `cloud-sync-changed` (`paused_reason`, `last_error`). `cloud.no_account`,
+	 * `cloud.needs_reauth`, `cloud.not_connected`.
+	 * 
+	 * [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+	 */
+	cloudSyncNow: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_sync_now", undefined, options)),
+	/**
+	 * Answers the backfill question of the first connect: `all` queues every ended session of the
+	 * games that are not deleted, `from_now` nothing, `none` turns session sync off. The answer is
+	 * kept (`cloud_status.backfill_choice`). `cloud.no_account`, `cloud.not_connected`.
+	 */
+	cloudBackfill: (choice: BackfillChoice, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_backfill", { choice }, options)),
+	/**
+	 * Turns session sync on or off. Off drops the sessions that wait; deletes still reach the
+	 * server. `cloud.no_account`.
+	 */
+	cloudSetSessionSync: (on: boolean, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_set_session_sync", { on }, options)),
+	/**
+	 * Upload all history: turns session sync on and queues every ended session of the games that
+	 * are not deleted. Returns how many. `cloud.no_account`, `cloud.not_connected`.
+	 */
+	cloudUploadHistory: (options?: InvokeOptions) => typedError<number, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_upload_history", undefined, options)),
+	/**
+	 * The games that need identifying (not deleted, not mapped, not waiting to be resolved), by
+	 * name. Empty without an account.
+	 */
+	cloudGamesUnidentified: (options?: InvokeOptions) => typedError<UnidentifiedGame[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_games_unidentified", undefined, options)),
+	/**
+	 * Asks the server for one game's candidates: `needs_decision` with the best matches, `mapped`
+	 * when the server mapped it on its own (the mapping is written), or `rejected` with a code.
+	 * `game.not_found`, and the cloud codes of a call (`cloud.unreachable`, `cloud.rate_limited`,
+	 * `cloud.needs_reauth`, …).
+	 */
+	cloudGameCandidates: (gameId: GameId, options?: InvokeOptions) => typedError<GameCandidates_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_candidates", { gameId }, options)),
+	/** All the user's user games on the server, for the Identify game dialog's filter. */
+	cloudUserGames: (options?: InvokeOptions) => typedError<UserGame_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_user_games", undefined, options)),
+	/**
+	 * Sends the Identify game decision: a user game, an SGDB ID, or `unidentified`. An identified
+	 * user game or an SGDB result sets the local SGDB ID; `game.conflict` names the local game that
+	 * has it already (nothing is sent). `cloud.user_game_not_found`, `cloud.sgdb_unknown`,
+	 * `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the cloud codes of a call.
+	 */
+	cloudGameMap: (gameId: GameId, choice: MapChoice, options?: InvokeOptions) => typedError<UserGame_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_map", { gameId, choice }, options)),
+	/** What the server refused (the newest 200), newest first, for the sync details. */
+	cloudRejections: (options?: InvokeOptions) => typedError<CloudRejection_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_rejections", undefined, options)),
 };
 
 /** Events */
@@ -454,6 +502,19 @@ export type AssetsChanged = {
 
 /**  `assets-changed`: an icon or hero image of a game was written or removed. */
 export type AssetsChangedEvent = AssetsChanged;
+
+/**
+ *  The answer to the backfill question of the first connect ([ADR 0047] § The backfill).
+ * 
+ *  [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+ */
+export type BackfillChoice = 
+/**  Every ended session of the games that are not deleted goes into the outbox. */
+"all" | 
+/**  Nothing now; sessions that end from now on sync. */
+"from_now" | 
+/**  Session sync off. */
+"none";
 
 /**  A game's backup config: a row of `game_backup_config`. */
 export type BackupConfig = BackupConfig_Serialize | BackupConfig_Deserialize;
@@ -652,6 +713,33 @@ export type BackupsRootInfo = {
 	available: boolean,
 };
 
+/**  A row of `sync_rejection` as the sync details show it (`cloud_rejections`). */
+export type CloudRejection = CloudRejection_Serialize | CloudRejection_Deserialize;
+
+/**  A row of `sync_rejection` as the sync details show it (`cloud_rejections`). */
+export type CloudRejection_Deserialize = {
+	/**  What was refused: `session.upsert`, `game.resolve`, … */
+	kind: string,
+	/**  The session or game. */
+	entity_id: string,
+	/**  The server's code (or the local check's), such as `sessions.too_long`. */
+	code: string,
+	message?: string | null,
+	rejected_at: number,
+};
+
+/**  A row of `sync_rejection` as the sync details show it (`cloud_rejections`). */
+export type CloudRejection_Serialize = {
+	/**  What was refused: `session.upsert`, `game.resolve`, … */
+	kind: string,
+	/**  The session or game. */
+	entity_id: string,
+	/**  The server's code (or the local check's), such as `sessions.too_long`. */
+	code: string,
+	message: string | null,
+	rejected_at: number,
+};
+
 /**  The account as Settings → Cloud shows it. Never a token. */
 export type CloudStatus = CloudStatus_Serialize | CloudStatus_Deserialize;
 
@@ -674,6 +762,18 @@ export type CloudStatus_Deserialize = {
 	pending_changes: number,
 	last_connected_at?: number | null,
 	last_synced_at?: number | null,
+	/**
+	 *  The answer to the backfill question; `None` until the user answers it (the UI asks after
+	 *  the first connect).
+	 */
+	backfill_choice?: BackfillChoice | null,
+	/**
+	 *  Why the sync worker paused, as an error code (`cloud.server_too_old`, …); `None` while it
+	 *  runs. Cleared by `cloud_sync_now` and the next start.
+	 */
+	paused_reason?: string | null,
+	/**  The error of the last sync run, as a code; `None` after a run without one. */
+	last_error?: string | null,
 };
 
 /**  The account as Settings → Cloud shows it. Never a token. */
@@ -695,6 +795,18 @@ export type CloudStatus_Serialize = {
 	pending_changes: number,
 	last_connected_at: number | null,
 	last_synced_at: number | null,
+	/**
+	 *  The answer to the backfill question; `None` until the user answers it (the UI asks after
+	 *  the first connect).
+	 */
+	backfill_choice: BackfillChoice | null,
+	/**
+	 *  Why the sync worker paused, as an error code (`cloud.server_too_old`, …); `None` while it
+	 *  runs. Cleared by `cloud_sync_now` and the next start.
+	 */
+	paused_reason: string | null,
+	/**  The error of the last sync run, as a code; `None` after a run without one. */
+	last_error: string | null,
 };
 
 /**
@@ -982,6 +1094,27 @@ export type ErrorPayload_Serialize = {
 	/**  Structured context, for example `{ "id": … }` or `{ "key": … }`. */
 	details?: Value,
 };
+
+/**  The answer of `cloud_game_candidates`. */
+export type GameCandidates = GameCandidates_Serialize | GameCandidates_Deserialize;
+
+/**  The answer of `cloud_game_candidates`. */
+export type GameCandidates_Deserialize = 
+/**  The server mapped the game on its own; the mapping is written. */
+{ outcome: "mapped"; user_game: UserGame_Deserialize } | 
+/**  The user picks: the server's best matches, best first (at most 10). */
+{ outcome: "needs_decision"; candidates: UserGame_Deserialize[] } | 
+/**  The server refused the game, with its code (`games.sgdb_unknown`, …). */
+{ outcome: "rejected"; code: string };
+
+/**  The answer of `cloud_game_candidates`. */
+export type GameCandidates_Serialize = 
+/**  The server mapped the game on its own; the mapping is written. */
+{ outcome: "mapped"; user_game: UserGame_Serialize } | 
+/**  The user picks: the server's best matches, best first (at most 10). */
+{ outcome: "needs_decision"; candidates: UserGame_Serialize[] } | 
+/**  The server refused the game, with its code (`games.sgdb_unknown`, …). */
+{ outcome: "rejected"; code: string };
 
 /**  One game with everything that belongs to it. */
 export type GameDetail = GameDetail_Serialize | GameDetail_Deserialize;
@@ -1653,6 +1786,15 @@ export type LinkId =
  *  [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
  */
 "releases";
+
+/**  The user's decision in the Identify game dialog (`cloud_game_map`). */
+export type MapChoice = 
+/**  One of the user's user games. */
+{ kind: "user_game"; user_game_id: string } | 
+/**  An SGDB search result. */
+{ kind: "sgdb"; sgdb_id: number } | 
+/**  **Keep as unidentified**: a new user game without a catalog game. */
+{ kind: "unidentified" };
 
 /**  A row of `game_processes`. */
 export type Matcher = {
@@ -2452,6 +2594,12 @@ export type ThemeSummary_Serialize = {
 	updated_at: number | null,
 };
 
+/**  A game that needs identifying (`cloud_games_unidentified`). */
+export type UnidentifiedGame = {
+	game_id: GameId,
+	name: string,
+};
+
 /**  What `updates_check()` did. */
 export type UpdateCheckOutcome = 
 /**  No newer version (also when the latest release has no `latest.json`). */
@@ -2499,6 +2647,44 @@ export type UpdateStatus_Serialize = {
 	done_bytes: number,
 	/**  The size of the package, or `null` when the server did not say. */
 	total_bytes: number | null,
+};
+
+/**
+ *  One of the user's games on the server: `GET /api/v1/user-games` (a list), and inside the resolve and map
+ *  answers.
+ */
+export type UserGame = UserGame_Serialize | UserGame_Deserialize;
+
+/**
+ *  One of the user's games on the server: `GET /api/v1/user-games` (a list), and inside the resolve and map
+ *  answers.
+ */
+export type UserGame_Deserialize = {
+	id: string,
+	display_name: string,
+	/**  The catalog game; `null` for an unidentified user game. */
+	game_id?: string | null,
+	/**  The catalog game's SGDB ID. At most [`MAX_SGDB_ID`]. */
+	sgdb_id?: number | null,
+	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
+	verified: boolean,
+	created_at: string,
+};
+
+/**
+ *  One of the user's games on the server: `GET /api/v1/user-games` (a list), and inside the resolve and map
+ *  answers.
+ */
+export type UserGame_Serialize = {
+	id: string,
+	display_name: string,
+	/**  The catalog game; `null` for an unidentified user game. */
+	game_id: string | null,
+	/**  The catalog game's SGDB ID. At most [`MAX_SGDB_ID`]. */
+	sgdb_id: number | null,
+	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
+	verified: boolean,
+	created_at: string,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

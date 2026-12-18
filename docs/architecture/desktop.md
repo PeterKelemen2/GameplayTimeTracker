@@ -222,7 +222,8 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   status objects only.
   - `cloud_status()` returns the account (`null` when there is none): server address, display name, `status`,
     `session_sync`, where the refresh token is stored (`keyring` or `file`), the number of waiting changes, the last
-    sync and the reason for a pause.
+    sync, the reason for a pause (`paused_reason`), the error of the last run (`last_error`) and the answer to the
+    backfill question (`backfill_choice`, `null` until the user answers).
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the

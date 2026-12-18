@@ -582,6 +582,7 @@ impl Transfer {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        self.inner.events.outbox_written();
         if !game_ids.is_empty() {
             self.inner.events.emit(GamesChanged { game_ids });
         }

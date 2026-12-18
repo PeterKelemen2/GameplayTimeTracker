@@ -45,6 +45,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use self::decode::Format;
 use self::local::IconSource;
 pub use self::store::ImageStore;
+use crate::cloud::{Cloud, CloudSgdb};
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{AssetsChanged, EventBus, GamesChanged};
@@ -173,6 +174,10 @@ struct Inner {
     secrets: Secrets,
     store: Option<ImageStore>,
     locks: GameLocks,
+    /// The cloud account: its server's SGDB proxy comes first for search and lookup ([ADR 0046]).
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+    cloud: Cloud,
     /// A fake SteamGridDB for tests, used instead of a client with the stored key.
     #[cfg(test)]
     fake_sgdb: std::sync::Mutex<Option<Arc<dyn SgdbSource>>>,
@@ -208,6 +213,7 @@ impl Assets {
         settings: Settings,
         secrets: Secrets,
         store: Option<ImageStore>,
+        cloud: Cloud,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -217,6 +223,7 @@ impl Assets {
                 secrets,
                 store,
                 locks: GameLocks::default(),
+                cloud,
                 #[cfg(test)]
                 fake_sgdb: std::sync::Mutex::default(),
             }),
@@ -511,26 +518,87 @@ impl Assets {
         Ok(())
     }
 
+    /// The cloud proxy, when the account is `active` and its server has the proxy on.
+    async fn proxy_source(&self) -> Option<CloudSgdb> {
+        self.inner
+            .cloud
+            .sgdb_proxy_on()
+            .await
+            .then(|| CloudSgdb::new(self.inner.cloud.clone()))
+    }
+
+    /// What to do after the cloud proxy failed: `Ok` falls back to the user's own key, `Err` is
+    /// the answer. A proxy that fails for a reason the key may not have (no answer, a server
+    /// error, busy, off) falls back when there is a key ([ADR 0046]).
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+    async fn after_proxy_error(&self, error: SgdbError) -> CoreResult<()> {
+        if matches!(error, SgdbError::NotFound | SgdbError::InvalidInput { .. })
+            || !matches!(self.inner.secrets.sgdb_api_key().await, Ok(Some(_)))
+        {
+            return Err(error.into());
+        }
+        tracing::info!(
+            code = error.code(),
+            "the cloud SGDB proxy failed; using the own key"
+        );
+        Ok(())
+    }
+
     /// Searches SteamGridDB by name (`assets_sgdb_search`), for the user to pick the game's
-    /// identity. At most [`MAX_SGDB_CANDIDATES`] results, in SGDB's order.
+    /// identity. At most [`MAX_SGDB_CANDIDATES`] results, in SGDB's order. The search goes
+    /// through the cloud proxy first, then the user's key ([ADR 0046]).
     ///
     /// # Errors
     ///
-    /// `sgdb.no_key` without an API key; `sgdb.invalid_input` for an empty term, one over 100
-    /// characters or one with control characters; any other `sgdb.*` code of the client.
+    /// `sgdb.no_key` without a proxy and without an API key; `sgdb.invalid_input` for an empty
+    /// term, one over 100 characters or one with control characters; any other `sgdb.*` code.
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
     pub async fn sgdb_search(&self, query: &str) -> CoreResult<Vec<SgdbCandidate>> {
-        let source = self.sgdb_source().await?;
-        let games = source.search(query).await?;
+        let found = match self.proxy_source().await {
+            Some(proxy) => match proxy.search(query).await {
+                Ok(games) => Some(games),
+                Err(error) => {
+                    self.after_proxy_error(error).await?;
+                    None
+                }
+            },
+            None => None,
+        };
+        let games = match found {
+            Some(games) => games,
+            None => self.sgdb_source().await?.search(query).await?,
+        };
         Ok(games
             .into_iter()
             .take(MAX_SGDB_CANDIDATES)
-            .map(|game| SgdbCandidate {
-                id: game.id,
-                name: game.name,
-                year: game.release_date.map(year_of),
-                verified: game.verified,
-            })
+            .map(candidate)
             .collect())
+    }
+
+    /// Looks up a game by its SGDB ID, in the order of [`sgdb_search`](Self::sgdb_search): the
+    /// cloud proxy, then the user's own key, then none.
+    ///
+    /// # Errors
+    ///
+    /// As [`sgdb_search`](Self::sgdb_search); `sgdb.not_found` for an ID that SGDB does not know.
+    pub async fn sgdb_game(&self, id: u64) -> CoreResult<SgdbCandidate> {
+        let found = match self.proxy_source().await {
+            Some(proxy) => match proxy.game(id).await {
+                Ok(game) => Some(game),
+                Err(error) => {
+                    self.after_proxy_error(error).await?;
+                    None
+                }
+            },
+            None => None,
+        };
+        let game = match found {
+            Some(game) => game,
+            None => self.sgdb_source().await?.game(id).await?,
+        };
+        Ok(candidate(game))
     }
 
     /// Sets or removes the game's SteamGridDB ID (`assets_set_sgdb_id`), from the user's explicit
@@ -599,6 +667,7 @@ impl Assets {
         })
         .await?;
         tracing::info!(game_id = %game_id, set = value.is_some(), "SteamGridDB ID changed");
+        self.inner.events.outbox_written();
         self.inner.events.emit(GamesChanged {
             game_ids: vec![game_id],
         });
@@ -805,6 +874,15 @@ fn log_skip<T>(what: &str, result: CoreResult<T>) -> Option<T> {
 }
 
 /// The UTC year of a Unix time in seconds (Howard Hinnant's `civil_from_days`).
+fn candidate(game: sgdb::Game) -> SgdbCandidate {
+    SgdbCandidate {
+        id: game.id,
+        name: game.name,
+        year: game.release_date.map(year_of),
+        verified: game.verified,
+    }
+}
+
 fn year_of(seconds: i64) -> i32 {
     let days = seconds.div_euclid(86_400);
     let z = days + 719_468;
