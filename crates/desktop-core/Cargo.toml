@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# PKCE verifiers and `state` for the pairing (ADR 0044): random bytes, base64url without padding.
+base64.workspace = true
+getrandom.workspace = true
 globset.workspace = true
 image.workspace = true
 jiff.workspace = true
@@ -13,6 +16,10 @@ keyring.workspace = true
 pelite.workspace = true
 # The wire types of the cloud API (sync.md).
 protocol.workspace = true
+# The cloud client (ADR 0044, ADR 0047): rustls, no system proxy, no redirects, capped bodies.
+reqwest.workspace = true
+# `min_desktop_version` of `server-info`.
+semver.workspace = true
 serde.workspace = true
 # `raw_value`: the import keeps each entry of an export file as text until it checks it (transfer).
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -21,10 +28,15 @@ sha2.workspace = true
 # `serde_json1` gives `serde_json::Value` a TypeScript type, for `ErrorPayload::details`.
 specta = { workspace = true, features = ["serde_json1"] }
 sqlx = { workspace = true, features = ["sqlite-bundled"] }
+# The loopback listener compares `state` in constant time (ADR 0044).
+subtle.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# `net` and `io-util`: the loopback listener of the pairing (ADR 0044).
+tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
+# The server address: parsing, IDNA and the authorize address (ADR 0044).
+url.workspace = true
 uuid = { workspace = true, features = ["v5"] }
 zeroize = { workspace = true, features = ["serde"] }
 
@@ -47,6 +59,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The fake cloud server of the pairing and refresh tests.
+axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

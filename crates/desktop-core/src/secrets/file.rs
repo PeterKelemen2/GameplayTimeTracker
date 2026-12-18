@@ -90,7 +90,7 @@ impl FileStore {
         let Some(mut contents) = self.read()? else {
             return Ok(None);
         };
-        let Some(value) = contents.entries.remove(name.as_str()) else {
+        let Some(value) = contents.entries.remove(&*name.as_str()) else {
             return Ok(None);
         };
         SecretKey::from_stored(name, value)
@@ -105,7 +105,7 @@ impl FileStore {
     pub(crate) fn set(&self, name: SecretName, key: &SecretKey) -> CoreResult<()> {
         let mut contents = self.read_or_replace()?;
         contents.entries.insert(
-            name.as_str().to_owned(),
+            name.as_str().into_owned(),
             Zeroizing::new(key.expose().to_owned()),
         );
         self.write(&contents)
@@ -123,7 +123,7 @@ impl FileStore {
             }
             Err(error) => return Err(error),
         };
-        if contents.entries.remove(name.as_str()).is_none() {
+        if contents.entries.remove(&*name.as_str()).is_none() {
             return Ok(());
         }
         if contents.entries.is_empty() {

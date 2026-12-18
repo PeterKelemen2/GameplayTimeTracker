@@ -15,6 +15,7 @@
 //! - [`autostart`]: starting at login, driven by a setting, from Rust only.
 //! - [`asset_scope`]: the asset protocol may read the images folder and nothing else.
 //! - [`links`]: a fixed list of web pages, opened in the system browser from Rust ([ADR 0033]).
+//! - [`cloud`]: the native confirmation and the browser open of a cloud pairing ([ADR 0044]).
 //! - [`updater`]: the update check, its native question and the install, from Rust only
 //!   ([ADR 0034]).
 //!
@@ -22,12 +23,14 @@
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 //! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
 //! [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+//! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 
 #[cfg(test)]
 mod acl;
 mod asset_scope;
 mod autostart;
 mod bindings;
+mod cloud;
 mod commands;
 mod confirm;
 mod events;

@@ -591,7 +591,7 @@ impl Assets {
                 .bind(now)
                 .execute(&mut *conn)
                 .await?;
-            // A mapped game is resolved again, so the server remaps it (ADR 0045).
+            // The game is resolved again, mapped or not, so the server (re)maps it (ADR 0045).
             if before != value {
                 crate::cloud::outbox::game_sgdb_id_changed(conn, game_id, now).await?;
             }

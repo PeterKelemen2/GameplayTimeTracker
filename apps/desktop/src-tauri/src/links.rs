@@ -8,7 +8,12 @@
 //! A [`RateLimiter`] allows at most one open a second and 10 in any 10 minutes, so a script in the
 //! page cannot flood the browser with tabs. It is in memory and starts empty with the app.
 //!
+//! The pairing's authorize page ([ADR 0044]) is the second, fixed kind of address: the core builds
+//! it from the server address the user confirmed in a native dialog, and [`open_pairing`] opens it
+//! within the same rate limit.
+//!
 //! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
+//! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -69,6 +74,47 @@ pub(crate) struct Links {
 /// Opens the link in the system browser. Returns `false` when the rate limit drops the call: then
 /// nothing opens. An OS failure is `links.open_failed`, with no address in the message.
 pub(crate) async fn open(app: &AppHandle<Wry>, link: LinkId) -> Result<bool, ErrorPayload> {
+    tracing::info!(?link, "opening a link");
+    match open_limited(app, link.url().to_owned()).await {
+        Opened::Yes => Ok(true),
+        Opened::RateLimited => Ok(false),
+        Opened::Failed => Err(open_failed()),
+    }
+}
+
+/// Opens the authorize page of a pairing ([ADR 0044]): the second, fixed kind of external
+/// address. The core built `url` from the server address the user confirmed in a native dialog;
+/// the page never supplies it. It shares the rate limit of [`open`]. The address is not logged.
+///
+/// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+pub(crate) async fn open_pairing(
+    app: &AppHandle<Wry>,
+    url: &str,
+) -> desktop_core::cloud::BrowserOpen {
+    use desktop_core::cloud::BrowserOpen;
+
+    // The core builds only http(s) addresses; anything else is a bug, and opens nothing.
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        tracing::error!("refusing to open a pairing address that is not http(s)");
+        return BrowserOpen::Failed;
+    }
+    tracing::info!("opening the server's sign-in page");
+    match open_limited(app, url.to_owned()).await {
+        Opened::Yes => BrowserOpen::Opened,
+        Opened::RateLimited => BrowserOpen::RateLimited,
+        Opened::Failed => BrowserOpen::Failed,
+    }
+}
+
+/// What [`open_limited`] did.
+enum Opened {
+    Yes,
+    RateLimited,
+    Failed,
+}
+
+/// Opens `url` with the opener plugin, within the shared rate limit.
+async fn open_limited(app: &AppHandle<Wry>, url: String) -> Opened {
     let allowed = app
         .state::<Links>()
         .limiter
@@ -76,26 +122,33 @@ pub(crate) async fn open(app: &AppHandle<Wry>, link: LinkId) -> Result<bool, Err
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .try_acquire(Instant::now());
     if !allowed {
-        tracing::debug!(?link, "link not opened: rate limit");
-        return Ok(false);
+        tracing::debug!("nothing opened: rate limit");
+        return Opened::RateLimited;
     }
-    tracing::info!(?link, "opening a link in the browser");
     let app = app.clone();
     // The OS call can block for a moment (ShellExecute on Windows).
-    let opened = tauri::async_runtime::spawn_blocking(move || {
-        app.opener().open_url(link.url(), None::<&str>)
-    })
-    .await;
+    let opened =
+        tauri::async_runtime::spawn_blocking(move || app.opener().open_url(url, None::<&str>))
+            .await;
     match opened {
-        Ok(Ok(())) => Ok(true),
+        Ok(Ok(())) => Opened::Yes,
         Ok(Err(error)) => {
-            tracing::warn!(?link, %error, "cannot open the link");
-            Err(open_failed())
+            // The plugin's error can name the address; only its kind is logged.
+            tracing::warn!(error = error_kind(&error), "cannot open the page");
+            Opened::Failed
         }
         Err(error) => {
-            tracing::error!(?link, %error, "the task that opens the link failed");
-            Err(open_failed())
+            tracing::error!(%error, "the task that opens the page failed");
+            Opened::Failed
         }
+    }
+}
+
+/// A short description of an opener error that holds no address.
+fn error_kind(error: &tauri_plugin_opener::Error) -> &'static str {
+    match error {
+        tauri_plugin_opener::Error::Io(_) => "i/o error",
+        _ => "opener error",
     }
 }
 

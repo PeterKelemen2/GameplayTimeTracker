@@ -55,7 +55,7 @@ impl OsKeyring {
         if let Err(error) = keyring::Entry::store_status() {
             return Err(StoreError::Unavailable(describe(error)));
         }
-        keyring::Entry::new(SERVICE, name.as_str()).map_err(|e| StoreError::Failed(describe(&e)))
+        keyring::Entry::new(SERVICE, &name.as_str()).map_err(|e| StoreError::Failed(describe(&e)))
     }
 }
 

@@ -80,6 +80,14 @@ pub(crate) struct BackupsChangedEvent(core_events::BackupsChanged);
 #[tauri_specta(event_name = "backup-progress")]
 pub(crate) struct BackupProgressEvent(core_events::BackupProgress);
 
+/// `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+/// sync changed. The UI calls `cloud_status`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "cloud-sync-changed")]
+pub(crate) struct CloudSyncChangedEvent(core_events::CloudSyncChanged);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -98,6 +106,7 @@ pub(crate) fn collect() -> Events {
         BackupsChangedEvent,
         BackupProgressEvent,
         crate::updater::UpdateStatus,
+        CloudSyncChangedEvent,
     ]
 }
 
@@ -143,6 +152,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::AssetsChanged(payload) => AssetsChangedEvent(payload).emit(app),
         CoreEvent::BackupsChanged(payload) => BackupsChangedEvent(payload).emit(app),
         CoreEvent::BackupProgress(payload) => BackupProgressEvent(payload).emit(app),
+        CoreEvent::CloudSyncChanged(payload) => CloudSyncChangedEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -176,6 +186,7 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
         CoreEvent::AssetsChanged(_)
         | CoreEvent::BackupsChanged(_)
-        | CoreEvent::BackupProgress(_) => {}
+        | CoreEvent::BackupProgress(_)
+        | CoreEvent::CloudSyncChanged(_) => {}
     }
 }

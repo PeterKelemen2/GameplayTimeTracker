@@ -299,6 +299,58 @@ export const commands = {
 	 * [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
 	 */
 	updatesCheck: (options?: InvokeOptions) => typedError<UpdateCheckOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("updates_check", undefined, options)),
+	/**
+	 * The cloud account (`null` when there is none): the server address, the display name, the
+	 * status, session sync, where the refresh token is stored (`keyring`, or `file` with a warning),
+	 * and the number of waiting changes ([ADR 0044]). Never a token.
+	 * 
+	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+	 */
+	cloudStatus: (options?: InvokeOptions) => typedError<CloudStatus_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_status", undefined, options)),
+	/**
+	 * Connects to the server at the address the user typed ([ADR 0044]). Rust normalizes the
+	 * address, checks `server-info`, asks in a native dialog that names the server (with the
+	 * plain-HTTP warning for `http`), opens the server's sign-in page in the browser, waits for the
+	 * loopback callback and exchanges the code. Returns `connected`, `declined` (the dialog was not
+	 * confirmed, another native dialog was open, or the browser open was rate limited), `cancelled`
+	 * (Deny in the browser, or a newer `cloud_connect_begin`), or `other_user` with the number of
+	 * waiting changes when the pairing is for another remote user (answer with
+	 * `cloud_connect_replace`). An empty `device_name` means the host name.
+	 * 
+	 * Fails with `cloud.url_invalid`, `cloud.scheme_downgrade`, `cloud.account_exists`,
+	 * `cloud.unreachable`, `cloud.bad_response`, `cloud.server_too_old`, `cloud.server_too_new`,
+	 * `cloud.desktop_too_old`, `cloud.server_not_set_up`, `cloud.open_failed`,
+	 * `cloud.pairing_timeout`, `cloud.pairing_failed`, `validation.invalid` (`device_name`), or a
+	 * `secrets.*` code when the token cannot be stored.
+	 * 
+	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+	 */
+	cloudConnectBegin: (url: string, deviceName: string, options?: InvokeOptions) => typedError<ConnectOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_connect_begin", { url, deviceName }, options)),
+	/**
+	 * Answers `other_user`: with `true` the old account goes, with its mappings and waiting
+	 * changes, and the new pairing is stored (`connected`); with `false` the new device is revoked
+	 * and nothing changes (`declined`). `cloud.no_pending_pairing` when nothing waits.
+	 */
+	cloudConnectReplace: (confirm: boolean, options?: InvokeOptions) => typedError<ConnectOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_connect_replace", { confirm }, options)),
+	/**
+	 * Disconnect: revokes this device on the server (best effort, 10 s), deletes the stored token and
+	 * sets `disconnected`. The mappings and the waiting changes stay. `cloud.no_account`.
+	 */
+	cloudDisconnect: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_disconnect", undefined, options)),
+	/**
+	 * Forget server: only while disconnected or `needs_reauth`. Deletes the account with its
+	 * mappings and waiting changes. `cloud.no_account`, `cloud.account_active`.
+	 */
+	cloudForget: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_forget", undefined, options)),
+	/**
+	 * Change address: moves the account to a new `https` address once that address answers
+	 * `server-info` and names this device in `GET /api/v1/devices/me` ([ADR 0044] § The scheme pin).
+	 * `cloud.https_required`, `cloud.url_invalid`, `cloud.not_connected`, `cloud.device_mismatch`,
+	 * and the `server-info` codes.
+	 * 
+	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+	 */
+	cloudAccountChangeUrl: (url: string, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_account_change_url", { url }, options)),
 };
 
 /** Events */
@@ -306,6 +358,7 @@ export const events = {
 	assetsChanged: makeEvent<AssetsChangedEvent, AssetsChangedEvent>("assets-changed"),
 	backupProgress: makeEvent<BackupProgressEvent_Serialize, BackupProgressEvent_Deserialize>("backup-progress"),
 	backupsChanged: makeEvent<BackupsChangedEvent, BackupsChangedEvent>("backups-changed"),
+	cloudSyncChanged: makeEvent<CloudSyncChangedEvent_Serialize, CloudSyncChangedEvent_Deserialize>("cloud-sync-changed"),
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
@@ -352,6 +405,19 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**
+ *  The state of an account ([ADR 0044]).
+ * 
+ *  [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+ */
+export type AccountStatus = 
+/**  Paired, with a stored refresh token. */
+"active" | 
+/**  The refresh token was refused: the user must pair again. The outbox keeps filling. */
+"needs_reauth" | 
+/**  The user disconnected. Only tombstones go into the outbox. */
+"disconnected";
+
 /**  The theme the app shows now (`themes_active`). */
 export type ActiveTheme = ActiveTheme_Serialize | ActiveTheme_Deserialize;
 
@@ -586,6 +652,114 @@ export type BackupsRootInfo = {
 	available: boolean,
 };
 
+/**  The account as Settings → Cloud shows it. Never a token. */
+export type CloudStatus = CloudStatus_Serialize | CloudStatus_Deserialize;
+
+/**  The account as Settings → Cloud shows it. Never a token. */
+export type CloudStatus_Deserialize = {
+	/**  `scheme://host[:port]`. */
+	server_url: string,
+	display_name: string,
+	status: AccountStatus,
+	session_sync: SessionSync,
+	/**
+	 *  The address uses plain `http` ([ADR 0003]).
+	 * 
+	 *  [ADR 0003]: ../../../../docs/decisions/0003-plain-http-allowed.md
+	 */
+	plain_http: boolean,
+	/**  Where the refresh token is: `keyring`, `file` (the UI warns), or `None` when there is none. */
+	token_storage?: Storage | null,
+	/**  The outbox rows that wait. */
+	pending_changes: number,
+	last_connected_at?: number | null,
+	last_synced_at?: number | null,
+};
+
+/**  The account as Settings → Cloud shows it. Never a token. */
+export type CloudStatus_Serialize = {
+	/**  `scheme://host[:port]`. */
+	server_url: string,
+	display_name: string,
+	status: AccountStatus,
+	session_sync: SessionSync,
+	/**
+	 *  The address uses plain `http` ([ADR 0003]).
+	 * 
+	 *  [ADR 0003]: ../../../../docs/decisions/0003-plain-http-allowed.md
+	 */
+	plain_http: boolean,
+	/**  Where the refresh token is: `keyring`, `file` (the UI warns), or `None` when there is none. */
+	token_storage: Storage | null,
+	/**  The outbox rows that wait. */
+	pending_changes: number,
+	last_connected_at: number | null,
+	last_synced_at: number | null,
+};
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed ([ADR 0047] § Events and the UI). `status` is `None` when there is no account.
+ *  The UI then calls `cloud_status`.
+ * 
+ *  [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+ */
+export type CloudSyncChanged = CloudSyncChanged_Serialize | CloudSyncChanged_Deserialize;
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed. The UI calls `cloud_status`.
+ */
+export type CloudSyncChangedEvent = CloudSyncChangedEvent_Serialize | CloudSyncChangedEvent_Deserialize;
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed. The UI calls `cloud_status`.
+ */
+export type CloudSyncChangedEvent_Deserialize = CloudSyncChanged_Deserialize;
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed. The UI calls `cloud_status`.
+ */
+export type CloudSyncChangedEvent_Serialize = CloudSyncChanged_Serialize;
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed ([ADR 0047] § Events and the UI). `status` is `None` when there is no account.
+ *  The UI then calls `cloud_status`.
+ * 
+ *  [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+ */
+export type CloudSyncChanged_Deserialize = {
+	status?: AccountStatus | null,
+	/**  The outbox rows that wait. */
+	pending: number,
+	last_synced_at?: number | null,
+	/**  Why the sync worker paused (a version mismatch, for example). Set by the worker. */
+	paused_reason?: string | null,
+	/**  The last error of a sync run, as a code. Set by the worker. */
+	last_error?: string | null,
+};
+
+/**
+ *  `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+ *  sync changed ([ADR 0047] § Events and the UI). `status` is `None` when there is no account.
+ *  The UI then calls `cloud_status`.
+ * 
+ *  [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+ */
+export type CloudSyncChanged_Serialize = {
+	status: AccountStatus | null,
+	/**  The outbox rows that wait. */
+	pending: number,
+	last_synced_at: number | null,
+	/**  Why the sync worker paused (a version mismatch, for example). Set by the worker. */
+	paused_reason: string | null,
+	/**  The last error of a sync run, as a code. Set by the worker. */
+	last_error: string | null,
+};
+
 /**
  *  Whether a theme is light or dark. It sets CSS `color-scheme`, the native window theme, and which
  *  built-in theme fills a document's gaps.
@@ -650,6 +824,55 @@ export type ConfigUpdateOutcome_Serialize = { outcome: "updated"; config: Backup
  *  the policies changed while it was open). Nothing changed.
  */
 { outcome: "declined" };
+
+/**
+ *  The result of `cloud_connect_begin` and `cloud_connect_replace` ([desktop.md § IPC surface]).
+ * 
+ *  [desktop.md § IPC surface]: ../../../../docs/architecture/desktop.md#ipc-surface
+ */
+export type ConnectOutcome = ConnectOutcome_Serialize | ConnectOutcome_Deserialize;
+
+/**
+ *  The result of `cloud_connect_begin` and `cloud_connect_replace` ([desktop.md § IPC surface]).
+ * 
+ *  [desktop.md § IPC surface]: ../../../../docs/architecture/desktop.md#ipc-surface
+ */
+export type ConnectOutcome_Deserialize = 
+/**  Paired: the account is `active`. */
+{ outcome: "connected" } | 
+/**
+ *  The user did not confirm the native dialog (or another dialog was open, or the browser
+ *  open was rate limited), or answered `cloud_connect_replace(false)`. Nothing changed.
+ */
+{ outcome: "declined" } | 
+/**  The user chose Deny in the browser, or a newer `cloud_connect_begin` replaced this one. */
+{ outcome: "cancelled" } | 
+/**
+ *  The new pairing is for another remote user than the stored account. The page asks, naming
+ *  the waiting changes that would be dropped, and answers with `cloud_connect_replace`.
+ */
+{ outcome: "other_user"; pending_changes: number; username: string; display_name?: string | null };
+
+/**
+ *  The result of `cloud_connect_begin` and `cloud_connect_replace` ([desktop.md § IPC surface]).
+ * 
+ *  [desktop.md § IPC surface]: ../../../../docs/architecture/desktop.md#ipc-surface
+ */
+export type ConnectOutcome_Serialize = 
+/**  Paired: the account is `active`. */
+{ outcome: "connected" } | 
+/**
+ *  The user did not confirm the native dialog (or another dialog was open, or the browser
+ *  open was rate limited), or answered `cloud_connect_replace(false)`. Nothing changed.
+ */
+{ outcome: "declined" } | 
+/**  The user chose Deny in the browser, or a newer `cloud_connect_begin` replaced this one. */
+{ outcome: "cancelled" } | 
+/**
+ *  The new pairing is for another remote user than the stored account. The page asks, naming
+ *  the waiting changes that would be dropped, and answers with `cloud_connect_replace`.
+ */
+{ outcome: "other_user"; pending_changes: number; username: string; display_name: string | null };
 
 /**  `core-resync`: events were missed. Reload everything: running sessions, games and settings. */
 export type CoreResync = null;
@@ -1786,6 +2009,14 @@ export type SessionStarted = {
 
 /**  `session-started`: a tracked session reached the minimum length and was written. */
 export type SessionStartedEvent = SessionStarted;
+
+/**
+ *  Whether sessions go into the outbox ([ADR 0047]): the backfill choice **None** and the toggle
+ *  in Settings → Cloud.
+ * 
+ *  [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+ */
+export type SessionSync = "on" | "off";
 
 /**  A row of `game_session`. */
 export type Session_Deserialize = {

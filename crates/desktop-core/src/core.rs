@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::assets::{Assets, ImageStore};
 use crate::backups::Backups;
+use crate::cloud::Cloud;
 use crate::db;
 use crate::db_backup::DbBackups;
 use crate::error::{CoreError, CoreResult};
@@ -148,6 +149,7 @@ struct Inner {
     transfer: Transfer,
     legacy: Legacy,
     backups: Backups,
+    cloud: Cloud,
     /// The tracker, from [`Core::start_tracking`] until [`Core::shutdown`].
     lifecycle: Mutex<Lifecycle>,
     /// The folder of a test database ([`Core::open_temporary`]), removed with the last handle.
@@ -287,6 +289,13 @@ impl Core {
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         let stats = Stats::new(pool.clone(), local_user_id);
+        let cloud = Cloud::new(
+            pool.clone(),
+            local_user_id,
+            events.clone(),
+            secrets.clone(),
+            crate::cloud::service::Timing::default(),
+        );
         let transfer = Transfer::new(
             pool.clone(),
             local_user_id,
@@ -330,6 +339,7 @@ impl Core {
                 transfer,
                 legacy,
                 backups,
+                cloud,
                 lifecycle: Mutex::default(),
                 _temporary: temporary,
             }),
@@ -420,6 +430,14 @@ impl Core {
     #[must_use]
     pub fn backups(&self) -> &Backups {
         &self.inner.backups
+    }
+
+    /// The cloud account: connecting, Disconnect, Forget server, the tokens ([ADR 0044]).
+    ///
+    /// [ADR 0044]: ../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+    #[must_use]
+    pub fn cloud(&self) -> &Cloud {
+        &self.inner.cloud
     }
 
     /// The database pool, for tests that check rows directly. Services get their own pool clone in

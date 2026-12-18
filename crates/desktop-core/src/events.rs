@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::cloud::AccountStatus;
 use crate::ids::{GameId, SessionId, ThemeProfileId};
 use crate::model::Timestamp;
 use crate::themes::{ColorScheme, ThemeMode};
@@ -98,6 +99,23 @@ pub struct BackupProgress {
     pub finished: bool,
 }
 
+/// `cloud-sync-changed`: the cloud account's status, the number of waiting changes or the last
+/// sync changed ([ADR 0047] § Events and the UI). `status` is `None` when there is no account.
+/// The UI then calls `cloud_status`.
+///
+/// [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CloudSyncChanged {
+    pub status: Option<AccountStatus>,
+    /// The outbox rows that wait.
+    pub pending: u32,
+    pub last_synced_at: Option<Timestamp>,
+    /// Why the sync worker paused (a version mismatch, for example). Set by the worker.
+    pub paused_reason: Option<String>,
+    /// The last error of a sync run, as a code. Set by the worker.
+    pub last_error: Option<String>,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -111,6 +129,7 @@ pub enum CoreEvent {
     AssetsChanged(AssetsChanged),
     BackupsChanged(BackupsChanged),
     BackupProgress(BackupProgress),
+    CloudSyncChanged(CloudSyncChanged),
 }
 
 impl CoreEvent {
@@ -126,6 +145,7 @@ impl CoreEvent {
             Self::AssetsChanged(_) => "assets-changed",
             Self::BackupsChanged(_) => "backups-changed",
             Self::BackupProgress(_) => "backup-progress",
+            Self::CloudSyncChanged(_) => "cloud-sync-changed",
         }
     }
 }
@@ -175,6 +195,12 @@ impl From<BackupsChanged> for CoreEvent {
 impl From<BackupProgress> for CoreEvent {
     fn from(payload: BackupProgress) -> Self {
         Self::BackupProgress(payload)
+    }
+}
+
+impl From<CloudSyncChanged> for CoreEvent {
+    fn from(payload: CloudSyncChanged) -> Self {
+        Self::CloudSyncChanged(payload)
     }
 }
 
@@ -316,6 +342,28 @@ mod tests {
         assert_eq!(json["event"], event.name());
         assert_eq!(json["payload"]["operation"], "gc");
         assert_eq!(json["payload"]["game_id"], serde_json::Value::Null);
+        let event = CoreEvent::from(CloudSyncChanged {
+            status: Some(AccountStatus::NeedsReauth),
+            pending: 3,
+            last_synced_at: None,
+            paused_reason: None,
+            last_error: None,
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "cloud-sync-changed",
+                "payload": {
+                    "status": "needs_reauth",
+                    "pending": 3,
+                    "last_synced_at": null,
+                    "paused_reason": null,
+                    "last_error": null,
+                },
+            })
+        );
+        assert_eq!(json["event"], event.name());
     }
 
     #[tokio::test]

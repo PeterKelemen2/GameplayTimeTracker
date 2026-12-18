@@ -164,6 +164,27 @@ pub async fn update_pairing(
     Ok(updated > 0)
 }
 
+/// Moves the account to a new address (**Change address**, [ADR 0044]). Returns `false` if there
+/// is no such account.
+///
+/// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+pub async fn set_server_url(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    server_url: &str,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let updated =
+        sqlx::query("UPDATE cloud_accounts SET server_url = ?2, updated_at = ?3 WHERE id = ?1")
+            .bind(id)
+            .bind(server_url)
+            .bind(now)
+            .execute(conn)
+            .await?
+            .rows_affected();
+    Ok(updated > 0)
+}
+
 /// One account, or `None`.
 pub async fn get(
     conn: &mut SqliteConnection,

@@ -310,12 +310,18 @@ async fn replace_writes_tombstones_for_the_sessions_it_drops() {
         session(12, 2, NOW - HOUR, NOW - HOUR / 2),
     );
     imported(&core, &file, ImportMode::Replace).await;
+    // The games the import writes are resolved in its transaction; its sessions are not queued.
+    let resolve = |n: u128| (OutboxKind::GameResolve, Uuid::from_u128(n));
     assert_eq!(
         outbox_rows(&core).await,
-        vec![(OutboxKind::SessionDelete, dropped.as_uuid())]
+        vec![
+            resolve(1),
+            resolve(2),
+            (OutboxKind::SessionDelete, dropped.as_uuid())
+        ]
     );
 
-    // A merge deletes nothing and queues nothing.
+    // A merge deletes nothing; its new game is resolved, its session is not queued.
     let mut more = base();
     push(&mut more, "games", game(3, "Inside"));
     push(
@@ -326,6 +332,11 @@ async fn replace_writes_tombstones_for_the_sessions_it_drops() {
     imported(&core, &more, ImportMode::Merge).await;
     assert_eq!(
         outbox_rows(&core).await,
-        vec![(OutboxKind::SessionDelete, dropped.as_uuid())]
+        vec![
+            resolve(1),
+            resolve(2),
+            resolve(3),
+            (OutboxKind::SessionDelete, dropped.as_uuid())
+        ]
     );
 }

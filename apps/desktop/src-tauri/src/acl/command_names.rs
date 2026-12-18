@@ -76,4 +76,10 @@ pub const COMMANDS: &[&str] = &[
     "backups_restore",
     "links_open",
     "updates_check",
+    "cloud_status",
+    "cloud_connect_begin",
+    "cloud_connect_replace",
+    "cloud_disconnect",
+    "cloud_forget",
+    "cloud_account_change_url",
 ];

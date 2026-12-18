@@ -464,25 +464,7 @@ impl desktop_core::backups::BackupConfirmer for NativeBackupConfirmer {
         let Some(_slot) = crate::picker::begin() else {
             return Confirmation::Declined;
         };
-        let approve = request.approve.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.window
-            .dialog()
-            .message(shown_import_text(&request.message))
-            .title(shown_import_text(&request.title))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                request.approve.clone(),
-                request.cancel.clone(),
-            ))
-            .parent(&self.window)
-            .show_with_result(move |result| {
-                let _ = tx.send(result);
-            });
-        match rx.await {
-            Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
-            _ => Confirmation::Declined,
-        }
+        show_core_confirmation(&self.window, request).await
     }
 }
 
@@ -510,24 +492,35 @@ impl<'a> NativeSlotBackupConfirmer<'a> {
 
 impl desktop_core::backups::BackupConfirmer for NativeSlotBackupConfirmer<'_> {
     async fn confirm(&self, request: &desktop_core::backups::BackupConfirmRequest) -> Confirmation {
-        let approve = request.approve.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.window
-            .dialog()
-            .message(shown_import_text(&request.message))
-            .title(shown_import_text(&request.title))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                request.approve.clone(),
-                request.cancel.clone(),
-            ))
-            .parent(&self.window)
-            .show_with_result(move |result| {
-                let _ = tx.send(result);
-            });
-        match rx.await {
-            Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
-            _ => Confirmation::Declined,
-        }
+        show_core_confirmation(&self.window, request).await
+    }
+}
+
+/// Shows a confirmation whose text the core wrote (a backup operation, a purge, the cloud connect)
+/// in a native dialog over `window`, and waits for it on a channel, so that neither the async
+/// runtime nor the event loop is blocked. Only the button with the core's approve label
+/// approves. The caller holds the one native-dialog slot.
+pub(crate) async fn show_core_confirmation(
+    window: &WebviewWindow<Wry>,
+    request: &desktop_core::backups::BackupConfirmRequest,
+) -> Confirmation {
+    let approve = request.approve.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .message(shown_import_text(&request.message))
+        .title(shown_import_text(&request.title))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            request.approve.clone(),
+            request.cancel.clone(),
+        ))
+        .parent(window)
+        .show_with_result(move |result| {
+            let _ = tx.send(result);
+        });
+    match rx.await {
+        Ok(MessageDialogResult::Custom(label)) if label == approve => Confirmation::Approved,
+        _ => Confirmation::Declined,
     }
 }

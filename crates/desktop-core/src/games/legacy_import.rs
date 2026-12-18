@@ -59,5 +59,7 @@ pub(crate) async fn insert(
     if let Some(exe_name) = game.exe_name {
         matchers::insert(conn, id, MatcherKind::ExeName, exe_name).await?;
     }
+    // The server learns of the game in the import's transaction (ADR 0045, ADR 0047).
+    crate::cloud::outbox::game_needs_resolve(conn, id, now).await?;
     Ok(id)
 }

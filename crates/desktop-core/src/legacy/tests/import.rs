@@ -565,3 +565,21 @@ async fn a_session_may_end_at_now_but_not_after_it() {
     assert_eq!(game_row(&core, later.id).await.0, 2 * 3600);
     assert_totals(&core, &summary).await;
 }
+
+#[tokio::test]
+async fn imported_games_are_resolved_for_an_account_that_takes_changes() {
+    use crate::cloud::{AccountStatus, OutboxKind, SessionSync};
+    use crate::db::testing::{insert_cloud_account, outbox_rows};
+
+    let core = core().await;
+    insert_cloud_account(&core, AccountStatus::Active, SessionSync::On).await;
+    let summary = import(&core, &case("ordinary"), Platform::Windows).await;
+    let mut expected: Vec<(OutboxKind, Uuid)> = summary
+        .games
+        .iter()
+        .map(|g| (OutboxKind::GameResolve, g.id.as_uuid()))
+        .collect();
+    expected.sort_by_key(|(kind, id)| (kind.as_str(), *id));
+    // The games, in the import's transaction; the imported sessions are not queued.
+    assert_eq!(outbox_rows(&core).await, expected);
+}

@@ -26,10 +26,16 @@
 //! [`updates_check`] checks for a new version, and installs it only after the user approves in a
 //! native dialog ([ADR 0034]).
 //!
+//! The cloud commands ([ADR 0044]) take no token and return none: [`cloud_status`] says where the
+//! refresh token is stored, never what it is. [`cloud_connect_begin`] takes only the text the user
+//! typed; Rust normalizes it, asks in a native dialog that names the server, and builds and opens
+//! the authorize address itself.
+//!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 //! [ADR 0033]: ../../../../docs/decisions/0033-external-links-through-fixed-link-ids.md
 //! [ADR 0034]: ../../../../docs/decisions/0034-installers-updater-and-release-workflow.md
+//! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //!
 //! A new command needs three changes: the function here, its entry in [`collect`], and its name in
 //! `command_names.rs`, which build.rs turns into a permission that capabilities/main.json grants.
@@ -43,6 +49,7 @@ use desktop_core::backups::{
     RestorePreview, RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome,
     SnapshotFile,
 };
+use desktop_core::cloud::{CloudStatus, ConnectOutcome};
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
     DeletedGame, GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher,
@@ -138,6 +145,12 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_restore,
         links_open,
         updates_check,
+        cloud_status,
+        cloud_connect_begin,
+        cloud_connect_replace,
+        cloud_disconnect,
+        cloud_forget,
+        cloud_account_change_url,
     ]
 }
 
@@ -953,6 +966,84 @@ pub(crate) async fn links_open(app: AppHandle<Wry>, link: LinkId) -> IpcResult<b
 #[tauri::command]
 pub(crate) async fn updates_check(app: AppHandle<Wry>) -> IpcResult<UpdateCheckOutcome> {
     crate::updater::check_now(&app).await
+}
+
+/// The cloud account (`null` when there is none): the server address, the display name, the
+/// status, session sync, where the refresh token is stored (`keyring`, or `file` with a warning),
+/// and the number of waiting changes ([ADR 0044]). Never a token.
+///
+/// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+#[tauri::command]
+pub(crate) async fn cloud_status(core: State<'_, Core>) -> IpcResult<Option<CloudStatus>> {
+    ipc(core.cloud().status().await)
+}
+
+/// Connects to the server at the address the user typed ([ADR 0044]). Rust normalizes the
+/// address, checks `server-info`, asks in a native dialog that names the server (with the
+/// plain-HTTP warning for `http`), opens the server's sign-in page in the browser, waits for the
+/// loopback callback and exchanges the code. Returns `connected`, `declined` (the dialog was not
+/// confirmed, another native dialog was open, or the browser open was rate limited), `cancelled`
+/// (Deny in the browser, or a newer `cloud_connect_begin`), or `other_user` with the number of
+/// waiting changes when the pairing is for another remote user (answer with
+/// `cloud_connect_replace`). An empty `device_name` means the host name.
+///
+/// Fails with `cloud.url_invalid`, `cloud.scheme_downgrade`, `cloud.account_exists`,
+/// `cloud.unreachable`, `cloud.bad_response`, `cloud.server_too_old`, `cloud.server_too_new`,
+/// `cloud.desktop_too_old`, `cloud.server_not_set_up`, `cloud.open_failed`,
+/// `cloud.pairing_timeout`, `cloud.pairing_failed`, `validation.invalid` (`device_name`), or a
+/// `secrets.*` code when the token cannot be stored.
+///
+/// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+#[tauri::command]
+pub(crate) async fn cloud_connect_begin(
+    app: AppHandle<Wry>,
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    url: String,
+    device_name: String,
+) -> IpcResult<ConnectOutcome> {
+    // The one native-dialog slot, before any request: busy means nothing happens.
+    let Some(slot) = crate::picker::begin() else {
+        return Ok(ConnectOutcome::Declined);
+    };
+    let ui = crate::cloud::NativeConnectUi::new(app, window, slot);
+    ipc(core.cloud().connect_begin(&url, &device_name, &ui).await)
+}
+
+/// Answers `other_user`: with `true` the old account goes, with its mappings and waiting
+/// changes, and the new pairing is stored (`connected`); with `false` the new device is revoked
+/// and nothing changes (`declined`). `cloud.no_pending_pairing` when nothing waits.
+#[tauri::command]
+pub(crate) async fn cloud_connect_replace(
+    core: State<'_, Core>,
+    confirm: bool,
+) -> IpcResult<ConnectOutcome> {
+    ipc(core.cloud().connect_replace(confirm).await)
+}
+
+/// Disconnect: revokes this device on the server (best effort, 10 s), deletes the stored token and
+/// sets `disconnected`. The mappings and the waiting changes stay. `cloud.no_account`.
+#[tauri::command]
+pub(crate) async fn cloud_disconnect(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.cloud().disconnect().await)
+}
+
+/// Forget server: only while disconnected or `needs_reauth`. Deletes the account with its
+/// mappings and waiting changes. `cloud.no_account`, `cloud.account_active`.
+#[tauri::command]
+pub(crate) async fn cloud_forget(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.cloud().forget().await)
+}
+
+/// Change address: moves the account to a new `https` address once that address answers
+/// `server-info` and names this device in `GET /api/v1/devices/me` ([ADR 0044] § The scheme pin).
+/// `cloud.https_required`, `cloud.url_invalid`, `cloud.not_connected`, `cloud.device_mismatch`,
+/// and the `server-info` codes.
+///
+/// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+#[tauri::command]
+pub(crate) async fn cloud_account_change_url(core: State<'_, Core>, url: String) -> IpcResult<()> {
+    ipc(core.cloud().change_url(&url).await)
 }
 
 #[cfg(test)]

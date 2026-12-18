@@ -98,6 +98,124 @@ impl LaunchFailure {
     }
 }
 
+/// Why a cloud call failed ([ADR 0044], [ADR 0047]). The second part of a `cloud.*` code. The
+/// message is a fixed text: never a token, and never the server's own words.
+///
+/// [ADR 0044]: ../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+/// [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CloudFailure {
+    /// The text is no server address that the desktop accepts: a scheme other than `http` or
+    /// `https`, user info, a query, a fragment, a path, or too long.
+    UrlInvalid,
+    /// `cloud_account_change_url` takes only an `https` address.
+    HttpsRequired,
+    /// The account was paired over `https`; the same host over `http` is refused.
+    SchemeDowngrade,
+    /// The server did not answer: DNS, TCP, TLS, or a timeout.
+    Unreachable,
+    /// The server answered with something that is not the GTT API: a redirect, an unexpected
+    /// status, a body that is too large or not the expected JSON.
+    BadResponse,
+    /// The server answered with an error code that this call does not expect. `details` hold
+    /// `status` and the server's `code`.
+    ServerError,
+    /// The server speaks an older sync API (`api_version` below the desktop's).
+    ServerTooOld,
+    /// The server speaks a newer sync API.
+    ServerTooNew,
+    /// The server needs a newer desktop (`min_desktop_version`).
+    DesktopTooOld,
+    /// The server has no admin yet (`setup_required`). `details` hold `registration_mode`.
+    ServerNotSetUp,
+    /// Nobody finished the pairing in the browser within 10 minutes.
+    PairingTimeout,
+    /// The server refused the code, or the loopback listener gave up.
+    PairingFailed,
+    /// The system could not open the browser.
+    OpenFailed,
+    /// There is no cloud account.
+    NoAccount,
+    /// The account must be disconnected, or need a new pairing, for this (Forget server).
+    AccountActive,
+    /// The account is not connected (`active`) for this call.
+    NotConnected,
+    /// The server refused the stored token: pair again.
+    NeedsReauth,
+    /// The new address answered for another device (Change address).
+    DeviceMismatch,
+    /// `cloud_connect_replace` with no pairing that waits for the answer.
+    NoPendingPairing,
+}
+
+impl CloudFailure {
+    /// The name used in error codes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UrlInvalid => "url_invalid",
+            Self::HttpsRequired => "https_required",
+            Self::SchemeDowngrade => "scheme_downgrade",
+            Self::Unreachable => "unreachable",
+            Self::BadResponse => "bad_response",
+            Self::ServerError => "server_error",
+            Self::ServerTooOld => "server_too_old",
+            Self::ServerTooNew => "server_too_new",
+            Self::DesktopTooOld => "desktop_too_old",
+            Self::ServerNotSetUp => "server_not_set_up",
+            Self::PairingTimeout => "pairing_timeout",
+            Self::PairingFailed => "pairing_failed",
+            Self::OpenFailed => "open_failed",
+            Self::NoAccount => "no_account",
+            Self::AccountActive => "account_active",
+            Self::NotConnected => "not_connected",
+            Self::NeedsReauth => "needs_reauth",
+            Self::DeviceMismatch => "device_mismatch",
+            Self::NoPendingPairing => "no_pending_pairing",
+        }
+    }
+
+    /// The text for the user.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::UrlInvalid => {
+                "Enter the server address as https://host or https://host:port, with no path, \
+                 query or user name"
+            }
+            Self::HttpsRequired => "The new address must start with https://",
+            Self::SchemeDowngrade => {
+                "This PC connected to the server over HTTPS. It does not connect to it over plain \
+                 HTTP"
+            }
+            Self::Unreachable => "The server did not answer. Check the address and the network",
+            Self::BadResponse => "The address did not answer as a Gameplay Time Tracker server",
+            Self::ServerError => "The server refused the request",
+            Self::ServerTooOld => {
+                "The server is too old for this version of the app. Update the server"
+            }
+            Self::ServerTooNew => {
+                "The server is newer than this version of the app. Update the app"
+            }
+            Self::DesktopTooOld => "The server needs a newer version of the app. Update the app",
+            Self::ServerNotSetUp => {
+                "The server has no admin account yet. Open it in a web browser to set it up"
+            }
+            Self::PairingTimeout => "The sign-in in the browser was not finished within 10 minutes",
+            Self::PairingFailed => "The server did not accept the sign-in. Try again",
+            Self::OpenFailed => "The system could not open the page in a web browser",
+            Self::NoAccount => "This PC is not connected to a server",
+            Self::AccountActive => "Disconnect from the server first",
+            Self::NotConnected => "This PC is not connected to the server right now",
+            Self::NeedsReauth => "The server signed this PC out. Connect again",
+            Self::DeviceMismatch => {
+                "The new address belongs to another server, or the server does not know this PC"
+            }
+            Self::NoPendingPairing => "No connection waits for an answer",
+        }
+    }
+}
+
 /// An error from the desktop core.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -159,6 +277,14 @@ pub enum CoreError {
     /// [ADR 0044]: ../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
     #[error("This PC is already connected to a server. Forget that server first")]
     CloudAccountExists,
+
+    /// A cloud call failed ([`CloudFailure`]). `details` hold codes and numbers only, never a
+    /// token or an address.
+    #[error("{}", failure.message())]
+    Cloud {
+        failure: CloudFailure,
+        details: Option<serde_json::Value>,
+    },
 
     /// The launcher could not start a game. `details` names the launch config
     /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
@@ -291,6 +417,15 @@ pub enum CoreError {
     },
 }
 
+impl From<CloudFailure> for CoreError {
+    fn from(failure: CloudFailure) -> Self {
+        Self::Cloud {
+            failure,
+            details: None,
+        }
+    }
+}
+
 impl From<sgdb::SgdbError> for CoreError {
     fn from(error: sgdb::SgdbError) -> Self {
         Self::Sgdb(error)
@@ -344,6 +479,7 @@ impl CoreError {
             Self::SessionRunning { .. } => "session.running".to_owned(),
             Self::GameNotDeleted { .. } => "game.not_deleted".to_owned(),
             Self::CloudAccountExists => "cloud.account_exists".to_owned(),
+            Self::Cloud { failure, .. } => format!("cloud.{}", failure.as_str()),
             Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
             Self::ReadOnly { entity, .. } => format!("{}.read_only", entity.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
@@ -447,7 +583,7 @@ impl CoreError {
                 retry_after: Some(after),
             }) => Some(serde_json::json!({ "retry_after_secs": after.as_secs() })),
             Self::Legacy { failure } => failure.details(),
-            Self::Backup { details, .. } => details.clone(),
+            Self::Backup { details, .. } | Self::Cloud { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -763,6 +899,29 @@ mod tests {
             ),
             (BackupFailure::RootRejected, "backups.root_rejected"),
             (BackupFailure::MoveFailed, "backups.move_failed"),
+        ] {
+            cases.push((CoreError::from(failure), code));
+        }
+        for (failure, code) in [
+            (CloudFailure::UrlInvalid, "cloud.url_invalid"),
+            (CloudFailure::HttpsRequired, "cloud.https_required"),
+            (CloudFailure::SchemeDowngrade, "cloud.scheme_downgrade"),
+            (CloudFailure::Unreachable, "cloud.unreachable"),
+            (CloudFailure::BadResponse, "cloud.bad_response"),
+            (CloudFailure::ServerError, "cloud.server_error"),
+            (CloudFailure::ServerTooOld, "cloud.server_too_old"),
+            (CloudFailure::ServerTooNew, "cloud.server_too_new"),
+            (CloudFailure::DesktopTooOld, "cloud.desktop_too_old"),
+            (CloudFailure::ServerNotSetUp, "cloud.server_not_set_up"),
+            (CloudFailure::PairingTimeout, "cloud.pairing_timeout"),
+            (CloudFailure::PairingFailed, "cloud.pairing_failed"),
+            (CloudFailure::OpenFailed, "cloud.open_failed"),
+            (CloudFailure::NoAccount, "cloud.no_account"),
+            (CloudFailure::AccountActive, "cloud.account_active"),
+            (CloudFailure::NotConnected, "cloud.not_connected"),
+            (CloudFailure::NeedsReauth, "cloud.needs_reauth"),
+            (CloudFailure::DeviceMismatch, "cloud.device_mismatch"),
+            (CloudFailure::NoPendingPairing, "cloud.no_pending_pairing"),
         ] {
             cases.push((CoreError::from(failure), code));
         }

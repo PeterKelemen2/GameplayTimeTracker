@@ -161,6 +161,10 @@ pub(crate) async fn apply(
         .bind(game.updated_at)
         .execute(&mut *conn)
         .await?;
+        // The server learns of a new game in the import's transaction (ADR 0045, ADR 0047).
+        if !game.is_deleted {
+            crate::cloud::outbox::game_needs_resolve(conn, game.id, now).await?;
+        }
     }
     for game in &plan.game_updates {
         sqlx::query(
@@ -267,8 +271,8 @@ pub(crate) async fn apply(
 
     // A replace deletes every session. The ones that the file does not bring back (by ID) are
     // gone: their tombstones go into the sync outbox in this transaction (ADR 0047). An import
-    // writes no `session.upsert` or `game.resolve`: **Upload all history** and connecting again
-    // cover imported data.
+    // writes no `session.upsert`: **Upload all history** covers imported sessions. New games got
+    // their `game.resolve` above.
     let kept: HashSet<SessionId> = plan.session_inserts.iter().map(|s| s.id).collect();
     let gone: Vec<SessionId> = replaced_sessions
         .into_iter()

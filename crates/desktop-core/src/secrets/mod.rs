@@ -1,5 +1,5 @@
-//! Secrets: the SteamGridDB API key, and later the cloud refresh tokens (docs/architecture/desktop.md
-//! § Settings).
+//! Secrets: the SteamGridDB API key and the cloud refresh token of each account
+//! (docs/architecture/desktop.md § Settings, [ADR 0044]).
 //!
 //! Secrets never go into the settings tables, the log, an export or an error message, and they
 //! never cross IPC towards the webview. The UI can store a key ([`Secrets::set_sgdb_api_key`]),
@@ -22,11 +22,14 @@
 //! answers, and then removes it from the file. Removing a key deletes it from both.
 //!
 //! The service serialises its calls: they run one at a time on the blocking thread pool.
+//!
+//! [ADR 0044]: ../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 
 mod credential;
 #[cfg(unix)]
 pub(crate) mod file;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,8 +37,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(test)]
+pub(crate) use self::credential::MemoryMode;
 use self::credential::{CredentialStore, MemoryStore, OsKeyring, StoreError};
 use crate::error::{CoreError, CoreResult};
+use crate::ids::CloudAccountId;
 
 #[cfg(not(unix))]
 use self::no_file as file;
@@ -43,20 +49,28 @@ use self::no_file as file;
 /// The longest SGDB API key that is accepted. SGDB keys have 32 characters.
 pub const SGDB_KEY_MAX_LEN: usize = 128;
 
+/// The longest cloud refresh token that is stored: `<session_id>.<secret>` is far shorter.
+pub const CLOUD_TOKEN_MAX_LEN: usize = 512;
+
 /// The name of a secret: one entry in the credential store or the fallback file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SecretName {
     /// The user's own SteamGridDB API key.
     SgdbApiKey,
+    /// The refresh token of a cloud account ([ADR 0044]): `cloud_refresh.<cloud_account_id>`.
+    ///
+    /// [ADR 0044]: ../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+    CloudRefresh(CloudAccountId),
 }
 
 impl SecretName {
     /// The entry name in the stores.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> Cow<'static, str> {
         match self {
-            Self::SgdbApiKey => "sgdb_api_key",
+            Self::SgdbApiKey => Cow::Borrowed("sgdb_api_key"),
+            Self::CloudRefresh(account) => Cow::Owned(format!("cloud_refresh.{account}")),
         }
     }
 
@@ -64,8 +78,31 @@ impl SecretName {
     fn check(self, value: &str) -> Result<(), &'static str> {
         match self {
             Self::SgdbApiKey => check_sgdb_key(value),
+            Self::CloudRefresh(_) => check_cloud_token(value),
         }
     }
+}
+
+impl fmt::Display for SecretName {
+    /// The entry name: a name, never a value.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.as_str())
+    }
+}
+
+/// The rule for a stored cloud token: 1 to [`CLOUD_TOKEN_MAX_LEN`] characters of the base64url
+/// alphabet and `.` (`<session_id>.<secret>`, ADR 0038), plus `~` for tokens of a later format.
+fn check_cloud_token(token: &str) -> Result<(), &'static str> {
+    if token.is_empty() || token.len() > CLOUD_TOKEN_MAX_LEN {
+        return Err("The token has a wrong length");
+    }
+    if !token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+    {
+        return Err("The token has a character that a token never has");
+    }
+    Ok(())
 }
 
 /// The rule for an SGDB API key, after trimming: 1 to [`SGDB_KEY_MAX_LEN`] ASCII letters and
@@ -98,6 +135,17 @@ impl SecretKey {
         let key = input.trim();
         check_sgdb_key(key).map_err(|message| CoreError::invalid_field("key", message))?;
         Ok(Self(Zeroizing::new(key.to_owned())))
+    }
+
+    /// A cloud token from the server, to be stored as [`SecretName::CloudRefresh`].
+    ///
+    /// # Errors
+    ///
+    /// `cloud.bad_response` if it breaks the rule of a stored token. The error never holds it.
+    pub(crate) fn cloud_token(token: &str) -> CoreResult<Self> {
+        check_cloud_token(token)
+            .map_err(|_| CoreError::from(crate::error::CloudFailure::BadResponse))?;
+        Ok(Self(Zeroizing::new(token.to_owned())))
     }
 
     /// A value read from a store, if it passes the rule of `name`. The value is zeroed either way.
@@ -205,6 +253,13 @@ impl Secrets {
         Self::with_store(Arc::new(MemoryStore::default()), None)
     }
 
+    /// A credential store in memory in `mode`, with the fallback file at `fallback_file`, for
+    /// tests of where a secret goes.
+    #[cfg(test)]
+    pub(crate) fn in_memory_with(mode: MemoryMode, fallback_file: Option<PathBuf>) -> Self {
+        Self::with_store(Arc::new(MemoryStore::with_mode(mode)), fallback_file)
+    }
+
     fn with_store(store: Arc<dyn CredentialStore>, fallback_file: Option<PathBuf>) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -294,7 +349,7 @@ impl Secrets {
     /// - `internal.io` if the fallback file cannot be written
     pub async fn set(&self, name: SecretName, key: SecretKey) -> CoreResult<SecretStatus> {
         let storage = self.run(move |inner| inner.set(name, &key)).await?;
-        tracing::info!(secret = name.as_str(), ?storage, "secret saved");
+        tracing::info!(secret = %name, ?storage, "secret saved");
         Ok(SecretStatus::stored(storage))
     }
 
@@ -307,7 +362,7 @@ impl Secrets {
     /// - `internal.io` if the fallback file cannot be deleted or rewritten
     pub async fn clear(&self, name: SecretName) -> CoreResult<()> {
         self.run(move |inner| inner.clear(name)).await?;
-        tracing::info!(secret = name.as_str(), "secret removed");
+        tracing::info!(secret = %name, "secret removed");
         Ok(())
     }
 
@@ -393,7 +448,7 @@ impl Inner {
 /// Bytes from the credential store as a key of `name`. They are zeroed either way.
 fn decode(name: SecretName, bytes: Zeroizing<Vec<u8>>) -> CoreResult<SecretKey> {
     let invalid = || CoreError::SecretStore {
-        detail: format!("the stored `{}` is not a valid key", name.as_str()),
+        detail: format!("the stored `{name}` is not a valid key"),
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
     SecretKey::from_stored(name, Zeroizing::new(text.to_owned())).ok_or_else(invalid)

@@ -149,7 +149,7 @@ async fn a_new_game_is_resolved_for_an_account_that_takes_changes() {
 }
 
 #[tokio::test]
-async fn an_sgdb_id_change_resolves_a_mapped_game_only() {
+async fn an_sgdb_id_change_resolves_mapped_and_unmapped_games() {
     let core = core().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let mapped = add_game(&core, &dir, "Mapped").await;
@@ -158,11 +158,13 @@ async fn an_sgdb_id_change_resolves_a_mapped_game_only() {
     map(&core, account, mapped.id).await;
     let assets = core.assets();
 
+    // An unmapped game that waited for a decision gets a new chance with the new ID.
     assets
         .set_sgdb_id(unmapped.id, Some(11))
         .await
         .expect("set unmapped");
-    assert!(outbox_rows(&core).await.is_empty());
+    assert_eq!(outbox_rows(&core).await, vec![resolve(unmapped.id)]);
+    clear_outbox(&core).await;
 
     assets.set_sgdb_id(mapped.id, Some(42)).await.expect("set");
     assert_eq!(outbox_rows(&core).await, vec![resolve(mapped.id)]);

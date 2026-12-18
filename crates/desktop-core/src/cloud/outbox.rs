@@ -9,8 +9,10 @@
 //! | a tracked session ends (also crash recovery)  | `session.upsert` | `active` or `needs_reauth`, `session_sync = 'on'` |
 //! | a manual session is added                     | `session.upsert` | as above                                     |
 //! | a session is deleted (also by a purge or a replace import) | `session.delete` | every account, any status and `session_sync` |
-//! | a game is created or restored                 | `game.resolve`   | `active` or `needs_reauth`                   |
-//! | the `sgdb_id` of a mapped game changes        | `game.resolve`   | `active` or `needs_reauth`, mapped for the account |
+//! | a game is created or restored (also by an import) | `game.resolve` | `active` or `needs_reauth`              |
+//! | the `sgdb_id` of a game changes               | `game.resolve`   | `active` or `needs_reauth`                   |
+//! | the first pairing with a server               | `game.resolve`   | that account: every game that is not deleted |
+//! | a new pairing with the same server            | `game.resolve`   | that account: every game not deleted and not mapped |
 //!
 //! Running sessions never go in. A session of a soft-deleted game does: it waits until the game is
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
@@ -334,9 +336,9 @@ pub(crate) async fn game_needs_resolve(
     Ok(())
 }
 
-/// The game's `sgdb_id` changed: `game.resolve` for every account that takes changes and has the
-/// game mapped, so the server remaps it ([ADR 0045]). An unmapped game is resolved on connect, or
-/// mapped through the Identify game dialog.
+/// The game's `sgdb_id` changed: `game.resolve` for every account that takes changes, mapped or
+/// not ([ADR 0045]). A mapped game is remapped by the server; an unmapped game that waited for a
+/// decision gets a new chance with the new ID.
 ///
 /// [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
 pub(crate) async fn game_sgdb_id_changed(
@@ -344,19 +346,33 @@ pub(crate) async fn game_sgdb_id_changed(
     game: GameId,
     now: Timestamp,
 ) -> CoreResult<()> {
-    let accounts: Vec<CloudAccountId> = sqlx::query_scalar(
-        "SELECT a.id FROM cloud_accounts AS a
-         JOIN game_cloud_mapping AS m ON m.cloud_account_id = a.id AND m.game_id = ?1
-         WHERE a.status IN ('active', 'needs_reauth')
-         ORDER BY a.created_at, a.id",
+    game_needs_resolve(conn, game, now).await
+}
+
+/// A pairing: `game.resolve` for the account and every game that is not deleted, or with
+/// `unmapped_only` (a new pairing with the same server, whose mappings stay) every such game
+/// that the account has not mapped. Returns how many rows were queued.
+pub(crate) async fn games_on_pairing(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    unmapped_only: bool,
+    now: Timestamp,
+) -> CoreResult<usize> {
+    let games: Vec<GameId> = sqlx::query_scalar(
+        "SELECT g.id FROM game AS g
+         WHERE g.is_deleted = 0
+           AND (?2 = 0 OR NOT EXISTS (SELECT 1 FROM game_cloud_mapping AS m
+                                      WHERE m.cloud_account_id = ?1 AND m.game_id = g.id))
+         ORDER BY g.created_at, g.id",
     )
-    .bind(game)
+    .bind(account)
+    .bind(unmapped_only)
     .fetch_all(&mut *conn)
     .await?;
-    for account in accounts {
+    for game in &games {
         enqueue(conn, account, OutboxKind::GameResolve, game.as_uuid(), now).await?;
     }
-    Ok(())
+    Ok(games.len())
 }
 
 /// A game purged: its pending `game.resolve` rows go. Its mappings go by cascade, and its
