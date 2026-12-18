@@ -45,8 +45,8 @@ use desktop_core::backups::{
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
-    GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher, MatcherPatch,
-    NewLaunchConfig, NewMatcher, Relocated,
+    DeletedGame, GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher,
+    MatcherPatch, NewLaunchConfig, NewMatcher, PurgeOutcome, Relocated,
 };
 use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, SnapshotId, ThemeProfileId};
 use desktop_core::launcher::LaunchOutcome;
@@ -78,6 +78,9 @@ pub(crate) fn collect() -> Commands<Wry> {
         games_add_via_picker,
         games_update,
         games_delete,
+        games_list_deleted,
+        games_restore,
+        games_purge_via_dialog,
         launch_configs_list,
         launch_configs_create,
         launch_configs_update,
@@ -184,6 +187,34 @@ pub(crate) async fn games_update(
 #[tauri::command]
 pub(crate) async fn games_delete(core: State<'_, Core>, id: GameId) -> IpcResult<()> {
     ipc(core.games().delete(id).await)
+}
+
+/// The soft-deleted games, with their session count, total time and snapshot count (ADR 0050).
+#[tauri::command]
+pub(crate) async fn games_list_deleted(core: State<'_, Core>) -> IpcResult<Vec<DeletedGame>> {
+    ipc(core.games().list_deleted().await)
+}
+
+/// Undeletes a game and returns it (ADR 0050). `game.not_deleted` for a game that is not deleted,
+/// `game.conflict` (naming the other game) when an active game has its SGDB ID or program.
+#[tauri::command]
+pub(crate) async fn games_restore(core: State<'_, Core>, id: GameId) -> IpcResult<GameDetail> {
+    ipc(core.games().restore(id).await)
+}
+
+/// Purges a deleted game after a native confirmation that Rust shows, with the game, its session
+/// count and its snapshot count (ADR 0050). Returns `declined` when the user does not confirm or
+/// another native dialog is open: then nothing changed. The page cannot answer the dialog.
+/// `game.not_deleted` for a game that is not deleted.
+#[tauri::command]
+pub(crate) async fn games_purge_via_dialog(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    id: GameId,
+) -> IpcResult<PurgeOutcome> {
+    // The confirmer takes the one native-dialog slot while the dialog is open.
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.games().purge(id, &confirmer).await)
 }
 
 /// The launch configs of a game, the default first.

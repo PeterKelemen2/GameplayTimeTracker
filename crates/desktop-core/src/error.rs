@@ -11,7 +11,7 @@
 use serde::Serialize;
 
 use crate::backups::BackupFailure;
-use crate::ids::SessionId;
+use crate::ids::{GameId, SessionId};
 use crate::legacy::LegacyFailure;
 use crate::model::{SessionSource, Timestamp};
 
@@ -146,6 +146,19 @@ pub enum CoreError {
     /// The session still runs, so it cannot be deleted. `id` names it.
     #[error("The session is still running. It can be deleted after it ends")]
     SessionRunning { id: SessionId },
+
+    /// The game is not deleted, so it cannot be purged or restored ([ADR 0050]). `id` names it.
+    ///
+    /// [ADR 0050]: ../../docs/decisions/0050-the-deleted-games-view-on-the-desktop.md
+    #[error("The game is not deleted")]
+    GameNotDeleted { id: GameId },
+
+    /// A cloud account already exists. In M6 the desktop connects to one server: connecting to
+    /// another needs **Forget server** first ([ADR 0044]).
+    ///
+    /// [ADR 0044]: ../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+    #[error("This PC is already connected to a server. Forget that server first")]
+    CloudAccountExists,
 
     /// The launcher could not start a game. `details` names the launch config
     /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
@@ -329,6 +342,8 @@ impl CoreError {
             Self::Conflict { entity, .. } => format!("{}.conflict", entity.as_str()),
             Self::SessionOverlap { .. } => "session.overlap".to_owned(),
             Self::SessionRunning { .. } => "session.running".to_owned(),
+            Self::GameNotDeleted { .. } => "game.not_deleted".to_owned(),
+            Self::CloudAccountExists => "cloud.account_exists".to_owned(),
             Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
             Self::ReadOnly { entity, .. } => format!("{}.read_only", entity.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
@@ -422,6 +437,7 @@ impl CoreError {
                 "source": session_source,
             })),
             Self::SessionRunning { id } => Some(serde_json::json!({ "id": id })),
+            Self::GameNotDeleted { id } => Some(serde_json::json!({ "id": id })),
             Self::TransferInvalid { details, .. } => details.clone(),
             Self::TransferUnsupportedVersion { found, supported } => Some(serde_json::json!({
                 "found": found,
@@ -582,6 +598,13 @@ mod tests {
                 },
                 "session.running",
             ),
+            (
+                CoreError::GameNotDeleted {
+                    id: GameId::from_uuid(uuid::Uuid::nil()),
+                },
+                "game.not_deleted",
+            ),
+            (CoreError::CloudAccountExists, "cloud.account_exists"),
             (
                 CoreError::conflict(Entity::Theme, "x", "m"),
                 "theme.conflict",

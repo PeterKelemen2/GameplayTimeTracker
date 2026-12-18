@@ -721,4 +721,54 @@ impl Backups {
     fn emit_changed(&self, game_id: GameId) {
         self.events.emit(BackupsChanged { game_id });
     }
+
+    /// Takes the root lock for a purge of the game ([ADR 0050]): no snapshot, restore, GC or root
+    /// move runs while the purge deletes the game's snapshot rows. After the purge, call
+    /// [`after_purge`](Self::after_purge).
+    ///
+    /// # Errors
+    ///
+    /// `backups.busy` while a purge of the same game waits or runs.
+    ///
+    /// [ADR 0050]: ../../../../docs/decisions/0050-the-deleted-games-view-on-the-desktop.md
+    pub(crate) async fn lock_for_purge(&self, game_id: GameId) -> CoreResult<PurgeLock> {
+        match self
+            .lock
+            .acquire(
+                OperationKey::game(game_id, OperationKind::Purge),
+                Admission::Refuse,
+            )
+            .await?
+        {
+            Acquired::Run(guard) => Ok(PurgeLock { _guard: guard }),
+            // `Refuse` never joins.
+            Acquired::Joined => Err(CoreError::from(BackupFailure::Busy)),
+        }
+    }
+
+    /// The tracker's unwritten session of the game, if it holds one.
+    pub(crate) fn unwritten_session_of(&self, game_id: GameId) -> Option<crate::ids::SessionId> {
+        self.restore
+            .unwritten
+            .lock()
+            .iter()
+            .find(|session| session.game_id == game_id)
+            .map(|session| session.session_id)
+    }
+
+    /// After a purge committed: emits `backups-changed` for the game, and starts GC step 1 in the
+    /// background ([ADR 0029]), which reclaims the blobs that no snapshot references any more.
+    ///
+    /// [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
+    pub(crate) fn after_purge(&self, game_id: GameId) {
+        self.emit_changed(game_id);
+        let backups = self.clone();
+        tokio::spawn(async move { backups.gc_db().await });
+    }
+}
+
+/// The root lock, held by a purge ([`Backups::lock_for_purge`]).
+#[derive(Debug)]
+pub(crate) struct PurgeLock {
+    _guard: OperationGuard,
 }

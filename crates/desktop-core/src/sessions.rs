@@ -31,9 +31,11 @@ use std::sync::{Arc, PoisonError, RwLock};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use crate::cloud::outbox;
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{EventBus, GamesChanged, SessionEnded, SessionStarted};
+use crate::games::write_tx;
 use crate::ids::{GameId, LocalUserId, SessionId};
 use crate::model::{SessionSource, Timestamp, Visibility};
 use crate::tracker::{Clocks, SystemClocks, UnwrittenSession, UnwrittenSessions};
@@ -372,22 +374,34 @@ impl Sessions {
     /// `ended_at` changes nothing and returns it. A session whose game was deleted can still be
     /// closed.
     ///
+    /// The same transaction writes `session.upsert` to the sync outbox for each cloud account that
+    /// takes sessions ([`crate::cloud::outbox`]). A repeated close writes nothing more.
+    ///
     /// # Errors
     ///
     /// - `session.not_found` if there is no such session
     /// - `session.conflict` if the session has already ended at another time
     /// - `validation.invalid` if `ended_at` is before the session start
     pub async fn close(&self, id: SessionId, ended_at: Timestamp) -> CoreResult<Session> {
-        let closed: Option<Session> = sqlx::query_as(concat!(
-            "UPDATE game_session SET ended_at = ?2, last_activity_at = ?2, updated_at = ?3
-             WHERE id = ?1 AND ended_at IS NULL AND started_at <= ?2
-             RETURNING ",
-            session_columns!()
-        ))
-        .bind(id)
-        .bind(ended_at)
-        .bind(db::now())
-        .fetch_optional(&self.pool)
+        let now = db::now();
+        // The end and its `session.upsert` commit together (ADR 0047).
+        let closed: Option<Session> = write_tx(&self.pool, async |conn| {
+            let closed: Option<Session> = sqlx::query_as(concat!(
+                "UPDATE game_session SET ended_at = ?2, last_activity_at = ?2, updated_at = ?3
+                 WHERE id = ?1 AND ended_at IS NULL AND started_at <= ?2
+                 RETURNING ",
+                session_columns!()
+            ))
+            .bind(id)
+            .bind(ended_at)
+            .bind(now)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if closed.is_some() {
+                outbox::sessions_ended(conn, &[id], now).await?;
+            }
+            Ok(closed)
+        })
         .await?;
         if let Some(session) = closed {
             tracing::debug!(session_id = %id, game_id = %session.game_id, "session closed");
@@ -561,27 +575,36 @@ impl Sessions {
             unwritten,
         } = plan;
         if unwritten.is_empty() {
-            let inserted: Option<Session> = sqlx::query_as(concat!(
-                "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at,
-                                           last_activity_at, source, visibility, created_at,
-                                           updated_at)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?8
-                 WHERE EXISTS (SELECT 1 FROM game WHERE id = ?2 AND is_deleted = 0)
-                   AND NOT EXISTS (SELECT 1 FROM game_session
-                                   WHERE game_id = ?2 AND started_at < ?5
-                                     AND (ended_at IS NULL OR ended_at > ?4))
-                 RETURNING ",
-                session_columns!()
-            ))
-            .bind(SessionId::generate())
-            .bind(game_id)
-            .bind(self.local_user_id)
-            .bind(started_at)
-            .bind(ended_at)
-            .bind(SessionSource::Manual)
-            .bind(Visibility::Public)
-            .bind(db::now())
-            .fetch_optional(&self.pool)
+            let now = db::now();
+            // The session and its `session.upsert` commit together (ADR 0047).
+            let inserted: Option<Session> = write_tx(&self.pool, async |conn| {
+                let inserted: Option<Session> = sqlx::query_as(concat!(
+                    "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at,
+                                               last_activity_at, source, visibility, created_at,
+                                               updated_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?8
+                     WHERE EXISTS (SELECT 1 FROM game WHERE id = ?2 AND is_deleted = 0)
+                       AND NOT EXISTS (SELECT 1 FROM game_session
+                                       WHERE game_id = ?2 AND started_at < ?5
+                                         AND (ended_at IS NULL OR ended_at > ?4))
+                     RETURNING ",
+                    session_columns!()
+                ))
+                .bind(SessionId::generate())
+                .bind(game_id)
+                .bind(self.local_user_id)
+                .bind(started_at)
+                .bind(ended_at)
+                .bind(SessionSource::Manual)
+                .bind(Visibility::Public)
+                .bind(now)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(session) = &inserted {
+                    outbox::sessions_ended(conn, &[session.id], now).await?;
+                }
+                Ok(inserted)
+            })
             .await?;
             if let Some(session) = inserted {
                 tracing::debug!(session_id = %session.id, %game_id, "manual session added");
@@ -629,6 +652,9 @@ impl Sessions {
     /// Deletes an ended session of any source, also of a deleted game, then emits
     /// `games-changed` with its game's ID. There is no undo ([ADR 0025]).
     ///
+    /// While any cloud account exists, the same transaction removes the session's pending
+    /// `session.upsert` and writes a `session.delete` tombstone ([`crate::cloud::outbox`]).
+    ///
     /// # Errors
     ///
     /// - `session.not_found` if there is no such session (also for the ID of a session the
@@ -639,11 +665,20 @@ impl Sessions {
     pub async fn delete(&self, id: SessionId) -> CoreResult<()> {
         // A second round only if the session ended between the two statements of the first.
         for _ in 0..2 {
-            let deleted: Option<GameId> = sqlx::query_scalar(
-                "DELETE FROM game_session WHERE id = ?1 AND ended_at IS NOT NULL RETURNING game_id",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
+            // The delete and its tombstone commit together (ADR 0047).
+            let deleted: Option<GameId> = write_tx(&self.pool, async |conn| {
+                let deleted: Option<GameId> = sqlx::query_scalar(
+                    "DELETE FROM game_session WHERE id = ?1 AND ended_at IS NOT NULL
+                     RETURNING game_id",
+                )
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if deleted.is_some() {
+                    outbox::sessions_deleted(conn, &[id], db::now()).await?;
+                }
+                Ok(deleted)
+            })
             .await?;
             if let Some(game_id) = deleted {
                 tracing::debug!(session_id = %id, %game_id, "session deleted");
@@ -685,6 +720,9 @@ impl Sessions {
     ///
     /// No events are sent: no window is open yet, and the UI reads the state when it opens.
     ///
+    /// The closed sessions go into the sync outbox as `session.upsert` in the same transaction,
+    /// as a normal end does ([`crate::cloud::outbox`]).
+    ///
     /// [ADR 0013]: ../../docs/decisions/0013-sessions-written-at-minimum-length.md
     pub(crate) async fn recover_crashed(&self) -> CoreResult<Recovery> {
         let mut tx = self.pool.begin().await?;
@@ -695,14 +733,18 @@ impl Sessions {
         )
         .fetch_all(&mut *tx)
         .await?;
+        let now = db::now();
         let closed: Vec<SessionId> = sqlx::query_scalar(
             "UPDATE game_session SET ended_at = last_activity_at, updated_at = ?1
              WHERE ended_at IS NULL
              RETURNING id",
         )
-        .bind(db::now())
+        .bind(now)
         .fetch_all(&mut *tx)
         .await?;
+        // The closed sessions ended: `session.upsert`, in the same transaction (ADR 0047). The
+        // discarded ones ran, so they never went into the outbox and need no tombstone.
+        outbox::sessions_ended(&mut tx, &closed, now).await?;
         tx.commit().await?;
         if !closed.is_empty() || !discarded.is_empty() {
             tracing::info!(

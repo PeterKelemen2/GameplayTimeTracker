@@ -5,11 +5,16 @@
 //!   `target_key` is computed here, as `launch_configs_create` does.
 //! - Imported games get no image paths and no `icon_source`; an updated game keeps its own.
 //! - Imported sessions get `last_activity_at = ended_at`, and belong to the local user.
+//! - The sync outbox: an import queues no upsert and no resolve. A replace writes the tombstones
+//!   of the sessions it deletes and the file does not bring back ([ADR 0047]).
 //! - A replace never hard-deletes a game that has snapshots ([ADR 0028]): it is kept as a
 //!   soft-deleted game, or the file's row replaces its row.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+//! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+
+use std::collections::HashSet;
 
 use sqlx::SqliteConnection;
 
@@ -17,7 +22,7 @@ use super::ImportMode;
 use super::plan::Plan;
 use crate::error::CoreResult;
 use crate::games::validate;
-use crate::ids::{LocalUserId, ThemeProfileId};
+use crate::ids::{LocalUserId, SessionId, ThemeProfileId};
 use crate::model::{LaunchKind, Timestamp};
 use crate::settings::{REGISTRY, STARTUP_LAUNCH_ON_LOGIN, SettingScope};
 use crate::themes;
@@ -32,7 +37,8 @@ fn target_key(kind: LaunchKind, target: &str) -> Option<String> {
 /// Deletes what a replace import replaces: every game with its sessions, launch configs,
 /// matchers and backup config, every custom theme of the user, and the rows of the exported
 /// settings. Keeps the local user, the built-in themes, `startup.launch_on_login`, the internal
-/// state and the secrets (which are not in the database).
+/// state and the secrets (which are not in the database). Returns the IDs of the deleted
+/// sessions.
 ///
 /// A game with snapshots is not deleted (`backup_snapshot.game_id` is ON DELETE RESTRICT). Its
 /// sessions, launch configs and matchers go as for any game. When the file does not have it, it
@@ -44,11 +50,12 @@ async fn delete_for_replace(
     user: LocalUserId,
     plan: &Plan<'_>,
     now: Timestamp,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<SessionId>> {
     // Sessions first: `game_session.game_id` is ON DELETE RESTRICT.
-    sqlx::query("DELETE FROM game_session")
-        .execute(&mut *conn)
-        .await?;
+    let deleted_sessions: Vec<SessionId> =
+        sqlx::query_scalar("DELETE FROM game_session RETURNING id")
+            .fetch_all(&mut *conn)
+            .await?;
     sqlx::query("DELETE FROM game_launch_config")
         .execute(&mut *conn)
         .await?;
@@ -106,7 +113,7 @@ async fn delete_for_replace(
             }
         }
     }
-    Ok(())
+    Ok(deleted_sessions)
 }
 
 /// Writes the plan. `now` is the `updated_at` of changed rows.
@@ -123,9 +130,11 @@ pub(crate) async fn apply(
             .fetch_optional(&mut *conn)
             .await?
             .flatten();
-    if plan.mode == ImportMode::Replace {
-        delete_for_replace(conn, user, plan, now).await?;
-    }
+    let replaced_sessions = if plan.mode == ImportMode::Replace {
+        delete_for_replace(conn, user, plan, now).await?
+    } else {
+        Vec::new()
+    };
 
     for game in &plan.game_inserts {
         // In a replace, a game kept for its snapshots can have the ID: the file's row replaces
@@ -255,6 +264,17 @@ pub(crate) async fn apply(
             .execute(&mut *conn)
             .await?;
     }
+
+    // A replace deletes every session. The ones that the file does not bring back (by ID) are
+    // gone: their tombstones go into the sync outbox in this transaction (ADR 0047). An import
+    // writes no `session.upsert` or `game.resolve`: **Upload all history** and connecting again
+    // cover imported data.
+    let kept: HashSet<SessionId> = plan.session_inserts.iter().map(|s| s.id).collect();
+    let gone: Vec<SessionId> = replaced_sessions
+        .into_iter()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    crate::cloud::outbox::sessions_deleted(conn, &gone, now).await?;
 
     for session in &plan.session_inserts {
         sqlx::query(

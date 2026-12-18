@@ -195,12 +195,16 @@ async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
             "backup_blob",
             "backup_snapshot",
             "backup_snapshot_file",
+            "cloud_accounts",
             "game",
             "game_backup_config",
+            "game_cloud_mapping",
             "game_launch_config",
             "game_processes",
             "game_session",
             "local_users",
+            "sync_outbox",
+            "sync_rejection",
             "theme_profile",
             "user_settings",
         ]
@@ -1008,4 +1012,237 @@ async fn migration_7_foreign_key_actions() {
         .await
         .expect("configs");
     assert_eq!(configs, 0);
+}
+
+/// Inserts a cloud account row with the defaults of migration 8.
+fn cloud_account(
+    id: uuid::Uuid,
+    user: LocalUserId,
+    url: &'static str,
+    remote_user: uuid::Uuid,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query(
+        "INSERT INTO cloud_accounts (id, local_user_id, server_url, remote_user_id,
+                                     remote_device_id, display_name, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'Player', 0)",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(url)
+    .bind(remote_user)
+    .bind(uuid::Uuid::now_v7())
+}
+
+fn outbox_row(
+    account: uuid::Uuid,
+    kind: &'static str,
+    entity: uuid::Uuid,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    sqlx::query(
+        "INSERT INTO sync_outbox (id, cloud_account_id, kind, entity_id, next_attempt_at,
+                                  created_at)
+         VALUES (?1, ?2, ?3, ?4, 0, 0)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(account)
+    .bind(kind)
+    .bind(entity)
+}
+
+#[tokio::test]
+async fn migration_8_cloud_rows_are_checked() {
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let user = core.local_user_id();
+    let account = uuid::Uuid::now_v7();
+    let remote_user = uuid::Uuid::now_v7();
+    cloud_account(account, user, "https://a.example", remote_user)
+        .execute(pool)
+        .await
+        .expect("account");
+    let (status, sync, http): (String, String, i64) =
+        sqlx::query_as("SELECT status, session_sync, plain_http_acknowledged FROM cloud_accounts")
+            .fetch_one(pool)
+            .await
+            .expect("defaults");
+    assert_eq!((status.as_str(), sync.as_str(), http), ("active", "on", 0));
+
+    assert_rejected(
+        pool,
+        cloud_account(
+            uuid::Uuid::now_v7(),
+            user,
+            "https://a.example",
+            uuid::Uuid::now_v7(),
+        ),
+        "the same server twice for the user",
+    )
+    .await;
+    for (column, value) in [
+        ("status", "gone"),
+        ("session_sync", "maybe"),
+        ("server_url", ""),
+    ] {
+        assert_rejected(
+            pool,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE cloud_accounts SET {column} = ?1"
+            )))
+            .bind(value),
+            column,
+        )
+        .await;
+    }
+    assert_rejected(
+        pool,
+        sqlx::query("UPDATE cloud_accounts SET plain_http_acknowledged = 2"),
+        "a boolean",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query("UPDATE cloud_accounts SET remote_device_id = x'00'"),
+        "a short id",
+    )
+    .await;
+
+    let entity = uuid::Uuid::now_v7();
+    outbox_row(account, "session.upsert", entity)
+        .execute(pool)
+        .await
+        .expect("outbox");
+    for kind in [
+        "session.delete",
+        "snapshot.upload",
+        "game.resolve",
+        "profile.update",
+        "privacy.update",
+    ] {
+        outbox_row(account, kind, entity)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+    assert_rejected(
+        pool,
+        outbox_row(account, "session.upsert", entity),
+        "the same work twice",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        outbox_row(account, "session.edit", uuid::Uuid::now_v7()),
+        "an unknown kind",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        outbox_row(uuid::Uuid::now_v7(), "session.upsert", uuid::Uuid::now_v7()),
+        "an unknown account",
+    )
+    .await;
+    for (column, value) in [("payload", "{not json"), ("attempts", "-1")] {
+        assert_rejected(
+            pool,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE sync_outbox SET {column} = ?1"
+            )))
+            .bind(value),
+            column,
+        )
+        .await;
+    }
+    assert_rejected(
+        pool,
+        sqlx::query(
+            "INSERT INTO sync_rejection (id, cloud_account_id, kind, entity_id, code, rejected_at)
+             VALUES (?1, ?2, 'session.upsert', ?3, '', 0)",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(account)
+        .bind(entity),
+        "an empty code",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn migration_8_foreign_key_actions() {
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let account = uuid::Uuid::now_v7();
+    cloud_account(
+        account,
+        core.local_user_id(),
+        "https://a.example",
+        uuid::Uuid::now_v7(),
+    )
+    .execute(pool)
+    .await
+    .expect("account");
+    let game = insert_game(&core, "Game").await;
+    let other = insert_game(&core, "Other").await;
+    for g in [game, other] {
+        sqlx::query(
+            "INSERT INTO game_cloud_mapping (cloud_account_id, game_id, remote_user_game_id,
+                                             mapped_at)
+             VALUES (?1, ?2, ?3, 0)",
+        )
+        .bind(account)
+        .bind(g)
+        .bind(uuid::Uuid::now_v7())
+        .execute(pool)
+        .await
+        .expect("mapping");
+    }
+    // A tombstone outlives its session: no foreign key on entity_id.
+    outbox_row(account, "session.delete", uuid::Uuid::now_v7())
+        .execute(pool)
+        .await
+        .expect("tombstone");
+    sqlx::query(
+        "INSERT INTO sync_rejection (id, cloud_account_id, kind, entity_id, code, rejected_at)
+         VALUES (?1, ?2, 'session.upsert', ?3, 'sessions.too_long', 0)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(account)
+    .bind(uuid::Uuid::now_v7())
+    .execute(pool)
+    .await
+    .expect("rejection");
+
+    // The local user: RESTRICT.
+    assert_rejected(
+        pool,
+        sqlx::query("DELETE FROM local_users"),
+        "delete the user of an account",
+    )
+    .await;
+
+    // A purged game takes its mapping.
+    sqlx::query("DELETE FROM game WHERE id = ?1")
+        .bind(game)
+        .execute(pool)
+        .await
+        .expect("purge");
+    let mappings: i64 = sqlx::query_scalar("SELECT count(*) FROM game_cloud_mapping")
+        .fetch_one(pool)
+        .await
+        .expect("mappings");
+    assert_eq!(mappings, 1);
+
+    // Forget server takes everything of the account.
+    sqlx::query("DELETE FROM cloud_accounts")
+        .execute(pool)
+        .await
+        .expect("forget");
+    for table in ["game_cloud_mapping", "sync_outbox", "sync_rejection"] {
+        let n: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(pool)
+                .await
+                .expect("count");
+        assert_eq!(n, 0, "{table}");
+    }
+    assert!(core.games().get(other).await.is_ok());
 }

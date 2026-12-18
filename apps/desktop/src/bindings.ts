@@ -20,6 +20,20 @@ export const commands = {
 	gamesUpdate: (id: GameId, patch: GamePatch_Deserialize, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_update", { id, patch }, options)),
 	/** Deletes a game. Its sessions stay; a running session ends. */
 	gamesDelete: (id: GameId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("games_delete", { id }, options)),
+	/** The soft-deleted games, with their session count, total time and snapshot count (ADR 0050). */
+	gamesListDeleted: (options?: InvokeOptions) => typedError<DeletedGame_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("games_list_deleted", undefined, options)),
+	/**
+	 * Undeletes a game and returns it (ADR 0050). `game.not_deleted` for a game that is not deleted,
+	 * `game.conflict` (naming the other game) when an active game has its SGDB ID or program.
+	 */
+	gamesRestore: (id: GameId, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("games_restore", { id }, options)),
+	/**
+	 * Purges a deleted game after a native confirmation that Rust shows, with the game, its session
+	 * count and its snapshot count (ADR 0050). Returns `declined` when the user does not confirm or
+	 * another native dialog is open: then nothing changed. The page cannot answer the dialog.
+	 * `game.not_deleted` for a game that is not deleted.
+	 */
+	gamesPurgeViaDialog: (id: GameId, options?: InvokeOptions) => typedError<PurgeOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("games_purge_via_dialog", { id }, options)),
 	/** The launch configs of a game, the default first. */
 	launchConfigsList: (gameId: GameId, options?: InvokeOptions) => typedError<LaunchConfig_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("launch_configs_list", { gameId }, options)),
 	/** Adds a launch config to a game. */
@@ -670,6 +684,39 @@ export type DeletedCounts = {
 	 *  [ADR 0028]: ../../../docs/decisions/0028-save-snapshots-and-restore.md
 	 */
 	games_kept_for_backups: number,
+};
+
+/**  A soft-deleted game in the list (`games_list_deleted`). */
+export type DeletedGame = DeletedGame_Serialize | DeletedGame_Deserialize;
+
+/**  A soft-deleted game in the list (`games_list_deleted`). */
+export type DeletedGame_Deserialize = {
+	id: GameId,
+	name: string,
+	sgdb_id?: number | null,
+	/**  The absolute path of the icon, as in `GameSummary::icon_file`, or `None`. */
+	icon_file?: string | null,
+	/**  Every session of the game, of any source. */
+	session_count: number,
+	/**  Every ended session plus the imported playtime, from the `game_totals` view. */
+	total_seconds: number,
+	/**  The save snapshots the game keeps. */
+	snapshot_count: number,
+};
+
+/**  A soft-deleted game in the list (`games_list_deleted`). */
+export type DeletedGame_Serialize = {
+	id: GameId,
+	name: string,
+	sgdb_id: number | null,
+	/**  The absolute path of the icon, as in `GameSummary::icon_file`, or `None`. */
+	icon_file: string | null,
+	/**  Every session of the game, of any source. */
+	session_count: number,
+	/**  Every ended session plus the imported playtime, from the `game_totals` view. */
+	total_seconds: number,
+	/**  The save snapshots the game keeps. */
+	snapshot_count: number,
 };
 
 /**
@@ -1557,6 +1604,11 @@ export type PathIssue =
 "invalid_arguments" | 
 /**  The program was not in the import review: the library changed while the review was open. */
 "not_reviewed";
+
+/**  What `games_purge_via_dialog` did. */
+export type PurgeOutcome = "purged" | 
+/**  The user declined, or the dialog could not open. Nothing changed. */
+"declined";
 
 /**  What `assets_refresh` fetches (v2's `Full SGDB`, `Hero Local` and `Icon Local`). */
 export type RefreshMode = 

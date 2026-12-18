@@ -2,6 +2,7 @@
 //! real files in a temporary folder.
 
 mod configs;
+mod deleted;
 mod from_shortcuts;
 mod library;
 mod locate;

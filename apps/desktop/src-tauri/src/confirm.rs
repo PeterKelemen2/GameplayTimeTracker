@@ -438,13 +438,15 @@ mod import_tests {
 }
 
 /// The native confirmations of save backups ([ADR 0028]): deleting a snapshot, restoring one,
-/// and a retention change that keeps fewer snapshots. The core writes the text ([`desktop_core::backups::confirm`]); a name or a path in it
+/// and a retention change that keeps fewer snapshots. Purging a deleted game ([ADR 0050]) uses it
+/// too: the core writes that text in `desktop_core::games::purge_confirm_request`. The core writes the text ([`desktop_core::backups::confirm`]); a name or a path in it
 /// is already escaped there. Only the button with the core's approve label approves.
 ///
 /// The dialog takes the one native-dialog slot (`crate::picker::begin`): while a picker or another
 /// confirmation is open, the request is declined without a dialog.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+/// [ADR 0050]: ../../../../docs/decisions/0050-the-deleted-games-view-on-the-desktop.md
 pub(crate) struct NativeBackupConfirmer {
     window: WebviewWindow<Wry>,
 }

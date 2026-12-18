@@ -7,6 +7,7 @@
 
 pub mod assets;
 pub mod backups;
+pub mod cloud;
 pub mod db;
 pub mod db_backup;
 pub mod error;

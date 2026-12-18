@@ -279,3 +279,53 @@ async fn replace_with_ids_that_were_in_the_database_works() {
         .expect("list");
     assert!(configs[0].is_default);
 }
+
+/// A replace deletes every session. The ones the file does not bring back get a tombstone in the
+/// same transaction; an import queues no upsert and no resolve (ADR 0047).
+#[tokio::test]
+async fn replace_writes_tombstones_for_the_sessions_it_drops() {
+    use crate::cloud::{AccountStatus, OutboxKind, SessionSync};
+    use crate::db::testing::{insert_cloud_account, outbox_rows};
+
+    let core = core().await;
+    insert_cloud_account(&core, AccountStatus::Active, SessionSync::On).await;
+    let hades = game_id(1);
+    insert_game(&core, hades, "Hades").await;
+    let kept = SessionId::from_uuid(Uuid::from_u128(10));
+    let dropped = SessionId::from_uuid(Uuid::from_u128(11));
+    insert_session(&core, kept, hades, NOW - 3 * HOUR, Some(NOW - 2 * HOUR)).await;
+    insert_session(&core, dropped, hades, NOW - 5 * HOUR, Some(NOW - 4 * HOUR)).await;
+
+    let mut file = base();
+    push(&mut file, "games", game(1, "Hades"));
+    push(&mut file, "games", game(2, "Celeste"));
+    push(
+        &mut file,
+        "sessions",
+        session(10, 1, NOW - 3 * HOUR, NOW - 2 * HOUR),
+    );
+    push(
+        &mut file,
+        "sessions",
+        session(12, 2, NOW - HOUR, NOW - HOUR / 2),
+    );
+    imported(&core, &file, ImportMode::Replace).await;
+    assert_eq!(
+        outbox_rows(&core).await,
+        vec![(OutboxKind::SessionDelete, dropped.as_uuid())]
+    );
+
+    // A merge deletes nothing and queues nothing.
+    let mut more = base();
+    push(&mut more, "games", game(3, "Inside"));
+    push(
+        &mut more,
+        "sessions",
+        session(13, 3, NOW - 9 * HOUR, NOW - 8 * HOUR),
+    );
+    imported(&core, &more, ImportMode::Merge).await;
+    assert_eq!(
+        outbox_rows(&core).await,
+        vec![(OutboxKind::SessionDelete, dropped.as_uuid())]
+    );
+}

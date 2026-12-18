@@ -11,7 +11,10 @@
 //!
 //! - **Soft delete.** [`Games::delete`] sets `game.is_deleted`. A deleted game is not found by any
 //!   call here, and its sessions stay, so totals and history survive. Its launch configs and matchers
-//!   stay in the database, but nothing here returns them.
+//!   stay in the database, but nothing here returns them. The deleted-games view lists, restores
+//!   and purges them ([`Games::list_deleted`], [`Games::restore`], [`Games::purge`], ADR 0050).
+//! - **Sync outbox.** Creating or restoring a game writes `game.resolve` in its transaction
+//!   ([`crate::cloud::outbox`]); a purge writes the tombstones of its sessions.
 //! - **One transaction per change.** A write starts with `BEGIN IMMEDIATE`, so that it takes the write
 //!   lock before it reads. The checks (for example "is there already such a matcher") then see the
 //!   state that the write changes, and another writer cannot slip in between. A failed change rolls
@@ -36,6 +39,7 @@
 //! [ADR 0014]: ../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../docs/decisions/0018-launch-confirmations.md
 
+mod deleted;
 mod launch_configs;
 pub(crate) mod legacy_import;
 mod matchers;
@@ -49,6 +53,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
+pub use self::deleted::{DeletedGame, PurgeInfo, PurgeOutcome, purge_confirm_request};
 use self::launch_configs::Confirmed;
 pub(crate) use self::launch_configs::{
     CheckedFields, StoredLaunchConfig, load_for_launch, store_confirmation,
@@ -61,6 +66,7 @@ pub use self::matchers::{
     MAX_CMDLINE_MATCHERS, MAX_MATCHERS_PER_GAME, Matcher, MatcherPatch, Matchers, NewMatcher,
 };
 use crate::assets::{Assets, ImageKind, ImageStore};
+use crate::backups::Backups;
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{EventBus, GamesChanged};
@@ -511,6 +517,8 @@ pub struct Games {
     images: Option<ImageStore>,
     /// Picks the images of a game that was just added.
     assets: Assets,
+    /// The save backups, whose root lock a purge holds ([`Games::purge`]).
+    backups: Backups,
 }
 
 impl Games {
@@ -519,10 +527,12 @@ impl Games {
         local_user_id: LocalUserId,
         events: EventBus,
         assets: Assets,
+        backups: Backups,
     ) -> Self {
         Self {
             images: assets.store().cloned(),
             assets,
+            backups,
             launch_configs: LaunchConfigs::new(pool.clone(), events.clone()),
             matchers: Matchers::new(pool.clone(), events.clone()),
             pool,
@@ -778,6 +788,8 @@ impl Games {
             .execute(&mut *conn)
             .await?;
             launch_configs::insert(conn, id, config, true, confirmed).await?;
+            // The server learns of the game in the same transaction (ADR 0045, ADR 0047).
+            crate::cloud::outbox::game_needs_resolve(conn, id, now).await?;
             if let Some(m) = matchers {
                 matchers::insert(conn, id, MatcherKind::ExeName, &m.file_name).await?;
                 if let Some(folder) = &m.folder {

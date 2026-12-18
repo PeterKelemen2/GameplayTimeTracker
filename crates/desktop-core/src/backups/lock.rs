@@ -32,6 +32,9 @@ pub(crate) enum OperationKind {
     Restore,
     Gc,
     Move,
+    /// Purging a deleted game (ADR 0050): its snapshot rows go, so no snapshot, restore or GC of
+    /// the root may run meanwhile.
+    Purge,
     /// No operation: the updater waits until none runs, and holds the lock while the app shuts
     /// down and installs ([`super::Backups::wait_for_idle`]).
     Update,

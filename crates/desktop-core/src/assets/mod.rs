@@ -538,7 +538,12 @@ impl Assets {
     /// wrong pick attaches the game to the wrong stats. Images are not fetched here; the UI calls
     /// `assets_refresh` afterwards if it wants them. Emits `games-changed`.
     ///
+    /// When the ID changes and the game is mapped for a cloud account that takes changes, the
+    /// same transaction writes `game.resolve` to the sync outbox, so the server remaps the game
+    /// ([ADR 0045] § When the desktop resolves). An unmapped game gets no row.
+    ///
     /// [ADR 0005]: ../../../docs/decisions/0005-sgdb-game-identity.md
+    /// [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
     ///
     /// # Errors
     ///
@@ -571,17 +576,24 @@ impl Assets {
                     ));
                 }
             }
-            let updated = sqlx::query(
-                "UPDATE game SET sgdb_id = ?2, updated_at = ?3 WHERE id = ?1 AND is_deleted = 0",
-            )
-            .bind(game_id)
-            .bind(value)
-            .bind(db::now())
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
-            if updated == 0 {
+            let before: Option<Option<i64>> =
+                sqlx::query_scalar("SELECT sgdb_id FROM game WHERE id = ?1 AND is_deleted = 0")
+                    .bind(game_id)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let Some(before) = before else {
                 return Err(CoreError::not_found(Entity::Game, game_id));
+            };
+            let now = db::now();
+            sqlx::query("UPDATE game SET sgdb_id = ?2, updated_at = ?3 WHERE id = ?1")
+                .bind(game_id)
+                .bind(value)
+                .bind(now)
+                .execute(&mut *conn)
+                .await?;
+            // A mapped game is resolved again, so the server remaps it (ADR 0045).
+            if before != value {
+                crate::cloud::outbox::game_sgdb_id_changed(conn, game_id, now).await?;
             }
             Ok(())
         })

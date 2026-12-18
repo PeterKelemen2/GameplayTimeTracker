@@ -76,6 +76,14 @@ id_type!(
     /// A row of `backup_snapshot`.
     SnapshotId
 );
+id_type!(
+    /// A row of `cloud_accounts`.
+    CloudAccountId
+);
+id_type!(
+    /// A row of `sync_outbox`.
+    OutboxEntryId
+);
 
 #[cfg(test)]
 mod tests {
