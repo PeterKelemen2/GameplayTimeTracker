@@ -397,8 +397,10 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   `docker compose exec gtt /cloud-server reset-password <email-or-username>` ([ADR 0049]). It works for any user:
   it prints a random temporary password of 20 characters once to stdout (never to the log), sets
   `must_change_password`, revokes all of the user's sessions and devices, and writes `user.password_reset` to the audit
-  log with no actor and the details `{ "via": "cli" }`. It reads the database URL as the server does, and refuses to
-  run while migrations are pending; it never migrates.
+  log with no actor and the details `{ "via": "cli", "revoked_sessions": n, "revoked_devices": n }`. A disabled user
+  stays disabled. It reads only the database URL, as the server does, and refuses to run unless the database has
+  exactly this binary's migrations (pending, failed, changed or newer ones: "start the server once first" or "use the
+  same version"); it never migrates. An unknown name exits with 1.
 
 ### Web sessions
 

@@ -3,26 +3,32 @@
 //! ```text
 //! cloud-server [serve]      serve (the default)
 //! cloud-server healthcheck  GET /healthz on this server; exit 0 when it answers 200, otherwise 1 (ADR 0040)
+//! cloud-server reset-password <email-or-username>
+//!                           set a temporary password and print it once; exit 1 when it cannot (ADR 0049)
 //! ```
 //!
 //! The variables are listed in `cloud_server::config`. `RUST_LOG` sets the log filter; the default is `info`.
 
-use std::{env, ffi::OsString, process::ExitCode, sync::Arc};
+use std::{env, ffi::OsString, num::NonZeroUsize, process::ExitCode, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use cloud_server::{
-    AppState, Config, Embedded, Hasher, app, config::bind_from_env, db, healthcheck, server,
-    warn_about_config,
+    AppState, Config, Embedded, Hasher, app,
+    config::{self, bind_from_env},
+    db, healthcheck, reset_password, server, warn_about_config,
 };
+use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-const USAGE: &str = "usage: cloud-server [serve | healthcheck]";
+const USAGE: &str =
+    "usage: cloud-server [serve | healthcheck | reset-password <email-or-username>]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Serve,
     Healthcheck,
+    ResetPassword(String),
 }
 
 /// Reads the command line without the program name. The error is the text for stderr.
@@ -31,6 +37,21 @@ fn parse_command(mut args: impl Iterator<Item = OsString>) -> Result<Command, St
         None => return Ok(Command::Serve),
         Some(arg) if arg == "serve" => Command::Serve,
         Some(arg) if arg == "healthcheck" => Command::Healthcheck,
+        Some(arg) if arg == "reset-password" => match args.next() {
+            Some(who) => match who.into_string() {
+                Ok(who) if !who.trim().is_empty() => Command::ResetPassword(who),
+                _ => {
+                    return Err(format!(
+                        "cloud-server: reset-password needs an email or a username\n{USAGE}"
+                    ));
+                }
+            },
+            None => {
+                return Err(format!(
+                    "cloud-server: reset-password needs an email or a username\n{USAGE}"
+                ));
+            }
+        },
         Some(arg) => {
             return Err(format!("cloud-server: unknown command {arg:?}\n{USAGE}"));
         }
@@ -51,6 +72,7 @@ async fn main() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Ok(Command::Healthcheck) => Ok(run_healthcheck().await),
+        Ok(Command::ResetPassword(who)) => Ok(run_reset_password(&who).await),
         Err(usage) => {
             eprintln!("{usage}");
             Ok(ExitCode::from(2))
@@ -71,6 +93,40 @@ async fn run_healthcheck() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("healthcheck failed: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `reset-password` (ADR 0049). It installs no log subscriber, so nothing it does reaches a log; the temporary
+/// password goes to stdout once, every other line to stderr.
+async fn run_reset_password(who: &str) -> ExitCode {
+    let result = async {
+        let options = config::database_from_env().context("invalid configuration")?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await
+            .context("cannot connect to the database")?;
+        // One hash at a time is enough for one command.
+        let hasher = Hasher::new(NonZeroUsize::MIN)?;
+        let result = reset_password::reset(&pool, &hasher, who).await;
+        pool.close().await;
+        anyhow::Ok(result)
+    }
+    .await;
+    match result {
+        Ok(Ok(reset)) => {
+            print!("{}", reset_password::report(&reset));
+            ExitCode::SUCCESS
+        }
+        Ok(Err(error)) => {
+            eprintln!("reset-password: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("reset-password: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -171,6 +227,28 @@ mod tests {
     #[test]
     fn healthcheck_is_a_command() {
         assert_eq!(parse(&["healthcheck"]), Ok(Command::Healthcheck));
+    }
+
+    #[test]
+    fn reset_password_takes_exactly_one_name() {
+        assert_eq!(
+            parse(&["reset-password", "admin@example.com"]),
+            Ok(Command::ResetPassword("admin@example.com".to_owned()))
+        );
+        assert_eq!(
+            parse(&["reset-password", "Admin"]),
+            Ok(Command::ResetPassword("Admin".to_owned()))
+        );
+        for args in [
+            &["reset-password"][..],
+            &["reset-password", ""],
+            &["reset-password", "  "],
+            &["reset-password", "a", "b"],
+            &["Reset-Password", "a"],
+        ] {
+            let text = parse(args).unwrap_err();
+            assert!(text.contains(USAGE), "{args:?}: {text}");
+        }
     }
 
     #[test]

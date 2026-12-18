@@ -9,6 +9,7 @@ mod hardening;
 mod login_limits;
 mod pairing;
 mod register;
+mod reset_password;
 mod server_info;
 mod sessions;
 mod sgdb;

@@ -20,6 +20,7 @@ pub mod healthcheck;
 pub mod invites;
 pub mod oauth;
 pub mod request_context;
+pub mod reset_password;
 pub mod server;
 pub mod settings;
 pub mod sgdb_proxy;

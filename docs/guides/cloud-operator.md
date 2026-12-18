@@ -202,25 +202,41 @@ or `open` in the web UI. The server sends no email, so an admin resets a passwor
 
 ## Recovering an admin
 
-The command below comes with milestone M6
-([ADR 0049](../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md)). Until then,
-make a second admin account as a spare.
-
-When nobody can log in as an admin, reset the password from the host:
+When nobody can log in as an admin, reset the password from the host
+([ADR 0049](../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md)):
 
 ```sh
 docker compose exec gtt /cloud-server reset-password admin@example.com
 ```
 
-Give an email or a username. The command:
+Give an email or a username. An argument with `@` is an email; anything else is a username. Case does not matter for
+either. The command prints:
 
-- sets a random temporary password of 20 characters, and prints it once. It never goes to the log.
+```text
+Temporary password for admin: <20 characters>
+Give it to the user over a safe channel. They must choose a new password at the next login.
+Signed out: 2 session(s) and 1 paired device(s); the desktops show "re-pair needed".
+```
+
+The command:
+
+- sets a random temporary password of 20 characters (letters and digits, without `0`, `O`, `o`, `1`, `l` and `I`), and
+  prints it once on stdout. It never goes to the log.
 - makes the user choose a new password at the next login.
-- logs the user out everywhere: every web session and every paired desktop. The desktops then show "re-pair needed".
-- writes `user.password_reset` to the audit log, with no actor and the details `{ "via": "cli" }`.
+- logs the user out everywhere: every web session and every paired desktop.
+- writes `user.password_reset` to the audit log, with no actor and the details
+  `{ "via": "cli", "revoked_sessions": …, "revoked_devices": … }`.
+- does not enable a disabled account. It says so with a note; another admin can enable it on the Users page.
 
-It works for any user, not only admins. It reads the database URL from the container's settings, as the server does.
-It refuses to run while the database needs migrations: start the server once first.
+It works for any user, not only admins. It reads only `GTT_DATABASE_URL` or `GTT_DATABASE_URL_FILE` from the
+container's settings, as the server does.
+
+It exits with code 1, changes nothing, and says why on stderr:
+
+- when no user has that email or username;
+- when the database is not exactly the one this version of the server expects. It never migrates. A new or upgraded
+  install needs one start of the server first ("start the server once first"). A database from a newer server
+  version needs the same version of the command.
 
 Anyone who can run `docker compose exec` on the host can use this command on any account. Keep access to the host
 as tight as access to the database.

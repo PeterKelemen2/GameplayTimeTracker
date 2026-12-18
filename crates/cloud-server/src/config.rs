@@ -275,6 +275,23 @@ pub fn bind_from_env() -> Result<SocketAddr, ConfigError> {
     .bind()
 }
 
+/// Reads only `GTT_DATABASE_URL` or `GTT_DATABASE_URL_FILE` from the process environment, with the rules of
+/// [`Config::from_env`]. The `reset-password` command uses it: no other setting matters there.
+pub fn database_from_env() -> Result<PgConnectOptions, ConfigError> {
+    database_from_lookup(env_var, |path| fs::read_to_string(path))
+}
+
+/// [`database_from_env`] from any source.
+pub fn database_from_lookup(
+    var: impl Fn(&'static str) -> Result<Option<String>, ConfigError>,
+    read_file: impl Fn(&Path) -> io::Result<String>,
+) -> Result<PgConnectOptions, ConfigError> {
+    Source { var, read_file }
+        .secret(DATABASE_URL, DATABASE_URL_FILE)?
+        .ok_or(ConfigError::Missing(DATABASE_URL))
+        .and_then(|url| parse_database_url(&url))
+}
+
 fn env_var(name: &'static str) -> Result<Option<String>, ConfigError> {
     match env::var(name) {
         Ok(value) => Ok(Some(value)),
@@ -499,6 +516,39 @@ mod tests {
         result
             .expect_err("the config should be invalid")
             .to_string()
+    }
+
+    #[test]
+    fn the_database_url_alone_is_read_for_the_cli() {
+        // Other settings may be missing or broken: only the URL counts.
+        let lookup = |vars: Vec<(&'static str, &'static str)>| {
+            move |name: &'static str| {
+                Ok(vars
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned()))
+            }
+        };
+        let options = database_from_lookup(
+            lookup(vec![
+                (DATABASE_URL, DB_URL),
+                (SGDB_API_KEY, "not a key!"),
+                (BIND, "nonsense"),
+            ]),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(options.get_host(), "db");
+        let options =
+            database_from_lookup(lookup(vec![(DATABASE_URL_FILE, "/run/secrets/db")]), |_| {
+                Ok(format!("{DB_URL}\n"))
+            })
+            .unwrap();
+        assert_eq!(options.get_database(), Some("gtt"));
+        assert!(matches!(
+            database_from_lookup(lookup(vec![]), |_| unreachable!()),
+            Err(ConfigError::Missing(DATABASE_URL))
+        ));
     }
 
     #[test]
