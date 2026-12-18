@@ -7,6 +7,7 @@ import { login } from '../api/endpoints'
 import PageHeading from '../components/PageHeading.vue'
 import TextField from '../components/TextField.vue'
 import { useForm } from '../composables/useForm'
+import { hasPending } from '../oauth'
 import type { routes } from '../routes'
 import { serverInfoState } from '../stores/serverInfo'
 import { setUser } from '../stores/session'
@@ -21,8 +22,11 @@ async function onSubmit(): Promise<void> {
   const signedIn = await submit(async () => {
     setUser(await login({ email: email.value, password: password.value }))
   })
-  // A user who must change the password is sent on by the guard.
-  if (signedIn) await router.push('profile')
+  if (!signedIn) return
+  // A desktop pairing waits for this login: back to the consent page, which reads the request from
+  // `sessionStorage` (never from an address). A user who must change the password is sent on by the guard or by the
+  // consent page.
+  await router.push(hasPending() ? 'oauthAuthorize' : 'profile')
 }
 </script>
 

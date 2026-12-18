@@ -3,6 +3,7 @@
 import { useRouter } from '@gtt/ui/router'
 import ChangePasswordForm from '../components/ChangePasswordForm.vue'
 import PageHeading from '../components/PageHeading.vue'
+import { hasPending } from '../oauth'
 import type { routes } from '../routes'
 import { sessionState } from '../stores/session'
 
@@ -11,7 +12,8 @@ const router = useRouter<typeof routes>()
 const wasForced = sessionState.user?.must_change_password === true
 
 async function onChanged(): Promise<void> {
-  if (wasForced) await router.push('profile')
+  // A desktop pairing that waited for the change goes on (ADR 0043).
+  if (wasForced) await router.push(hasPending() ? 'oauthAuthorize' : 'profile')
 }
 </script>
 

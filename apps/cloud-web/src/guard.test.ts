@@ -51,6 +51,11 @@ describe('the guard decides', () => {
     ['logged out, games', noUser, 'games', 'login'],
     ['logged out, devices', noUser, 'devices', 'login'],
     ['must change, games', mustChange, 'games', 'changePassword'],
+    // The consent page reads its query first, then sends the visitor on by itself (ADR 0043).
+    ['logged out, consent', noUser, 'oauthAuthorize', true],
+    ['logged in, consent', member, 'oauthAuthorize', true],
+    ['must change, consent', mustChange, 'oauthAuthorize', true],
+    ['setup due, consent', needsSetup, 'oauthAuthorize', 'setup'],
     ['logged in, login', member, 'login', 'profile'],
     ['logged in, profile', member, 'profile', true],
     ['logged in, change password (voluntary)', member, 'changePassword', true],

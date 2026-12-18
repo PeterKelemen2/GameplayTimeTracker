@@ -1,6 +1,8 @@
 // One function per API call the UI makes, typed with the generated bindings.
 import type {
   AdminUser,
+  AuthorizeRequest,
+  AuthorizeResponse,
   ChangePasswordRequest,
   CreateInviteRequest,
   CreatedInvite,
@@ -88,6 +90,10 @@ export const getDailyStats = (from: string, to: string, tz: string) =>
   api.get<DailyStats>(`${API}/stats/daily?${new URLSearchParams({ from, to, tz })}`)
 export const getGameTotals = (tz: string) =>
   api.get<GameTotals[]>(`${API}/stats/games?${new URLSearchParams({ tz })}`)
+
+/** The consent page's decision (ADR 0043). */
+export const authorize = (body: AuthorizeRequest) =>
+  api.post<AuthorizeResponse>(`${API}/oauth/authorize`, body)
 
 export const listDevices = () => api.get<Device[]>(`${API}/devices`)
 export const updateDevice = (

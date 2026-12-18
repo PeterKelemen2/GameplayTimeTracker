@@ -16,8 +16,17 @@ export interface GuardState {
   user: User | null
 }
 
-/** Pages that anyone may open, logged in or not. */
-const PUBLIC: ReadonlySet<Name> = new Set(['login', 'register', 'invite', 'notFound'])
+/**
+ * Pages that anyone may open, logged in or not. The consent page is one: it must read its query before anything
+ * else, and then sends a visitor who is not logged in (or must change the password) on by itself (ADR 0043).
+ */
+const PUBLIC: ReadonlySet<Name> = new Set([
+  'login',
+  'register',
+  'invite',
+  'notFound',
+  'oauthAuthorize',
+])
 
 /** The permission that each admin page needs. */
 const ADMIN_PERMISSION: Partial<Record<Name, string>> = {
