@@ -159,7 +159,13 @@ export type FieldError =
 /**  A role name that does not exist. */
 "validation.role_unknown" | 
 /**  A number outside its allowed range, for example an invite lifetime. */
-"validation.out_of_range";
+"validation.out_of_range" | 
+/**
+ *  A `tz` that is not an IANA zone of the bundled database ([ADR 0048]).
+ * 
+ *  [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+ */
+"validation.time_zone_unknown";
 
 /**  The seconds of one user game on one day. */
 export type GameSeconds = {

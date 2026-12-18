@@ -16,6 +16,9 @@ governor.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
 hkdf.workspace = true
+# The daily stats in the browser's time zone (ADR 0022, 0048), with the bundled IANA database: the distroless image
+# has no /usr/share/zoneinfo.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service", "tokio"] }
 ipnet.workspace = true
 protocol.workspace = true

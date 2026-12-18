@@ -37,7 +37,8 @@ pub const BODY_LIMIT: usize = 64 * 1024;
 pub const LARGE_BODY_LIMIT: usize = 256 * 1024;
 
 /// The exact paths that get [`LARGE_BODY_LIMIT`].
-pub const LARGE_BODY_PATHS: &[&str] = &["/api/v1/devices/me/games:resolve"];
+pub const LARGE_BODY_PATHS: &[&str] =
+    &["/api/v1/devices/me/games:resolve", "/api/v1/sessions:batch"];
 
 /// The body size limit of a path.
 pub fn body_limit_for(path: &str) -> usize {

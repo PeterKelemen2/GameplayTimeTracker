@@ -10,6 +10,7 @@ mod login_limits;
 mod pairing;
 mod register;
 mod server_info;
+mod sessions;
 mod sgdb;
 
 use std::{net::SocketAddr, sync::Arc};

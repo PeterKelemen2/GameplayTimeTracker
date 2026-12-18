@@ -23,6 +23,7 @@ pub mod request_context;
 pub mod server;
 pub mod settings;
 pub mod sgdb_proxy;
+pub mod stats;
 #[cfg(test)]
 mod testing;
 pub mod users;

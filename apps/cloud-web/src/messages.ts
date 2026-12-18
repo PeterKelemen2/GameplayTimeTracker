@@ -20,6 +20,7 @@ const FIELD_MESSAGES: Record<FieldError, string> = {
   'validation.invalid_body': 'The server could not read the form. Reload the page and try again.',
   'validation.role_unknown': 'This role does not exist.',
   'validation.out_of_range': 'This value is out of range.',
+  'validation.time_zone_unknown': 'The server does not know the time zone of this browser.',
 }
 
 /** A field that needs its own words for a code. */

@@ -246,7 +246,7 @@ db_test! {
         let (alice, _, tokens) = server.alice_device().await;
         let local = Uuid::now_v7();
 
-        // Unidentified: a new user game without a catalog game, every time.
+        // Unidentified: a new user game without a catalog game.
         let reply = server.map(&tokens.access, local, json!({ "unidentified": true, "name": "Some Game" })).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
         assert_eq!(reply.json["local_game_id"], json!(local));
@@ -254,6 +254,15 @@ db_test! {
         assert_eq!(reply.json["user_game"]["sgdb_id"], Value::Null);
         let first: Uuid = reply.json["user_game"]["id"].as_str().unwrap().parse().unwrap();
         server.add_session(alice, first, tokens.device).await;
+        // A blind retry returns the same mapping and makes no second user game.
+        let retry = server.map(&tokens.access, local, json!({ "unidentified": true, "name": "Other name" })).await;
+        assert_eq!(retry.status, StatusCode::OK, "{}", retry.json);
+        assert_eq!(retry.json, reply.json);
+        assert_eq!(server.count("SELECT count(*) FROM user_games").await, 1);
+        // Another local game still gets its own.
+        let other = server.map(&tokens.access, Uuid::now_v7(), json!({ "unidentified": true, "name": "Some Game" })).await;
+        assert_ne!(other.json["user_game"]["id"], json!(first));
+        assert_eq!(server.count("SELECT count(*) FROM user_games").await, 2);
 
         // An SGDB ID: the catalog game and the user game are made; the session moves.
         let legacy = Uuid::now_v7();
@@ -277,7 +286,7 @@ db_test! {
             .await
             .unwrap();
         assert_eq!(offset_game, first);
-        assert_eq!(server.count("SELECT count(*) FROM device_game_mappings").await, 1);
+        assert_eq!(server.count("SELECT count(*) FROM device_game_mappings").await, 2);
 
         // Request errors.
         for (body, status, code) in [
@@ -300,7 +309,7 @@ db_test! {
                 .bearer(&tokens.access).send().await
                 .assert_error(StatusCode::NOT_FOUND, "not_found");
         }
-        assert_eq!(server.count("SELECT count(*) FROM user_games").await, 2);
+        assert_eq!(server.count("SELECT count(*) FROM user_games").await, 3);
     }
 }
 

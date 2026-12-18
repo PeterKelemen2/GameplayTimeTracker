@@ -161,6 +161,11 @@ pub enum FieldError {
     /// A number outside its allowed range, for example an invite lifetime.
     #[serde(rename = "validation.out_of_range")]
     OutOfRange,
+    /// A `tz` that is not an IANA zone of the bundled database ([ADR 0048]).
+    ///
+    /// [ADR 0048]: ../../../docs/decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+    #[serde(rename = "validation.time_zone_unknown")]
+    TimeZoneUnknown,
 }
 
 /// `{ field: code }` of a `validation.failed` error. Ordered, so the JSON is stable.

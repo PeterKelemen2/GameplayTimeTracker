@@ -17,7 +17,8 @@
 //! otherwise make a first sync of 200 identified games outlast the request timeout. Later new IDs are made unverified,
 //! as when the proxy cannot answer, and the hourly job checks them.
 //!
-//! **Map** errors are request errors: another user's or a deleted user game is `404`; an unknown SGDB ID is
+//! **Map** with `unidentified` is idempotent: when this device already maps the local game to an unidentified user
+//! game, that mapping is kept and returned. Map errors are request errors: another user's or a deleted user game is `404`; an unknown SGDB ID is
 //! `422 games.sgdb_unknown`; an offset out of range `422 games.offset_out_of_range`; a bad name `422 validation.failed`.
 //!
 //! [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
@@ -245,7 +246,12 @@ pub async fn map(
             games::user_game_for(&mut tx, user_id, game, &name).await?
         }
         (MapTarget::Unidentified, _) | (MapTarget::SgdbId(_), None) => {
-            games::create_unidentified(&mut tx, user_id, &name).await?
+            // Idempotent: a game that this device already maps to an unidentified user game keeps it, so a blind
+            // retry leaves no orphan user game.
+            match games::current_mapping(&mut tx, device.device_id, local_game_id).await? {
+                Some((user_game, None)) => user_game,
+                _ => games::create_unidentified(&mut tx, user_id, &name).await?,
+            }
         }
     };
     games::apply_mapping(

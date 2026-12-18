@@ -32,6 +32,12 @@
 //! | `POST /api/v1/devices/me/games:resolve`        | bearer                           | [`games::resolve`]          |
 //! | `POST /api/v1/devices/me/games/{id}:map`       | bearer                           | [`games::map`]              |
 //! | `GET /api/v1/user-games`                       | session or bearer                | [`games::list`]             |
+//! | `GET /api/v1/user-games/{id}`                  | session                          | [`stats::user_game`]        |
+//! | `POST /api/v1/sessions:batch`                  | bearer                           | [`sessions::batch`]         |
+//! | `POST /api/v1/sessions:delete`                 | bearer                           | [`sessions::delete`]        |
+//! | `GET /api/v1/sessions`                         | session                          | [`sessions::list`]          |
+//! | `GET /api/v1/stats/daily`                      | session                          | [`stats::daily`]            |
+//! | `GET /api/v1/stats/games`                      | session                          | [`stats::game_totals`]      |
 //! | `GET /api/v1/sgdb/search?term=`                | session or bearer                | [`sgdb::search`]            |
 //! | `GET /api/v1/sgdb/games/{sgdb_id}`             | session or bearer                | [`sgdb::game`]              |
 //!
@@ -49,8 +55,10 @@ pub mod me;
 pub mod oauth;
 pub mod register;
 pub mod server_info;
+pub mod sessions;
 pub mod setup;
 pub mod sgdb;
+pub mod stats;
 pub mod types;
 
 use axum::{
@@ -125,6 +133,15 @@ pub fn router(state: AppState) -> Router<AppState> {
         // `{target}` is `<local_game_id>:map`; the handler takes the suffix off.
         .route("/api/v1/devices/me/games/{target}", post(games::map))
         .route("/api/v1/user-games", get(games::list))
+        .route("/api/v1/user-games/{id}", get(stats::user_game))
+        .route(
+            "/api/v1/sessions:batch",
+            post(sessions::batch).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),
+        )
+        .route("/api/v1/sessions:delete", post(sessions::delete))
+        .route("/api/v1/sessions", get(sessions::list))
+        .route("/api/v1/stats/daily", get(stats::daily))
+        .route("/api/v1/stats/games", get(stats::game_totals))
         .route("/api/v1/sgdb/search", get(sgdb::search))
         .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
         // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the
