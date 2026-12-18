@@ -40,6 +40,10 @@ async function logOut(): Promise<void> {
   <header class="app-header">
     <RouterLink class="app-header__brand" to="home">GTT Cloud</RouterLink>
     <nav v-if="user && !user.must_change_password" class="app-header__nav" aria-label="Main">
+      <RouterLink to="games">Games</RouterLink>
+      <RouterLink to="sessions">Sessions</RouterLink>
+      <RouterLink to="stats">Stats</RouterLink>
+      <RouterLink to="devices">Devices</RouterLink>
       <RouterLink to="profile">Profile</RouterLink>
       <RouterLink v-if="adminTarget" :to="adminTarget">Admin</RouterLink>
     </nav>

@@ -4,6 +4,9 @@ import type {
   ChangePasswordRequest,
   CreateInviteRequest,
   CreatedInvite,
+  DailyStats,
+  Device,
+  GameTotals,
   CreateUserRequest,
   InviteInfo,
   LoginRequest,
@@ -13,11 +16,14 @@ import type {
   RoleInfo,
   ServerInfo,
   SessionInfo,
+  SessionListPage,
   SetRolesRequest,
   SetupRequest,
   UpdateMeRequest,
   UpdateUserRequest,
   User,
+  UserGame,
+  UserGameDetail,
 } from './bindings'
 import { createApiClient } from './client'
 
@@ -62,3 +68,30 @@ export const getRegistration = () =>
   api.get<RegistrationSettings>(`${API}/admin/settings/registration`)
 export const setRegistration = (body: RegistrationSettings) =>
   api.put<RegistrationSettings>(`${API}/admin/settings/registration`, body)
+
+export const listUserGames = () => api.get<UserGame[]>(`${API}/user-games`)
+export const getUserGame = (gameId: string) =>
+  api.get<UserGameDetail>(`${API}/user-games/${id(gameId)}`)
+
+/** One page of sessions, newest first. `before` is the `next_before` of the page before, passed back unchanged. */
+export function listSessionPage(
+  query: { userGameId?: string | null; before?: string | null } = {},
+): Promise<SessionListPage> {
+  const params = new URLSearchParams()
+  if (query.userGameId) params.set('user_game_id', query.userGameId)
+  if (query.before) params.set('before', query.before)
+  const text = params.toString()
+  return api.get<SessionListPage>(`${API}/sessions${text ? `?${text}` : ''}`)
+}
+
+export const getDailyStats = (from: string, to: string, tz: string) =>
+  api.get<DailyStats>(`${API}/stats/daily?${new URLSearchParams({ from, to, tz })}`)
+export const getGameTotals = (tz: string) =>
+  api.get<GameTotals[]>(`${API}/stats/games?${new URLSearchParams({ tz })}`)
+
+export const listDevices = () => api.get<Device[]>(`${API}/devices`)
+export const updateDevice = (
+  deviceId: string,
+  body: { name?: string; can_upload?: boolean; can_download?: boolean },
+) => api.patch<Device>(`${API}/devices/${id(deviceId)}`, body)
+export const revokeDevice = (deviceId: string) => api.delete(`${API}/devices/${id(deviceId)}`)

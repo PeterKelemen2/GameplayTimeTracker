@@ -85,6 +85,8 @@ export function describeError(error: ApiError): string {
       return 'This is the last active admin. Make another user an admin first, then try again.'
     case 'users.cannot_disable_self':
       return 'You cannot disable your own account.'
+    case 'devices.revoked':
+      return 'This device was revoked. It cannot be changed any more.'
     case 'internal':
       return 'The server had an error. Try again later.'
     case 'unknown':

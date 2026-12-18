@@ -8,7 +8,8 @@ import { loadServerInfo, serverInfoState } from './stores/serverInfo'
 import { ensureSession, hasPermission, sessionState } from './stores/session'
 
 type Name = keyof typeof routes
-export type Decision = true | { name: Name }
+/** A redirect goes to a page without params; the game page needs an ID. */
+export type Decision = true | { name: Exclude<Name, 'game'> }
 
 export interface GuardState {
   info: ServerInfo | null
@@ -40,7 +41,7 @@ export function decide(to: Name | null, { info, user }: GuardState): Decision {
   // The setup is done (or its state is unknown): nobody needs the page.
   if (name === 'setup') return { name: user ? 'profile' : 'login' }
   // `/` has no page of its own.
-  if (name === 'home') return { name: user ? 'profile' : 'login' }
+  if (name === 'home') return { name: user ? 'games' : 'login' }
   if (name === 'login' && user) return { name: 'profile' }
   if (PUBLIC.has(name)) return true
   if (!user) return { name: 'login' }

@@ -26,6 +26,9 @@ const DRAWN: readonly (readonly [foreground: TokenPath, background: TokenPath, d
   ['colors.button', 'colors.surface', 'links in panels and the header'],
   ['colors.buttonText', 'colors.button', 'buttons'],
   ['colors.buttonText', 'colors.buttonNegative', 'the plain-HTTP banner'],
+  ['colors.running', 'colors.surface', 'a game in the stats chart'],
+  ['colors.progressStart', 'colors.surface', 'a game in the stats chart'],
+  ['colors.progressEnd', 'colors.surface', 'a game in the stats chart'],
   ['colors.focusRing', 'colors.background', 'the focus ring'],
   ['colors.focusRing', 'colors.surface', 'the focus ring in panels'],
 ]

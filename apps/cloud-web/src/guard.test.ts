@@ -42,7 +42,15 @@ describe('the guard decides', () => {
     ['logged out, admin invites', noUser, 'adminInvites', 'login'],
     ['logged out, admin settings', noUser, 'adminSettings', 'login'],
     // Logged in.
-    ['logged in, home', member, 'home', 'profile'],
+    ['logged in, home', member, 'home', 'games'],
+    ['logged in, games', member, 'games', true],
+    ['logged in, game', member, 'game', true],
+    ['logged in, sessions', member, 'sessions', true],
+    ['logged in, stats', member, 'stats', true],
+    ['logged in, devices', member, 'devices', true],
+    ['logged out, games', noUser, 'games', 'login'],
+    ['logged out, devices', noUser, 'devices', 'login'],
+    ['must change, games', mustChange, 'games', 'changePassword'],
     ['logged in, login', member, 'login', 'profile'],
     ['logged in, profile', member, 'profile', true],
     ['logged in, change password (voluntary)', member, 'changePassword', true],
@@ -59,7 +67,7 @@ describe('the guard decides', () => {
     // A forced password change comes before everything that needs a login.
     ['must change, profile', mustChange, 'profile', 'changePassword'],
     ['must change, admin users', mustChange, 'adminUsers', 'changePassword'],
-    ['must change, home', mustChange, 'home', 'profile'],
+    ['must change, home', mustChange, 'home', 'games'],
     ['must change, change password', mustChange, 'changePassword', true],
     ['must change, unknown page', mustChange, 'notFound', true],
   ]
