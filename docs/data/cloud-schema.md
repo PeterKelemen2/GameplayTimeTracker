@@ -12,7 +12,7 @@ This schema is based on the original plan. The tables after it list each change 
 ```dbml
 Table users {
   id uuid [primary key]
-  email varchar [unique, not null, note: 'trimmed and stored lower-cased; at most 254 bytes; the login name']
+  email varchar [unique, not null, note: 'trimmed, NFC-normalized and stored lower-cased; at most 254 bytes; the login name']
   username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form']
   password_hash varchar [not null, note: 'Argon2id PHC string']
   display_name varchar
@@ -20,7 +20,7 @@ Table users {
   profile_picture_updated_at timestamptz [null]
   default_visibility varchar [not null, default: 'public', note: 'public | private']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
-  storage_quota_bytes bigint [null, note: 'NULL = unlimited']
+  storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
   is_active boolean [not null, default: true]
   created_at timestamptz [not null]
@@ -59,6 +59,7 @@ Table user_roles {
 
   indexes {
     (user_id, role_id) [pk]
+    role_id
   }
 }
 
@@ -68,18 +69,25 @@ Table role_permissions {
 
   indexes {
     (role_id, permission_id) [pk]
+    permission_id
   }
 }
 
 Table invites {
   id uuid [primary key]
-  token_hash varchar [unique, not null]
+  token_hash varchar [unique, not null, note: 'sha256 hex of the token; the token itself is never stored']
   created_by_user_id uuid [not null]
   role_id uuid [not null]
   expires_at timestamptz [not null]
   used_by_user_id uuid [null]
   used_at timestamptz [null]
   created_at timestamptz [not null]
+
+  indexes {
+    created_by_user_id
+    role_id
+    used_by_user_id
+  }
 }
 
 Table devices {
@@ -103,7 +111,7 @@ Table auth_sessions {
   id uuid [primary key]
   user_id uuid [not null]
   device_id uuid [null, note: 'NULL for web sessions; created in M5 without its foreign key; M6 adds it with devices']
-  session_type varchar [not null, note: 'web | device']
+  session_type varchar [not null, note: 'web | device; a web session never has a device_id (CHECK)']
   token_hash varchar [null, note: 'sha256 hex of the secret. web: cookie token; device: current access token']
   access_expires_at timestamptz [null]
   refresh_token_hash varchar [null, note: 'device only; rotated on every use (compare-and-swap)']
@@ -363,18 +371,20 @@ Table audit_log {
   indexes {
     created_at
     (target_type, target_id)
+    actor_user_id
   }
 }
 
-Ref: user_roles.user_id > users.id
-Ref: user_roles.role_id > roles.id
-Ref: role_permissions.role_id > roles.id
-Ref: role_permissions.permission_id > permissions.id
-Ref: invites.created_by_user_id > users.id
-Ref: invites.role_id > roles.id
+Ref: user_roles.user_id > users.id [delete: cascade]
+Ref: user_roles.role_id > roles.id [delete: restrict]
+Ref: role_permissions.role_id > roles.id [delete: cascade]
+Ref: role_permissions.permission_id > permissions.id [delete: cascade]
+Ref: invites.created_by_user_id > users.id [delete: cascade]
+Ref: invites.role_id > roles.id [delete: restrict]
+Ref: invites.used_by_user_id > users.id [delete: set null]
 
 Ref: devices.user_id > users.id
-Ref: auth_sessions.user_id > users.id
+Ref: auth_sessions.user_id > users.id [delete: cascade]
 Ref: auth_sessions.device_id > devices.id // added by the M6 migration
 Ref: oauth_authorization_codes.user_id > users.id
 
@@ -402,7 +412,7 @@ Ref: game_sessions.device_id > devices.id
 Ref: live_sessions.device_id > devices.id
 Ref: live_sessions.user_game_id > user_games.id
 Ref: live_sessions.user_id > users.id
-Ref: audit_log.actor_user_id > users.id
+Ref: audit_log.actor_user_id > users.id [delete: no action]
 Ref: private_mode_periods.user_id > users.id
 Ref: imported_offsets.user_id > users.id
 Ref: imported_offsets.user_game_id > user_games.id
@@ -439,7 +449,16 @@ The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move
 - **Append-only audit log.** `audit_log` has a `BEFORE UPDATE OR DELETE … FOR EACH ROW` trigger and a
   `BEFORE TRUNCATE … FOR EACH STATEMENT` trigger that raise an exception. The server uses one database user that owns
   the tables, so a `REVOKE` would not bind it; the trigger does. It guards against app bugs and SQL injection through
-  the app, not against the owner or a superuser, who can drop it.
+  the app, not against the owner or a superuser, who can drop it. The example setup connects as a role that is not a
+  superuser, and the server logs a warning at start when its role is one ([ADR 0042]).
+- **Delete rules.** M5 never deletes a user (admins disable users), but the rules say what a later feature that does
+  must handle:
+  - What belongs to a user goes with it: `user_roles`, `auth_sessions` and the invites that the user created
+    (`CASCADE`).
+  - An invite that a user redeemed stays, without the user (`SET NULL`).
+  - Audit entries are history. A user with audit entries cannot be deleted (`NO ACTION`), and the trigger refuses to
+    change the entries.
+  - A role that users or invites hold cannot be deleted (`RESTRICT`). Its grants go with it (`CASCADE`).
 - **Queries** are runtime `sqlx::query` and `query_as` with binds, not the `query!` macros, so the build needs no
   database.
 - **Pool.** `GTT_DB_MAX_CONNECTIONS` connections (default 10); acquiring one times out after 5 s.
@@ -521,3 +540,4 @@ a session ID could log its user out.
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
 [ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
 [ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md
+[ADR 0042]: ../decisions/0042-m5-security-review-decisions.md

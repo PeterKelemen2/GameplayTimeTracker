@@ -7,14 +7,31 @@ GTT Cloud is a self-hosted server shipped as one Docker image. It contains:
 
 It needs a Postgres database and a writable data volume.
 
+## Status
+
+M5 built the server itself: the HTTP surface, the security headers and limits, accounts, web sessions, roles and
+permissions, the audit log, the account and admin pages of the web UI, the image and the example compose file. The
+other sections describe later milestones. They are design only, and no code reads them yet:
+
+| Milestone | Sections                                                                                       |
+|-----------|------------------------------------------------------------------------------------------------|
+| M6        | Desktop pairing, per-device permissions, game identity                                         |
+| M7        | Save storage: uploads, snapshots, versioning, downloads, admin access to saves                 |
+| M8        | Presence and public stats, rankings, profile pictures, the SGDB proxy                          |
+
 ## HTTP surface
 
 | Prefix          | Purpose                                        | Auth                                  |
 |-----------------|------------------------------------------------|---------------------------------------|
-| `/api/v1/...`   | JSON API for the web UI and desktop clients    | Web: session cookie. Desktop: bearer access token. |
-| `/oauth/...`    | Authorization and token endpoints for desktop pairing | See below                             |
+| `/api/v1/...`   | JSON API for the web UI and desktop clients    | Web: session cookie. Desktop: bearer access token (M6). |
+| `/oauth/...`    | Authorization and token endpoints for desktop pairing (M6) | See below                 |
 | `/healthz`      | `200` when the database answers `SELECT 1` within 2 s, else `503` ([ADR 0040]) | None          |
 | `/*`            | SPA assets. Unknown paths return `index.html`. | None                                  |
+
+M5 has no `/oauth/...` routes yet: a `GET` there gets the SPA, and any other method gets `405`. Under `/api/`, a path
+that no route matches gets `404 not_found` in the error shape, for every method. Under `/assets/`, a file that does
+not exist gets a plain `404`, never `index.html`. Files under `/assets/` have hashed names, so they are cached for a
+year (`immutable`); the other files of the web UI are sent with `Cache-Control: no-cache`.
 
 `GET /api/v1/server-info` is public ([ADR 0039]). Its type lives in the `protocol` crate:
 
@@ -29,11 +46,82 @@ It needs a Postgres database and a writable data volume.
 
 The desktop calls it first, before it pairs.
 
+### API routes (M5)
+
+A body is JSON. A request with a method other than `GET` passes the CSRF check first
+([§ Web sessions](#web-sessions)).
+
+| Route                                          | Needs                               | Answer                                            |
+|------------------------------------------------|-------------------------------------|---------------------------------------------------|
+| `GET /api/v1/server-info`                      | nothing                             | The table above                                   |
+| `POST /api/v1/setup`                           | a setup token                       | `201`, the admin, and a session cookie            |
+| `POST /api/v1/auth/login`                      | email and password                  | `200`, the user, and a session cookie             |
+| `POST /api/v1/auth/register`                   | nothing, or an invite token         | `201`, the user, and a session cookie             |
+| `POST /api/v1/auth/logout`                     | a session                           | `204`; the session ends and the cookie is cleared |
+| `GET /api/v1/me`                               | a session                           | The user object                                   |
+| `PATCH /api/v1/me`                             | a session                           | The user with the new display name                |
+| `POST /api/v1/me/password`                     | a session                           | `204`; revokes the user's other sessions          |
+| `GET /api/v1/me/sessions`                      | a session                           | The user's web sessions that still work           |
+| `DELETE /api/v1/me/sessions/{id}`              | a session                           | `204`; another user's session ID is `404`         |
+| `GET /api/v1/admin/users`                      | `users.manage`                      | All users, with their roles                       |
+| `POST /api/v1/admin/users`                     | `users.manage`                      | `201`, the new user                               |
+| `PATCH /api/v1/admin/users/{id}`               | `users.manage`                      | The user, after a change of `display_name` or `is_active` |
+| `PUT /api/v1/admin/users/{id}/roles`           | `users.manage`                      | The user, with the new set of roles               |
+| `POST /api/v1/admin/users/{id}/password-reset` | `users.manage`                      | `204`; sets a temporary password                  |
+| `GET /api/v1/admin/roles`                      | `users.manage`                      | The roles                                         |
+| `GET /api/v1/admin/invites`                    | `users.manage`                      | The invites, without tokens                       |
+| `POST /api/v1/admin/invites`                   | `users.manage`                      | `201`, the invite, with its token and `/invite?token=…` path once |
+| `DELETE /api/v1/admin/invites/{id}`            | `users.manage`                      | `204`; only an unused invite                      |
+| `GET /api/v1/admin/settings/registration`      | `server.settings`                   | The registration mode                             |
+| `PUT /api/v1/admin/settings/registration`      | `server.settings`                   | The registration mode, changed                    |
+
+A session is the cookie of [§ Web sessions](#web-sessions). While `must_change_password` is set, only `GET /api/v1/me`,
+`POST /api/v1/me/password` and `POST /api/v1/auth/logout` work ([§ Users](#users)). The login response and
+`GET /api/v1/me` return `{ id, email, username, display_name, roles, permissions, must_change_password, created_at }`.
+
+### Errors
+
+An error has the shape `{ code, message, details? }`. The UI branches on `code` and never on `message`. A cause that is
+a bug or a failed database call is logged and not sent: the client gets `internal` with the text "internal server
+error".
+
+| Code                            | Status | When                                                                          |
+|---------------------------------|--------|-------------------------------------------------------------------------------|
+| `not_found`                     | 404    | No route or resource matches, or an ID that is not yours                      |
+| `auth.unauthenticated`          | 401    | No valid session                                                              |
+| `auth.invalid_credentials`      | 401    | Wrong email or password, an unknown email or a disabled account               |
+| `auth.password_change_required` | 403    | The user must change the password first                                       |
+| `auth.forbidden`                | 403    | Logged in, but without the permission                                         |
+| `auth.busy`                     | 429    | Every password hashing slot is in use; `Retry-After: 1`                       |
+| `rate_limited`                  | 429    | A rate limit; `Retry-After` in seconds                                        |
+| `csrf.rejected`                 | 403    | The CSRF check failed                                                         |
+| `request.too_large`             | 413    | The body is over the limit                                                    |
+| `request.timeout`               | 408    | The body stalled for 10 s, or the request took over 30 s                      |
+| `validation.failed`             | 422    | A field is not valid; `details` maps each field to a code                     |
+| `setup.invalid_token`           | 403    | The setup token is unknown or expired (a used token is gone)                  |
+| `setup.already_done`            | 409    | A user exists already                                                         |
+| `invite.invalid`                | 403    | The invite is unknown, used, expired or its creator may not invite            |
+| `registration.closed`           | 403    | Registration is `closed`                                                      |
+| `users.email_taken`             | 409    | The email is in use                                                           |
+| `users.username_taken`          | 409    | The username is in use                                                        |
+| `users.last_admin`              | 409    | The change would leave the server without an active admin                     |
+| `users.cannot_disable_self`     | 409    | An admin tried to disable their own account                                   |
+| `internal`                      | 500    | A bug or a failed database call                                               |
+
+The codes in `details` are `validation.required`, `validation.email_invalid`, `validation.username_too_short`,
+`validation.username_too_long`, `validation.username_invalid`, `validation.display_name_too_long`,
+`validation.display_name_invalid`, `validation.password_too_short`, `validation.password_too_long`,
+`validation.current_password_wrong`, `validation.password_unchanged`, `validation.invalid_body` (the body is not JSON
+of the expected shape), `validation.role_unknown` and `validation.out_of_range` (an invite lifetime). The web UI gets
+all of them as generated types ([frontend.md](frontend.md#tokens-requests-and-types)).
+
 ### Configuration
 
 The server reads its settings from environment variables. Invalid settings stop the server with a clear error, never
-a panic. A secret given both plainly and as `_FILE` is a startup error. A `_FILE` value loses one trailing newline
-(`\n` or `\r\n`).
+a panic, and the error never contains a secret. An empty value counts as unset. In M5 two secrets also have a `_FILE`
+form, which names a file that holds the value: `GTT_DATABASE_URL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD`. A secret given
+both plainly and as `_FILE` is a startup error. A `_FILE` value loses one trailing newline (`\n` or `\r\n`), and an
+empty file is an error.
 
 | Variable                                  | Default               | Meaning                                                        |
 |-------------------------------------------|-----------------------|----------------------------------------------------------------|
@@ -47,8 +135,8 @@ a panic. A secret given both plainly and as `_FILE` is a startup error. A `_FILE
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin ([ADR 0037])                  |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin                            |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin                            |
-| `GTT_DATA_DIR`                            | unset                 | The data volume. Documented for M7; M5 does not read it        |
-| `RUST_LOG`                                | unset                 | Log filter (`tracing`)                                         |
+| `GTT_DATA_DIR`                            | unset                 | The data volume. The image sets `/data`. M5 does not read it; M7 does |
+| `RUST_LOG`                                | `info`                | Log filter (`tracing`). The log is JSON lines on stdout        |
 
 Later milestones add the settings named in the sections below (`GTT_DEFAULT_QUOTA_BYTES`, `GTT_SGDB_API_KEY` and
 others).
@@ -179,7 +267,7 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   - A token that does not work gets `403 invite.invalid` before the password is hashed. The transaction consumes the
     invite first, then inserts the user, then records the user on the invite (`used_by_user_id` needs the user row
     first). So without a usable invite, the answer never shows whether an email is taken, and a registration that
-    fails (a taken email) leaves the invite unused.
+    fails (a taken email or username) leaves the invite unused.
   - On success the user is logged in, and the audit log gets `user.register` (`via`: `invite` with the invite's ID,
     or `open`).
 - **Invites.** An admin creates an invite with a role (`user` or `admin`) and a lifetime of 1 hour to 30 days
@@ -212,7 +300,8 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
 - **No account enumeration.** Every failed login gets the same `401 auth.invalid_credentials` and takes the same
   time. For an unknown email, the server still verifies the password against a dummy hash made at start, so the
   response time does not show which emails exist. A disabled user's real hash is verified, then the same error is
-  returned. Registration does answer `409 users.email_taken`; it is `closed` by default and rate-limited.
+  returned. Registration does answer `409 users.email_taken` and `409 users.username_taken`; it is `closed` by default
+  and rate-limited.
 - **Session revocation.**
   - Changing a password revokes all of the user's other sessions and devices, and keeps the current session.
   - An admin password reset and disabling a user (`is_active = false`) revoke all of them.
@@ -767,15 +856,17 @@ volumes:
   caddy-config:
 ```
 
-- **Secrets.** Every secret setting (`GTT_DATABASE_URL`, `GTT_SGDB_API_KEY`, `GTT_BOOTSTRAP_ADMIN_PASSWORD`) also
-  has a `_FILE` form, and the documentation uses that form. Plain environment variables show up in `docker inspect`
-  and in process listings. The example contains no default passwords, because people copy examples as they are. The
-  compose file mounts each secret file from `docker/secrets/` by bind mount, so the file keeps the owner and mode that
-  it has on the host. The server runs as user 65532, not as the operator, so the files must be readable by every user
-  (`chmod 644`) while the folder stays private (`chmod 700`). Three files ([ADR 0042]):
+- **Secrets.** In M5, two secret settings have a `_FILE` form: `GTT_DATABASE_URL` and
+  `GTT_BOOTSTRAP_ADMIN_PASSWORD`. `GTT_SGDB_API_KEY` gets one when the SGDB proxy arrives in M8. The documentation uses
+  the `_FILE` form. Plain environment variables show up in `docker inspect` and in process listings. The example
+  contains no default passwords, because people copy examples as they are. The compose file mounts each secret file
+  from `docker/secrets/` by bind mount, so the file keeps the owner and mode that it has on the host. The server runs
+  as user 65532, not as the operator, so the files must be readable by every user (`chmod 644`) while the folder stays
+  private (`chmod 700`). Three files ([ADR 0042]):
   - `postgres_password`: the database superuser `postgres`, for the operator only.
   - `gtt_db_password`: the role `gtt` that the server connects as. `docker/postgres-init/10-gtt-role.sh` creates it on
-    the first start, `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, with the database `gtt` that it owns.
+    the first start, `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`, with the database `gtt`
+    that it owns.
   - `gtt_database_url`: `postgres://gtt:<gtt_db_password>@db:5432/gtt`.
 
   Use hex passwords (`openssl rand -hex 32`): they need no escaping in the URL. The server logs a warning at start
@@ -783,17 +874,24 @@ volumes:
 - **Without a proxy** (plain HTTP on a LAN), publish `8080:8080` on `gtt` and leave `GTT_TRUSTED_PROXIES` unset.
 - **Image.** A multi-stage build: the web UI with node and pnpm, then `cloud-server` in release mode, then the runtime
   image `gcr.io/distroless/cc-debian12:nonroot`. All three base images are pinned by digest. It runs as the nonroot
-  user (uid 65532), owns `/data`, and exposes `8080`. It has no shell and no `curl`. The Dockerfile has no `VOLUME`
+  user (uid 65532), owns `/data`, and exposes `8080`. The binary belongs to root, so the server cannot replace itself.
+  The image has no shell and no `curl`. `.dockerignore` is an allow list, and it takes `.env*`, `*.local`, `*.pem` and
+  `*.key` files out again, also inside the folders that it puts back in ([ADR 0042]). The Dockerfile has no `VOLUME`
   line: the server writes nothing to `/data` before M7, and `VOLUME` makes Docker create an anonymous volume at every
   `docker run` without `-v`. A named volume that is first mounted on `/data` takes the owner of the image's
   directory, so the server can write to it. CI builds the image, starts it against Postgres, and pushes nothing.
-- **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`: the subcommand reads `GTT_BIND` only (not the
-  database URL), connects to the loopback address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to
-  a specific bind address, sends `GET /healthz` and exits with 0 on a `200` status line, otherwise with 1 and one
-  line on stderr. The whole check has a 3 s limit. Without arguments (or with `serve`) the binary serves. An unknown
-  subcommand prints the usage and exits with 2.
+- **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`, every 30 s, with a timeout of 5 s, a start
+  period of 20 s and 3 retries. The subcommand reads `GTT_BIND` only (not the database URL), connects to the loopback
+  address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to a specific bind address, sends
+  `GET /healthz` and exits with 0 on a `200` status line, otherwise with 1 and one line on stderr. The whole check has
+  a 3 s limit. Without arguments (or with `serve`) the binary serves. An unknown subcommand prints the usage and exits
+  with 2.
 - **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
-  lock, so several replicas can start at the same time safely ([ADR 0036]).
+  lock, so several replicas can start at the same time safely ([ADR 0036]). While the database refuses connections
+  (for example, it is still starting), the server tries again every second for 30 s, then stops. A wrong password or a
+  missing database stops it at once.
+- **Database connection.** The server connects to Postgres without TLS: the build has no TLS feature for `sqlx`. Keep
+  the database on a private network, as the example does (`internal: true`).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
   [operator guide](../guides/cloud-operator.md#backups) says how, and how to restore.
 - **Test database.** `docker/compose.test.yml` runs the pinned Postgres 17 on `127.0.0.1:55432` for the DB tests

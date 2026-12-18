@@ -45,7 +45,7 @@ cloud accounts, and the cloud stores copies of data that the desktop owns.
 | `cloud-web`      | Vue 3 + TS SPA           | Web UI for users and admins.                                                 |
 | `protocol`       | Rust library crate       | Request and response types shared by `desktop-core` and `cloud-server`.      |
 | `sgdb`           | Rust library crate       | SteamGridDB client, used directly by desktop and by the cloud proxy.         |
-| `@gtt/ui`        | Vue package              | Shared router, SVG icons, theme engine, base components.                     |
+| `@gtt/ui`        | Vue package              | Shared router, SVG icons, theme engine, and the CSS of buttons, fields and panels. |
 
 ## Repository layout
 
@@ -73,7 +73,7 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 |----------------------|------------------------------------------------|-----------------------------------------------------------------------------------------------|
 | Language (backend)   | Rust (stable), tokio                           |                                                                                               |
 | Desktop shell        | Tauri 2                                        | Plugins in use: single-instance, autostart, dialog. Planned: opener (external links), updater |
-| HTTP server          | axum + tower / tower-http                      |                                                                                               |
+| HTTP server          | axum + tower / tower-http                      | Cloud: its own accept loop on hyper-util, with timeouts and a connection cap ([ADR 0042])     |
 | Database access      | sqlx                                           | SQLite on desktop, Postgres 17 on cloud. Migrations embedded; runtime queries, no `query!` macros ([ADR 0036]) |
 | Process listing      | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)                                              |
 | Images               | `image` crate, `pelite` for PE icon extraction |                                                                                               |
@@ -136,3 +136,4 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 [ADR 0037]: ../decisions/0037-accounts-passwords-bootstrap-registration-invites.md
 [ADR 0039]: ../decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 [ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
+[ADR 0042]: ../decisions/0042-m5-security-review-decisions.md

@@ -63,7 +63,8 @@ The image runs as the user 65532, not as root. It has no shell and no `curl`.
 
 ## First start
 
-Do these steps in `<checkout>/docker`. Git ignores the files `Caddyfile` and `secrets/` there.
+Do these steps in `<checkout>/docker`. Git ignores the files `compose.yml` and `Caddyfile` and the folder `secrets/`
+there.
 
 1. Copy the example files:
 
@@ -196,7 +197,8 @@ They also leave a password in your files. If the database is ever empty again, t
 
 New accounts are `closed` by default: only admins create users. An admin can set the registration mode to `invite`
 or `open` in the web UI. The server sends no email, so an admin resets a password by hand
-([cloud.md § Users](../architecture/cloud.md#users)).
+([cloud.md § Users](../architecture/cloud.md#users)). If the only admin forgets their password, nobody can reset it,
+because there is no reset command yet. Make a second admin account as a spare.
 
 ## TLS and reverse proxies
 
@@ -312,7 +314,7 @@ Do not forward the port to the internet.
 
 What changes:
 
-- The web UI shows a banner on every page: passwords and session cookies travel unencrypted.
+- The web UI shows a banner on every page: passwords and tokens are sent in plain text.
 - The desktop app shows the same warning at pairing, and asks you to confirm it once per server.
 - The session cookie is `gtt_session`, without `Secure`, and the server sends no HSTS.
 - A session on HTTP does not carry over to HTTPS. When you add TLS later, users log in again.
@@ -321,6 +323,7 @@ What changes:
 
 The server limits requests. A refused request gets `429 rate_limited` with `Retry-After`.
 Per client IP, every route allows 600 requests a minute (burst 300), and a login allows 20 attempts in 5 minutes.
+A session cookie also has its own limit of 300 requests a minute (burst 120).
 A failed login also slows the next attempts for that email, and a login never locks an account.
 Setup and registration allow 10 requests in 15 minutes per IP. The exact rules are in
 [cloud.md § Users](../architecture/cloud.md#users).
@@ -334,6 +337,8 @@ all are in use, a new connection waits until one closes. A client must send each
 server closes an idle connection 10 s after its last answer. A request body that stops for 10 s, or a request that
 takes more than 30 s, gets `408 request.timeout`. So a client that sends slowly on purpose cannot hold connections
 open for long. On a small host, set `GTT_MAX_CONNECTIONS` lower: each open connection costs a little memory.
+On `docker stop` (SIGTERM) or Ctrl-C, the server stops accepting connections and lets open requests finish for up to
+10 s.
 
 Password hashing has its own limit. One Argon2id hash uses 19 MiB of memory. `GTT_HASH_CONCURRENCY` says how many
 hashes run at once. When all slots are taken, a login gets `429 auth.busy`, and the client tries again after one
@@ -517,8 +522,9 @@ an IP address or `localhost`: to open it by a host name, set `GTT_PUBLIC_URL` to
 
 **`gtt` is `unhealthy`, or restarts again and again.**
 Read `docker compose logs gtt`. A bad setting stops the server with `Error: invalid configuration` and a
-`Caused by` line that names the variable. To run the check yourself, use
-`docker compose exec gtt /cloud-server healthcheck`. It prints one line when it fails.
+`Caused by` line that names the variable. When the database refuses connections at the start, the server tries again
+every second for 30 s, then stops. A wrong password or a missing database stops it at once.
+To run the check yourself, use `docker compose exec gtt /cloud-server healthcheck`. It prints one line when it fails.
 `/healthz` answers `503` when Postgres does not answer: read `docker compose logs db`.
 A common cause is a changed secret. The database keeps its old passwords ([First start](#first-start), step 2).
 To change the password of `gtt`, run

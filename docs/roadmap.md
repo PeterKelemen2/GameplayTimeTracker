@@ -131,6 +131,28 @@ at all, and the release workflow has not run yet.
   unknown accounts.
 - Docker image and the example compose file. Operator guide covering TLS, proxies and backups.
 
+**Done.** Postgres with one migration per milestone, an append-only audit log by trigger, and DB tests against a
+pinned Postgres 17 ([ADR 0036](decisions/0036-postgres-schema-migrations-and-test-database.md)). Argon2id behind a
+semaphore with a dummy hash, the setup token and the env bootstrap, registration modes and invites
+([ADR 0037](decisions/0037-accounts-passwords-bootstrap-registration-invites.md)). Web sessions with hashed tokens, the
+CSRF header and Origin check, `must_change_password` enforced by the server, and permission marker types
+([ADR 0038](decisions/0038-web-sessions-csrf-and-permission-checks.md)). Security headers, the 64 KiB body limit,
+trusted proxies, per-replica rate limits and `server-info`
+([ADR 0039](decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md)). The distroless image with a
+healthcheck subcommand, the example compose file and a CI image build, with no published image
+([ADR 0040](decisions/0040-docker-image-and-example-compose.md)). The web UI with setup, login, registration, profile
+and admin pages, with shared styles in `@gtt/ui` ([ADR 0041](decisions/0041-the-m5-web-ui.md)). The
+[operator guide](guides/cloud-operator.md) covers TLS, proxies, backups and upgrades. A security review of the whole
+milestone closed its gaps ([ADR 0042](decisions/0042-m5-security-review-decisions.md)): connection timeouts and a
+connection cap; the login limits now also cover the password change; an invite stops working when its creator loses
+admin rights; the example connects as a database role that is not a superuser; a host name without `GTT_PUBLIC_URL`
+no longer gives a server origin from the `Host` header; the temporary password cannot be reused as the new one; and
+usernames are ASCII, with no invisible characters in display names. Not tested: the server behind a real reverse proxy
+with TLS (only Caddy with `tls internal` ran locally, and the nginx and Traefik configs not at all), several replicas
+(each one has its own rate limits and logs its own setup token), Docker's userland proxy with IPv6 clients, HTTP/2 abuse, whether
+browsers keep the setup URL in their history despite `replaceState`, and the image built from a clean cache (only CI
+does that).
+
 ## M6: Pairing and session sync
 
 - `/oauth/authorize` and `/oauth/token` with PKCE and loopback redirect. Devices, token rotation, revocation.

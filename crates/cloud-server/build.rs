@@ -3,7 +3,7 @@
 //
 // The DB tests need a Postgres named by `DATABASE_URL` (ADR 0036). Without it they are compiled with
 // `#[ignore]` and a reason, so `cargo test` passes without Docker and the output says why they did not
-// run. See `db_test!` in `src/db/tests.rs`.
+// run. See `db_test!` in `src/testing.rs`.
 fn main() {
     println!("cargo::rerun-if-changed=migrations");
     println!("cargo::rerun-if-env-changed=DATABASE_URL");

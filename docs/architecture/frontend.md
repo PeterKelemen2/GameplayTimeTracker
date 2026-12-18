@@ -384,19 +384,24 @@ desktop components stay in the desktop: the web UI has no modal dialog yet, and 
 
 ### Pages (M5)
 
-| Page                | What it holds                                                                                       |
-|---------------------|-----------------------------------------------------------------------------------------------------|
-| Setup               | The first admin: email, username, password. Opened through `/setup?token=…` from the server log     |
-| Login               | Email and password                                                                                  |
-| Register            | Open registration, and invite redemption through `/invite?token=…`                                  |
-| Change password     | The forced change while `must_change_password` is set                                               |
-| Profile             | Display name, password change, the active web sessions with **Revoke**                              |
-| Admin: users        | Create, disable and enable, role, password reset to a temporary password                            |
-| Admin: invites      | Create with a role and a lifetime, list, revoke. The new link is shown once                         |
-| Admin: registration | The registration mode: closed, invite or open                                                       |
+| Page                | Path                | What it holds                                                                       |
+|---------------------|---------------------|-------------------------------------------------------------------------------------|
+| Setup               | `/setup?token=…`    | The first admin: email, username, password. The link comes from the server log      |
+| Login               | `/login`            | Email and password                                                                  |
+| Register            | `/register`         | The sign-up form in `open` mode. In `invite` or `closed` mode, a note instead       |
+| Invite              | `/invite?token=…`   | The sign-up form for an invite link. It asks for the token when the link had none   |
+| Change password     | `/change-password`  | The forced change while `must_change_password` is set                               |
+| Profile             | `/profile`          | Display name, password change, the active web sessions with **Revoke**              |
+| Admin: users        | `/admin/users`      | Create, disable and enable, role, password reset to a temporary password            |
+| Admin: invites      | `/admin/invites`    | Create with a role and a lifetime, list, revoke. The new link is shown once         |
+| Admin: registration | `/admin/settings`   | The registration mode: closed, invite or open                                       |
 
-When `server-info.tls` is `false`, every page shows a persistent banner: passwords and session cookies travel
-unencrypted ([ADR 0003]).
+`/` has no page: the guard sends a visitor to the profile or to the login. Login, register and invite are open to
+visitors who are not logged in. A logged-in user who opens the login page goes to the profile.
+
+When `server-info.tls` is `false`, every page shows a persistent banner that cannot be closed: "This connection is not
+encrypted. Passwords and tokens are sent in plain text." ([ADR 0003]). When `server-info` cannot be read, the shell
+shows "Cannot reach the server" with a **Try again** button.
 
 ### Tokens, requests and types
 
@@ -409,9 +414,11 @@ unencrypted ([ADR 0003]).
 - **API types** are generated with `specta` into `apps/cloud-web/src/api/bindings.ts`. A test fails when the file is
   stale, as for the desktop bindings. The file is never edited by hand.
 - **Router guard.** A visitor who is not logged in goes to the login page, or to the setup page while
-  `server-info.setup_required` is `true`. A user with `must_change_password` goes to the change-password page. The
-  admin pages need `users.manage`. The guard reads `GET /api/v1/me`, which the server allows while a password change
-  is due. The server enforces every rule again.
+  `server-info.setup_required` is `true`; with no user on the server, the setup page is the only page. A user with
+  `must_change_password` goes to the change-password page. The users and invites pages need `users.manage`, and the
+  registration page needs `server.settings`; a user without the permission goes to the profile, and the admin links
+  show only for the permissions that the user holds. The guard reads `GET /api/v1/me`, which the server allows while a
+  password change is due. The server enforces every rule again.
 
 ## Security rules
 
@@ -464,6 +471,8 @@ unencrypted ([ADR 0003]).
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - Icon-only buttons have an `aria-label`.
+- In the cloud web UI, after each navigation the tab title changes and the focus moves to the page heading, so a
+  screen reader and a keyboard user know that the page changed.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md

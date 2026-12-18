@@ -39,3 +39,5 @@ scripts/probe-output/
 # The example compose file reads its secrets and Caddyfile from here (docker/compose.example.yml)
 /docker/secrets/
 /docker/Caddyfile
+# The operator guide tells operators to copy the example to this name and edit it (their domain and subnet)
+/docker/compose.yml
