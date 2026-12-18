@@ -10,25 +10,30 @@ It needs a Postgres database and a writable data volume.
 ## Status
 
 M5 built the server itself: the HTTP surface, the security headers and limits, accounts, web sessions, roles and
-permissions, the audit log, the account and admin pages of the web UI, the image and the example compose file. The
-other sections describe later milestones. They are design only, and no code reads them yet:
+permissions, the audit log, the account and admin pages of the web UI, the image and the example compose file.
+
+M6 is being built: desktop pairing, per-device permissions (stored and shown; M7 enforces them), game identity,
+session sync, the search and game lookup of the SGDB proxy, and the games, sessions, stats and devices pages of the web
+UI ([ADR 0043] to [ADR 0049]). The other sections describe later milestones. They are design only, and no code reads
+them yet:
 
 | Milestone | Sections                                                                                       |
 |-----------|------------------------------------------------------------------------------------------------|
-| M6        | Desktop pairing, per-device permissions, game identity                                         |
-| M7        | Save storage: uploads, snapshots, versioning, downloads, admin access to saves                 |
-| M8        | Presence and public stats, rankings, profile pictures, the SGDB proxy                          |
+| M7        | Save storage: uploads, snapshots, versioning, downloads, admin access to saves; enforcing the per-device permissions |
+| M8        | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy |
 
 ## HTTP surface
 
 | Prefix          | Purpose                                        | Auth                                  |
 |-----------------|------------------------------------------------|---------------------------------------|
-| `/api/v1/...`   | JSON API for the web UI and desktop clients    | Web: session cookie. Desktop: bearer access token (M6). |
-| `/oauth/...`    | Authorization and token endpoints for desktop pairing (M6) | See below                 |
+| `/api/v1/...`   | JSON API for the web UI and desktop clients    | Web: session cookie. Desktop: bearer access token (M6) |
+| `/oauth/...`    | Desktop pairing (M6): `GET /oauth/authorize` serves the SPA's consent page; `POST /oauth/token` exchanges a code or a refresh token | `/oauth/token`: the code or refresh token in the body; never cookies |
 | `/healthz`      | `200` when the database answers `SELECT 1` within 2 s, else `503` ([ADR 0040]) | None          |
 | `/*`            | SPA assets. Unknown paths return `index.html`. | None                                  |
 
-M5 has no `/oauth/...` routes yet: a `GET` there gets the SPA, and any other method gets `405`. Under `/api/`, a path
+`GET /oauth/authorize` is the SPA, like any unknown `GET`. `POST /oauth/token` takes JSON, answers in the error shape
+with `Cache-Control: no-store`, and has no CSRF check, because it is not under `/api/` and never reads cookies
+([ADR 0043]). Any other method on an `/oauth/` path gets `405`. Under `/api/`, a path
 that no route matches gets `404 not_found` in the error shape, for every method. Under `/assets/`, a file that does
 not exist gets a plain `404`, never `index.html`. Files under `/assets/` have hashed names, so they are cached for a
 year (`immutable`); the other files of the web UI are sent with `Cache-Control: no-cache`.
@@ -41,10 +46,11 @@ year (`immutable`); the other files of the web UI are sent with `Cache-Control: 
 | `min_desktop_version` | the lowest supported desktop version (`"3.0.0"`)                                       |
 | `registration_mode`   | `closed`, `invite` or `open`                                                           |
 | `tls`                 | whether this request came in over TLS, as seen behind the trusted proxies              |
-| `sgdb_proxy`          | whether the SGDB proxy is enabled (`false` until M8)                                   |
+| `sgdb_proxy`          | whether the SGDB proxy is enabled: `true` when `GTT_SGDB_API_KEY` is set ([ADR 0046])  |
 | `setup_required`      | `true` while no user exists, so the web UI can send a visitor to the setup page        |
+| `api_version`         | the version of the sync API: `1` from M6. A client reads a missing field as `0` (an M5 server) |
 
-The desktop calls it first, before it pairs.
+The desktop calls it first, before it pairs. It supports exactly `api_version == 1` ([ADR 0044]).
 
 ### API routes (M5)
 
@@ -60,7 +66,7 @@ A body is JSON. A request with a method other than `GET` passes the CSRF check f
 | `POST /api/v1/auth/logout`                     | a session                           | `204`; the session ends and the cookie is cleared |
 | `GET /api/v1/me`                               | a session                           | The user object                                   |
 | `PATCH /api/v1/me`                             | a session                           | The user with the new display name                |
-| `POST /api/v1/me/password`                     | a session                           | `204`; revokes the user's other sessions          |
+| `POST /api/v1/me/password`                     | a session                           | `204`; revokes the user's other sessions (from M6, all devices too) |
 | `GET /api/v1/me/sessions`                      | a session                           | The user's web sessions that still work           |
 | `DELETE /api/v1/me/sessions/{id}`              | a session                           | `204`; another user's session ID is `404`         |
 | `GET /api/v1/admin/users`                      | `users.manage`                      | All users, with their roles                       |
@@ -78,6 +84,36 @@ A body is JSON. A request with a method other than `GET` passes the CSRF check f
 A session is the cookie of [§ Web sessions](#web-sessions). While `must_change_password` is set, only `GET /api/v1/me`,
 `POST /api/v1/me/password` and `POST /api/v1/auth/logout` work ([§ Users](#users)). The login response and
 `GET /api/v1/me` return `{ id, email, username, display_name, roles, permissions, must_change_password, created_at }`.
+From M6, `GET /api/v1/me` also accepts a bearer token; every other M5 route stays cookie-only ([ADR 0043]).
+
+### API routes (M6)
+
+"A session" is the cookie; "a device" is a bearer access token ([§ Desktop pairing](#desktop-pairing-oauth-20-authorization-code-with-pkce));
+"either" accepts both. A bearer request without a cookie skips the CSRF check. A user with `must_change_password`
+gets `403 auth.password_change_required` on every route below.
+
+| Route                                                 | Needs             | Answer                                                         |
+|-------------------------------------------------------|-------------------|----------------------------------------------------------------|
+| `POST /oauth/token`                                   | a code and verifier, or a refresh token | `200` and the token response ([ADR 0043])   |
+| `POST /api/v1/oauth/authorize`                        | a session         | `200 { redirect_to }`, the loopback address with the code or `error=access_denied` |
+| `GET /api/v1/devices`                                 | a session         | The user's devices, revoked ones too                           |
+| `PATCH /api/v1/devices/{id}`                          | a session         | The device after a change of `name`, `can_upload` or `can_download`; a revoked device is `409 devices.revoked` |
+| `DELETE /api/v1/devices/{id}`                         | a session         | `204`; revokes the device and its session                      |
+| `GET /api/v1/devices/me`                              | a device          | The calling device, with its permissions                      |
+| `DELETE /api/v1/devices/me`                           | a device          | `204`; the desktop's Disconnect                                |
+| `POST /api/v1/devices/me/games:resolve`               | a device          | One `mapped`, `needs_decision` or `rejected` per game, at most 200 ([ADR 0045]) |
+| `POST /api/v1/devices/me/games/{local_game_id}:map`   | a device          | The mapping, created or replaced                               |
+| `GET /api/v1/user-games`                              | either            | The user's user games                                          |
+| `GET /api/v1/user-games/{id}`                         | a session         | The user game, with its totals ([ADR 0048])                    |
+| `POST /api/v1/sessions:batch`                         | a device          | One `stored`, `duplicate`, `rejected` or `not_mapped` per session, at most 500 ([ADR 0047]) |
+| `POST /api/v1/sessions:delete`                        | a device          | `{ deleted }`; only this device's sessions, at most 500 IDs    |
+| `GET /api/v1/sessions?user_game_id=&before=&limit=`   | a session         | Sessions, newest first, at most 200                            |
+| `GET /api/v1/stats/daily?from=&to=&tz=`               | a session         | Seconds per local day and per game, at most 366 days           |
+| `GET /api/v1/stats/games?tz=`                         | a session         | Totals per game                                                |
+| `GET /api/v1/sgdb/search?term=`                       | either            | A list of `SgdbGame`; `404 sgdb.disabled` without a server key ([ADR 0046]) |
+| `GET /api/v1/sgdb/games/{sgdb_id}`                    | either            | One `SgdbGame`                                                 |
+
+Another user's ID is `404` on every route. Times are RFC 3339 UTC strings with milliseconds.
 
 ### Errors
 
@@ -88,7 +124,8 @@ error".
 | Code                            | Status | When                                                                          |
 |---------------------------------|--------|-------------------------------------------------------------------------------|
 | `not_found`                     | 404    | No route or resource matches, or an ID that is not yours                      |
-| `auth.unauthenticated`          | 401    | No valid session                                                              |
+| `auth.unauthenticated`          | 401    | No valid session or bearer token                                              |
+| `auth.token_expired`            | 401    | The bearer access token has expired; the desktop refreshes and retries        |
 | `auth.invalid_credentials`      | 401    | Wrong email or password, an unknown email or a disabled account               |
 | `auth.password_change_required` | 403    | The user must change the password first                                       |
 | `auth.forbidden`                | 403    | Logged in, but without the permission                                         |
@@ -106,14 +143,28 @@ error".
 | `users.username_taken`          | 409    | The username is in use                                                        |
 | `users.last_admin`              | 409    | The change would leave the server without an active admin                     |
 | `users.cannot_disable_self`     | 409    | An admin tried to disable their own account                                   |
+| `oauth.invalid_grant`           | 400, 401 | `/oauth/token`: a code that is unknown, used, expired or fails PKCE (400); a refresh token that does not work (401) |
+| `oauth.invalid_client`          | 401    | `/oauth/token`: a `client_id` other than `gtt-desktop`                        |
+| `oauth.unsupported_grant_type`  | 400    | `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token` |
+| `devices.revoked`               | 409    | A change to a revoked device                                                  |
+| `games.not_mapped`              | 404    | A map call for a local game whose mapping is gone; the desktop resolves it again |
+| `sgdb.disabled`                 | 404    | The SGDB proxy is off (no `GTT_SGDB_API_KEY`)                                 |
+| `sgdb.busy`                     | 503    | The global upstream limit would make the request wait over 5 s; `Retry-After` |
+| `sgdb.upstream_failed`          | 502    | SGDB did not answer, or answered with an error                                |
 | `internal`                      | 500    | A bug or a failed database call                                               |
 
 The codes in `details` are `validation.required`, `validation.email_invalid`, `validation.username_too_short`,
 `validation.username_too_long`, `validation.username_invalid`, `validation.display_name_too_long`,
 `validation.display_name_invalid`, `validation.password_too_short`, `validation.password_too_long`,
 `validation.current_password_wrong`, `validation.password_unchanged`, `validation.invalid_body` (the body is not JSON
-of the expected shape), `validation.role_unknown` and `validation.out_of_range` (an invite lifetime). The web UI gets
-all of them as generated types ([frontend.md](frontend.md#tokens-requests-and-types)).
+of the expected shape), `validation.role_unknown`, `validation.out_of_range` (an invite lifetime) and, from M6,
+`validation.time_zone_unknown` (a `tz` that is not an IANA zone). The web UI gets all of them as generated types
+([frontend.md](frontend.md#tokens-requests-and-types)).
+
+Batch answers carry codes per item, not as the request's error: `games.sgdb_unknown` (SGDB does not know the ID) and
+`games.offset_out_of_range` (an imported offset outside 0 to 360 000 000 s) in `games:resolve` and `:map`, and
+`sessions.invalid_range`, `sessions.in_future`, `sessions.too_old`, `sessions.too_long` and `validation.invalid_body`
+in `sessions:batch`. A session whose game has no mapping answers `not_mapped` ([sync.md § Sessions](sync.md#sessions)).
 
 ### Configuration
 
@@ -121,7 +172,7 @@ The server reads its settings from environment variables. Invalid settings stop 
 a panic, and the error never contains a secret. An empty value counts as unset. In M5 two secrets also have a `_FILE`
 form, which names a file that holds the value: `GTT_DATABASE_URL` and `GTT_BOOTSTRAP_ADMIN_PASSWORD`. A secret given
 both plainly and as `_FILE` is a startup error. A `_FILE` value loses one trailing newline (`\n` or `\r\n`), and an
-empty file is an error.
+empty file is an error. M6 adds a third: `GTT_SGDB_API_KEY`.
 
 | Variable                                  | Default               | Meaning                                                        |
 |-------------------------------------------|-----------------------|----------------------------------------------------------------|
@@ -136,10 +187,11 @@ empty file is an error.
 | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin                            |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin                            |
 | `GTT_DATA_DIR`                            | unset                 | The data volume. The image sets `/data`. M5 does not read it; M7 does |
+| `GTT_SGDB_API_KEY` or `_FILE`             | unset                 | Turns on the SGDB proxy ([ADR 0046]). 1 to 128 ASCII letters and digits |
 | `RUST_LOG`                                | `info`                | Log filter (`tracing`). The log is JSON lines on stdout        |
 
-Later milestones add the settings named in the sections below (`GTT_DEFAULT_QUOTA_BYTES`, `GTT_SGDB_API_KEY` and
-others).
+Later milestones add the settings named in the sections below (`GTT_DEFAULT_QUOTA_BYTES`,
+`GTT_SGDB_CACHE_MAX_BYTES` and others).
 
 ### Security headers and request limits
 
@@ -161,13 +213,16 @@ Limits ([ADR 0039]):
 - Every route has an explicit body size limit. A body over it gets `413 request.too_large`.
   - JSON: 64 KiB. In M5 this limit covers every route, as a router layer (`RequestBodyLimitLayer`) plus
     `DefaultBodyLimit`.
+  - `sessions:batch` and `games:resolve`: 256 KiB (M6, [ADR 0047])
   - snapshot manifests: 16 MiB (M7, layered on its route)
   - upload chunks: `chunk_size` (M7)
   - avatars: 10 MiB (M8)
 - A general rate limiter covers every route: per client IP 600 requests a minute (burst 300), plus per session token
   300 a minute (burst 120) when a session cookie is sent. The token limit keys the cookie value the request
-  presents, valid or not; an IPv6 client is keyed by its /64, as in the login limits. Login, setup and invite redemption have stricter limits
-  ([§ Users](#users)); `/oauth/token` gets its own in M6. A refused request gets `429 rate_limited` with
+  presents, valid or not; an IPv6 client is keyed by its /64, as in the login limits. A bearer request is keyed by the
+  SHA-256 of its session ID, with the same numbers ([ADR 0043]). Login, setup and invite redemption have stricter limits
+  ([§ Users](#users)), and so do `/oauth/token` (30 per IP in 5 minutes), `POST /api/v1/oauth/authorize` (10 a minute
+  per user) and the SGDB proxy (30 a minute per user, burst 10). A refused request gets `429 rate_limited` with
   `Retry-After`.
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
   times each limit.
@@ -197,7 +252,8 @@ The server accepts plain HTTP ([ADR 0003]), because many homelab setups have no 
 over TLS:
 
 - The web UI shows a persistent banner saying that passwords and tokens are sent unencrypted.
-- The desktop shows the same warning on the pairing screen, and the user must confirm it once per server.
+- The desktop shows the same warning in its native confirmation before pairing, and the user must confirm it once per
+  server ([ADR 0044]).
 - The session cookie is `gtt_session`, without `Secure`. Over TLS it is `__Host-gtt_session`, always with `Secure`
   ([ADR 0038]).
 
@@ -303,8 +359,10 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   returned. Registration does answer `409 users.email_taken` and `409 users.username_taken`; it is `closed` by default
   and rate-limited.
 - **Session revocation.**
-  - Changing a password revokes all of the user's other sessions and devices, and keeps the current session.
-  - An admin password reset and disabling a user (`is_active = false`) revoke all of them.
+  - Changing a password revokes all of the user's other sessions and all devices, and keeps the current session. A
+    stolen password could have paired a device ([ADR 0043]).
+  - An admin password reset, the `reset-password` command and disabling a user (`is_active = false`) revoke all
+    sessions and devices.
   - The auth extractor also checks `is_active` on every request, so a disabled user is locked out at once, even if a
     revocation was missed.
 - **Usernames** are compared case-insensitively and after Unicode NFKC normalization (unique index on
@@ -335,6 +393,12 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
      `current_password`), `POST /api/v1/auth/logout` and `GET /api/v1/me`. A new password that equals the current one
      gets `422` (`new_password: validation.password_unchanged`), with or without the flag ([ADR 0042]). The UI reads `GET /me` after a reload to
      know that it must show the change form.
+- **Recovering an admin.** When no admin can log in, the operator runs
+  `docker compose exec gtt /cloud-server reset-password <email-or-username>` ([ADR 0049]). It works for any user:
+  it prints a random temporary password of 20 characters once to stdout (never to the log), sets
+  `must_change_password`, revokes all of the user's sessions and devices, and writes `user.password_reset` to the audit
+  log with no actor and the details `{ "via": "cli" }`. It reads the database URL as the server does, and refuses to
+  run while migrations are pending; it never migrates.
 
 ### Web sessions
 
@@ -356,7 +420,10 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     `403 csrf.rejected` instead of `405` when it fails the check ([ADR 0042]).
   - Login, setup, register and the OAuth approval follow the same rule. Without it, login CSRF could sign the victim
     into the attacker's account. The SPA sends the approval as a `fetch` POST that carries the header, never as a
-    plain HTML form. M6 exempts requests that carry a bearer token and no cookie.
+    plain HTML form.
+  - **Bearer requests.** A request with an `Authorization: Bearer` header and no `Cookie` header skips the check: a
+    browser cannot send such a request across sites with the user's credentials. With both headers, the check applies
+    ([ADR 0043]).
 - **Expiry.** Sessions expire after a sliding window of 30 days. Users can revoke their sessions from the profile
   page.
 - **Write throttling.** The server updates `last_used_at`, `last_ip` and the sliding expiry at most once every
@@ -366,7 +433,7 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
 ### Desktop pairing: OAuth 2.0 authorization code with PKCE
 
 The desktop is a public OAuth client (`client_id = gtt-desktop`). Redirects use the loopback interface, as RFC 8252
-specifies:
+specifies. The details are in [ADR 0043] (server) and [ADR 0044] (desktop):
 
 ```mermaid
 sequenceDiagram
@@ -375,59 +442,94 @@ sequenceDiagram
     participant B as Browser
     participant C as Cloud
     D->>C: GET /api/v1/server-info
-    C-->>D: versions, registration, TLS status
-    Note over D: generate code_verifier and state,<br/>listen on 127.0.0.1 (random port)
-    D->>B: open /oauth/authorize (see parameters below)
+    C-->>D: versions, api_version, registration, TLS status
+    Note over D: native dialog names the origin;<br/>generate code_verifier and state,<br/>listen on 127.0.0.1 (random port)
+    D->>B: open /oauth/authorize (see parameters below), from Rust
     B->>C: GET /oauth/authorize
-    C-->>B: login page, or reuse the existing web session
-    B->>C: log in and approve "Connect device_name?"
-    C-->>B: 302 to the loopback redirect_uri with code and state
-    B->>D: GET http://127.0.0.1:PORT/cb with code and state
+    C-->>B: the SPA's consent page (after a login, if needed)
+    B->>C: POST /api/v1/oauth/authorize (fetch, cookie, CSRF header): approve "Connect device_name?"
+    C-->>B: 200 { redirect_to } with code and state
+    B->>D: location.assign(redirect_to): GET http://127.0.0.1:PORT/cb
     Note over D: check state
-    D->>C: POST /oauth/token (code, code_verifier, redirect_uri)
-    C-->>D: access_token (15 min), refresh_token, device_id
+    D->>C: POST /oauth/token (code, code_verifier, redirect_uri, previous_device_id?)
+    C-->>D: access_token (15 min), refresh_token, device_id, user
 ```
 
-Parameters of the `/oauth/authorize` request (step 3):
+Parameters of the `/oauth/authorize` request (step 4):
 
-| Parameter        | Value                                        |
-|------------------|----------------------------------------------|
-| `response_type`  | `code`                                       |
-| `client_id`      | `gtt-desktop`                                |
-| `redirect_uri`   | `http://127.0.0.1:<port>/cb`                 |
-| `code_challenge` | S256 hash of `code_verifier`                 |
-| `state`          | random value, checked on redirect (step 8)   |
-| `device_name`    | the PC's hostname, editable before approval  |
+| Parameter               | Value                                                     |
+|-------------------------|-----------------------------------------------------------|
+| `response_type`         | `code`                                                    |
+| `client_id`             | `gtt-desktop`                                             |
+| `redirect_uri`          | `http://127.0.0.1:<port>/cb`                              |
+| `code_challenge`        | S256 hash of `code_verifier`: 43 base64url characters     |
+| `code_challenge_method` | `S256`, required                                          |
+| `state`                 | random value, checked on redirect (step 9); 16 to 128 base64url characters |
+| `device_name`           | the PC's host name, editable before approval; 1 to 64 characters, the display-name rules |
 
-- **Approval** creates a `devices` row and an `auth_sessions` row with `session_type = 'device'`.
+- **The consent page** is a page of the SPA. It reads the query, shows "Connect <device name>?" with the name
+  editable and the redirect host shown as "this computer", and sends **Approve** or **Deny** with `fetch` to
+  `POST /api/v1/oauth/authorize`. The server checks every field and builds `redirect_to` itself, with correct
+  encoding; the page only calls `location.assign(redirect_to)`. An invalid `client_id` or `redirect_uri` gets `422`,
+  and the page shows an error and never redirects (RFC 6749 §4.1.2.1).
+  - A visitor who is not logged in: the page stores the query in `sessionStorage` (`gtt.oauth.pending`), sends the
+    visitor to `/login`, and returns to `/oauth/authorize` with it after the login. There is no `next=` parameter, so
+    no open redirect. A user with `must_change_password` changes the password first.
+- **The token exchange** consumes the code with one conditional `UPDATE`, checks `redirect_uri` and the PKCE verifier
+  in constant time, and in one transaction creates a `devices` row and an `auth_sessions` row with
+  `session_type = 'device'`. It writes `device.pair` to the audit log.
+- **Device succession.** A desktop that pairs again sends `previous_device_id`. When that device belongs to the same
+  user, the exchange revokes it and moves its `device_game_mappings`, `game_sessions.device_id` and
+  `imported_offsets.device_id` to the new device. Another user's device or an unknown ID is ignored. Idempotency keys
+  are per device, so without this a new pairing would store every session again.
 - **Tokens** are opaque random values. The server stores them hashed, so revoking a device or session takes effect at
-  once, without JWT blocklists.
+  once, without JWT blocklists. An access token lasts 15 minutes. **A device session lasts 90 days, sliding**: every
+  refresh sets `expires_at = now() + 90 days`.
+- **Bearer auth** checks the session, the access token's hash and expiry, the device and the user in one query. An
+  expired access token gets `401 auth.token_expired`, so the desktop refreshes; any other failure is
+  `401 auth.unauthenticated`. `devices.last_seen` is written at most every 5 minutes.
+- **Which routes take a bearer token.** Device routes take only a bearer token. `GET /api/v1/me`,
+  `GET /api/v1/user-games` and the SGDB routes take either. The admin, profile, password and web session routes stay
+  cookie-only, so a stolen desktop token cannot act as the user there. A user with `must_change_password` is refused
+  on bearer routes too.
 - **Refresh tokens rotate** on every use. The rotation is a compare-and-swap on `refresh_token_hash`, so two
-  concurrent refreshes cannot both succeed.
+  concurrent refreshes cannot both rotate. The one that loses reads the session again and gets the same new pair from
+  the retry grace, so both callers end up with the same pair.
   - **Retry grace.** The protocol must work over flaky links, so a lost refresh response must not end the session.
-    For 2 minutes after a rotation, the server keeps the new token pair in a short-lived cache, keyed by the hash of
-    the token it replaced. If that previous token comes back during the 2 minutes, the server returns the same pair
-    again.
+    For 2 minutes after a rotation, the server keeps the new token pair in `oauth_refresh_grace` in Postgres, one row
+    per session, encrypted with ChaCha20-Poly1305 under a key that HKDF-SHA256 derives from the old refresh secret.
+    The server never stores the old secret, so only the client that holds it can make the server decrypt the row; a
+    database dump cannot. If that previous token comes back during the 2 minutes, the server returns the same pair
+    again. The grace works across replicas and restarts. A row that is missing or does not decrypt gets `401`, and
+    nothing is revoked.
   - **Theft detection.** If the previous token (`previous_refresh_token_hash`) arrives after the grace window, it was
-    replayed, and the server revokes the whole session.
+    replayed, and the server revokes the whole session and its device (`device.token_replay`).
   - **No revocation on wrong secrets.** A secret that matches neither the current nor the previous hash is rejected
     with `401`, and nothing is revoked. Otherwise, anyone who learns a session ID could log that user out. The
     "where am I logged in" page and the revoke endpoints show session IDs.
+  - A cleanup task deletes expired grace rows, and codes that expired more than a day ago, every 10 minutes.
 - **Storage.** The desktop keeps the refresh token in the OS credential store, and the access token in memory only.
-- **Multiple sessions.** A user can have any number of devices and sessions. A desktop can connect to more than one
-  server (`cloud_accounts`), but each desktop install has only one account per server.
-- **Redirect validation.** The authorization endpoint accepts only `http://127.0.0.1:<port>/cb` and `http://[::1]:<port>/cb`.
-  Any port is allowed, as RFC 8252 §7.3 requires.
+- **Multiple sessions.** A user can have any number of devices and sessions. The desktop UI connects to one server in
+  M6; the schema (`cloud_accounts`) allows more later, with one account per server.
+- **Redirect validation.** The authorization endpoint accepts only `http://127.0.0.1:<port>/cb` and
+  `http://[::1]:<port>/cb`, with no query, fragment or user info. Any port is allowed, as RFC 8252 §7.3 requires.
 - **Single-use secrets.** Authorization codes, invites and the setup token are each consumed with one conditional
   statement: `UPDATE … WHERE used_at IS NULL … RETURNING` for codes and invites, `DELETE … WHERE … RETURNING` for the
-  setup token ([ADR 0037]). Two concurrent requests then cannot both use the same one.
-  If an authorization code is presented a second time, the server also revokes the session that the first exchange
-  created (RFC 6749 §4.1.2).
+  setup token ([ADR 0037]). Two concurrent requests then cannot both use the same one. A code lasts 60 s.
+  If an authorization code is presented a second time, the server also revokes the session and the device that the
+  first exchange created (RFC 6749 §4.1.2), and writes `device.code_reuse`.
 - **Loopback listener.** The desktop:
-  - binds `127.0.0.1` only
-  - accepts exactly one request whose `state` matches, compared in constant time
+  - binds `127.0.0.1` only, on a random port
+  - reads at most 8 KiB of request head, with a 5 s timeout per connection
+  - accepts exactly one `GET /cb` whose `state` matches, compared in constant time; other requests get a static `404`
+    and do not stop it
   - closes the listener after that request, or after 10 minutes
   - answers with a static page that never echoes the query parameters
+- **Rate limits.** `/oauth/token`: 30 per client IP in 5 minutes. `POST /api/v1/oauth/authorize`: 10 a minute per
+  user.
+- **Revocation.** The user revokes a device from the devices page (`DELETE /api/v1/devices/{id}`), and the desktop's
+  Disconnect revokes its own (`DELETE /api/v1/devices/me`). A device has exactly one session; revoking either revokes
+  both. A password change, a password reset and disabling the user revoke all of the user's devices.
 
 ### Roles and permissions
 
@@ -441,6 +543,9 @@ Parameters of the `/oauth/authorize` request (step 3):
   `RequirePermission<UsersManage>`. The marker implements `Permission` with `const NAME: &'static str`, because const
   `&str` generics are not stable Rust ([ADR 0038]). Not logged in: `401 auth.unauthenticated`; without the permission:
   `403 auth.forbidden`.
+- **Cookie or bearer.** Admin, profile, password and web session routes take only the session cookie. Device routes
+  take only a bearer token, and a few read routes take either
+  ([§ Desktop pairing](#desktop-pairing-oauth-20-authorization-code-with-pkce)). No bearer route needs a permission.
 - **Ownership is not a permission.** Every query for user-owned data is scoped by the authenticated `user_id` inside
   the repository function. Handlers cannot call an unscoped variant, and none exists.
   - The ID-guessing case gets an integration test for every endpoint: user B requests user A's file ID and must get
@@ -456,15 +561,20 @@ Parameters of the `/oauth/authorize` request (step 3):
 - **Audit log.** Every admin write adds one `audit_log` row: the actor, the action, the target, details without
   secrets, and the IP. M5 writes `user.create`, `user.update` (the changed fields), `user.disable`, `user.enable`,
   `role.set`, `user.password_reset`, `invite.create`, `invite.revoke`, `settings.registration_mode`,
-  `user.bootstrap` and `user.register` (a self-registration; its actor is the new user). A request that changes
+  `user.bootstrap` and `user.register` (a self-registration; its actor is the new user). M6 adds `device.pair` (actor:
+  the user), `device.revoke`, `device.update` (a rename or a permission change), `device.token_replay` and
+  `device.code_reuse`, and the `reset-password` command writes `user.password_reset` with no actor
+  ([ADR 0043], [ADR 0049]). Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
   nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
   display name writes one row, `user.disable` or `user.enable`, with every changed field. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
   ([ADR 0036]).
 
 ### Per-device permissions
 
-Each `devices` row has `can_upload` and `can_download` (both default `true`) and `revoked_at`. A user can make a
-device upload-only or revoke it from the web UI. Revoking a device also revokes its sessions.
+Each `devices` row has `can_upload` and `can_download` (both default `true`) and `revoked_at`. A user can rename a
+device, make it upload-only or revoke it from the web UI (`PATCH` and `DELETE /api/v1/devices/{id}`). Revoking a
+device also revokes its session, and a revoked device cannot be changed (`409 devices.revoked`). M6 stores and shows
+the two permissions; M7 enforces them on uploads and downloads ([ADR 0043]).
 
 ## Save storage
 
@@ -596,10 +706,16 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
   - With an SGDB key, the server looks the ID up first, and creates nothing if SGDB does not know it. A client then
     cannot fill the shared catalog with made-up IDs.
   - Without a key, the server cannot check the ID. It creates the row from the name the desktop sent, and leaves
-    `games.verified_at` empty. Shared stats and rankings count only verified games. A job verifies pending rows once a
-    key is set, and admins can verify or merge them by hand.
+    `games.verified_at` empty. Shared stats and rankings count only verified games.
+  - With a key, a background job runs every hour and checks up to 50 unverified rows per run through the proxy cache.
+    A row that SGDB does not know stays unverified and is logged; admins merge or fix such rows by hand from M8
+    ([ADR 0045]).
 - **Admin merge.** An admin can merge two catalog games, for example a duplicate SGDB entry. The merge moves every
   `user_games.game_id` and external ID to the surviving row.
+
+- **The API.** `games:resolve` and `:map` (bearer) map a device's local games, and `GET /api/v1/user-games` lists the
+  user's user games ([§ API routes (M6)](#api-routes-m6)). Replacing a mapping moves that device's sessions and
+  imported offsets to the new user game.
 
 The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mapping).
 
@@ -710,12 +826,21 @@ How rankings are computed:
 
 ## SteamGridDB proxy
 
-When an admin sets `GTT_SGDB_API_KEY`, the server proxies a small subset of the SGDB API to authenticated users:
+When an admin sets `GTT_SGDB_API_KEY` (1 to 128 ASCII letters and digits, or `GTT_SGDB_API_KEY_FILE`), the server
+proxies a small subset of the SGDB API to authenticated users, by cookie or bearer token, and `server-info.sgdb_proxy`
+is `true`. Without a key every proxy route answers `404 sgdb.disabled`.
 
-- `GET /api/v1/sgdb/search?term=`
-- `GET /api/v1/sgdb/games/{sgdb_id}`
-- `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon|hero|grid`
-- `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image`
+| Route                                                         | Milestone |
+|---------------------------------------------------------------|-----------|
+| `GET /api/v1/sgdb/search?term=`                               | M6        |
+| `GET /api/v1/sgdb/games/{sgdb_id}`                            | M6        |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon\|hero\|grid` | M8        |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image`    | M8        |
+
+M6 builds search and game lookup, with the Postgres cache, single-flight and the limits below ([ADR 0046]). The catalog
+uses the lookup to check an SGDB ID ([§ Game identity](#game-identity)). M8 adds the asset and image routes, the image
+cache on disk and the admin's status view. Both M6 routes answer `SgdbGame { id, name, release_year?, verified }` (a
+list for search).
 
 The image endpoint takes an asset ID, never a URL. The server finds the image URL in its own cached response for
 that game's assets, and fetches only that URL. A client therefore cannot point the server at internal addresses
@@ -726,17 +851,20 @@ Rules:
 
 - **Cache.** Responses are cached in Postgres, and images on disk, with a TTL (default 7 days). One SGDB request then
   serves every user.
+  - The keys are `search:<term>` (trimmed, NFKC, lower-cased) and `game:<id>`. "SGDB does not know this ID" is cached
+    for 1 day. Upstream errors are not cached.
   - When several requests miss the cache for the same key at once, they share one upstream request (single-flight).
   - A daily job deletes expired rows (index on `sgdb_cache.fetched_at`).
   - The image cache has a size cap, `GTT_SGDB_CACHE_MAX_BYTES` (default 2 GiB). When it is full, the least recently
     used images are evicted first.
-- **Upstream requests** use HTTPS only and follow no redirects. They time out after 10 s, and stop reading after
-  10 MiB.
-- **Rate limit.** Requests are rate-limited per user. The proxy never serves unauthenticated requests, so the server
-  cannot become an open proxy for the admin's key.
+- **Upstream requests** go through the `sgdb` crate's `SgdbClient`, as on the desktop. They use HTTPS only and follow
+  no redirects. They time out after 10 s, and stop reading after 10 MiB.
+- **Rate limit.** Requests are rate-limited per user: 30 a minute, burst 10 (`429 rate_limited`). The proxy never
+  serves unauthenticated requests, so the server cannot become an open proxy for the admin's key.
   - A global upstream limit (default 2 requests per second) keeps the admin's key under SGDB's own limits, whatever
-    the number of users.
-  - Search terms can be at most 100 characters long.
+    the number of users. A request that would wait more than 5 s gets `503 sgdb.busy` with `Retry-After`. A failed
+    upstream request is `502 sgdb.upstream_failed`.
+  - Search terms have 1 to 100 characters after trim.
 - **Fallback order on the desktop:** the connected cloud proxy first, then the user's own key, then no SGDB.
 
 ## Web UI
@@ -745,15 +873,22 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 
 - **User pages:**
   - dashboard
-  - games and stats
-  - sessions
+  - games and stats (M6)
+  - sessions (M6)
   - saves: browse snapshots, download as zip, delete, trash
-  - devices: rename, permissions, revoke
+  - devices: rename, permissions, revoke (M6)
   - profile and avatar
   - privacy: default visibility, private session
   - public feed and user profiles
 - **Account pages (M5):** setup, login, register (open mode and invite), the forced password change, and the profile
   (display name, password change, active web sessions with revoke) ([ADR 0041]).
+- **M6 pages** ([ADR 0048]): games (`/games`, `/games/:id`), sessions (`/sessions`), stats (`/stats`) and devices
+  (`/devices`), plus the consent page of desktop pairing (`/oauth/authorize`). Games, sessions and stats are read-only;
+  only the devices page writes (rename, the upload and download toggles, revoke with a confirmation). Stats are daily
+  totals that the server computes in the browser's IANA time zone (`tz`), with the DST rules of [ADR 0022], from
+  `game_sessions`; the rollup comes with M8. The user's own totals count every visibility, with overlaps merged across
+  devices and sources ([§ Rankings](#rankings)), plus the imported offsets in the all-time total. The server uses
+  `jiff` with its bundled time zone database, because the image has no `/usr/share/zoneinfo`. `/` goes to `/games`.
 - **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
   usage per user, quotas, save access with the confirmation string, audit log, SGDB proxy status and catalog merge
   come later.
@@ -761,7 +896,8 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 
 ## Deployment
 
-The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). The file below is
+The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). M6 keeps it that way;
+publishing is decided before the first public cloud release ([ADR 0049]). The file below is
 `docker/compose.example.yml` without its comments. The real file has them, and its header lists the set-up steps (the
 secret files, the Caddyfile, the first admin). The [operator guide](../guides/cloud-operator.md) walks through them, and
 covers TLS and proxies, plain HTTP on a LAN, backups, upgrades and troubleshooting.
@@ -856,8 +992,8 @@ volumes:
   caddy-config:
 ```
 
-- **Secrets.** In M5, two secret settings have a `_FILE` form: `GTT_DATABASE_URL` and
-  `GTT_BOOTSTRAP_ADMIN_PASSWORD`. `GTT_SGDB_API_KEY` gets one when the SGDB proxy arrives in M8. The documentation uses
+- **Secrets.** Three secret settings have a `_FILE` form: `GTT_DATABASE_URL`, `GTT_BOOTSTRAP_ADMIN_PASSWORD` and,
+  from M6, `GTT_SGDB_API_KEY` ([ADR 0046]). The documentation uses
   the `_FILE` form. Plain environment variables show up in `docker inspect` and in process listings. The example
   contains no default passwords, because people copy examples as they are. The compose file mounts each secret file
   from `docker/secrets/` by bind mount, so the file keeps the owner and mode that it has on the host. The server runs
@@ -884,8 +1020,8 @@ volumes:
   period of 20 s and 3 retries. The subcommand reads `GTT_BIND` only (not the database URL), connects to the loopback
   address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to a specific bind address, sends
   `GET /healthz` and exits with 0 on a `200` status line, otherwise with 1 and one line on stderr. The whole check has
-  a 3 s limit. Without arguments (or with `serve`) the binary serves. An unknown subcommand prints the usage and exits
-  with 2.
+  a 3 s limit. Without arguments (or with `serve`) the binary serves. `reset-password <email-or-username>` sets a
+  temporary password ([§ Users](#users), [ADR 0049]). An unknown subcommand prints the usage and exits with 2.
 - **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
   lock, so several replicas can start at the same time safely ([ADR 0036]). While the database refuses connections
   (for example, it is still starting), the server tries again every second for 30 s, then stops. A wrong password or a
@@ -901,6 +1037,7 @@ volumes:
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
+[ADR 0022]: ../decisions/0022-time-zones-and-dst-for-stats.md
 [ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
 [ADR 0037]: ../decisions/0037-accounts-passwords-bootstrap-registration-invites.md
 [ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md
@@ -908,3 +1045,10 @@ volumes:
 [ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
 [ADR 0041]: ../decisions/0041-the-m5-web-ui.md
 [ADR 0042]: ../decisions/0042-m5-security-review-decisions.md
+[ADR 0043]: ../decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+[ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+[ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
+[ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+[ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+[ADR 0049]: ../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md

@@ -19,16 +19,17 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `assets`    | Icon extraction, hero generation, SGDB fetch, the image store                 |
 | `themes`    | Theme profiles, the built-in themes, validation                               |
 | `settings`  | The typed settings registry over `application_settings` and `user_settings`   |
-| `secrets`   | Named secrets (today the SGDB API key) in the OS credential store             |
+| `secrets`   | Named secrets (the SGDB API key, the cloud refresh token) in the OS credential store |
 | `stats`     | Playtime per local day, and all-time totals ([ADR 0022])                      |
 | `transfer`  | JSON export and import, in merge and replace modes ([ADR 0024])               |
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
+| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker ([sync.md](sync.md)) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
-The shell, not the core, opens external links ([ADR 0033]) and drives the updater ([ADR 0034]). A later milestone
-adds `cloud` (cloud accounts, auth, sync outbox).
+The shell, not the core, opens external links ([ADR 0033]), the cloud's authorize page ([ADR 0044]) and drives the
+updater ([ADR 0034]).
 
 `desktop-core` exposes a `Core` handle (cheap to clone, `Arc` inside) that has one service per module. The Tauri shell
 holds it in managed state. Tests build a `Core` on a temporary SQLite file, opened with the same settings as the app,
@@ -112,6 +113,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
 
 - **Games.** `games_list`, `games_get(id)`, `games_add_via_picker` (an executable or a shortcut, [§ Launcher](#launcher);
   returns the new game, or `null` when the user cancels), `games_update(id, patch)`, `games_delete(id)`.
+  - Deleted games ([§ Deleted games](#deleted-games), [ADR 0050]): `games_list_deleted()` returns the soft-deleted
+    games with their session count, total time and snapshot count. `games_restore(id)` undeletes one and returns it.
+    `games_purge_via_dialog(id)` asks in a native dialog and returns `purged` or `declined`.
 - **Launch configs.** `launch_configs_list(game_id)`, `launch_configs_create(game_id, config)`,
   `launch_configs_update(id, patch)`, `launch_configs_delete(id)`, `launch_configs_set_default(id)`.
 - **Matchers.** `processes_list(game_id)`, `processes_create(game_id, matcher)`, `processes_update(id, patch)`,
@@ -214,7 +218,26 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     normal quit does (the tracker ends its sessions, the daily database backup runs), and installs. The question
     says so when a game is running.
 
-A later milestone adds the cloud commands.
+- **Cloud** ([sync.md](sync.md), [ADR 0044], [ADR 0045], [ADR 0047]). No command takes or returns a token; they return
+  status objects only.
+  - `cloud_status()` returns the account (`null` when there is none): server address, display name, `status`,
+    `session_sync`, where the refresh token is stored (`keyring` or `file`), the number of waiting changes, the last
+    sync and the reason for a pause.
+  - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
+    address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
+    callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
+    browser), or `other_user` with the number of waiting changes when the new pairing is for another remote user.
+    `cloud_connect_replace(confirm)` answers that question: with `true` the old account row goes and the new one is
+    stored; with `false` the new device is revoked and nothing changes. A re-pair after `needs_reauth` is
+    `cloud_connect_begin` with the stored address.
+  - `cloud_backfill(choice)` with `all`, `from_now` or `none`, after the first connect. `cloud_set_session_sync(on)`
+    and `cloud_upload_history()` change it later.
+  - `cloud_sync_now()`, `cloud_disconnect()`, `cloud_forget()` and `cloud_account_change_url(url)` (`https` only).
+  - `cloud_games_unidentified()` lists the games that need identifying. `cloud_game_candidates(game_id)` asks the
+    server for one game's candidates, and `cloud_user_games()` for all the user's user games.
+    `cloud_game_map(game_id, choice)` sends the decision: a user game, an SGDB ID, or `unidentified`. SGDB search in the
+    dialog is `assets_sgdb_search`, which uses the cloud proxy first ([ADR 0046]).
+  - `cloud_rejections()` returns the rows of `sync_rejection`, newest first, for the sync details.
 
 Events. The core's bus carries each one except `core-resync` and `update-status`, which the shell makes. The webview
 may listen to them and may not emit any.
@@ -230,9 +253,8 @@ may listen to them and may not emit any.
 | `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
+| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason?, last_error? }` | The account's status, the number of waiting changes or the last sync changed; the worker paused ([ADR 0047]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
-
-A later milestone adds `sync-status` (cloud sync state).
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
 `now - started_at`. On `session-ended`, it stops the timer. On window open, the UI calls `sessions_active()` to
@@ -247,8 +269,11 @@ files (`themes_export_via_picker`, `transfer_export_via_picker`, `backups_restor
 `transfer_import_via_picker`, `legacy_import_via_picker`, and every snapshot of a save folder that
 `backups_config_set_save_path_via_picker` set; `legacy_import_detected` reads two files from the folder that the OS
 names for v2). A script injected into the webview could call them, so an XSS in the UI equals code execution on the
-user's PC. The UI shows text from outside sources: SGDB names, imported themes, export files and v2
-files, and later cloud data.
+user's PC. `games_purge_via_dialog` deletes a game's data and images. Some commands also reach the network: the SGDB
+commands, and from M6 `cloud_connect_begin`, `cloud_account_change_url`, `cloud_disconnect`, `cloud_sync_now`,
+`cloud_game_candidates`, `cloud_user_games` and `cloud_game_map`; each talks only to SGDB or to the account's stored
+server address. The UI shows text from outside sources: SGDB names, imported themes, export files and v2 files, and
+cloud data (user game names, device and display names).
 
 - **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
   img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost; object-src 'none';
@@ -266,6 +291,11 @@ files, and later cloud data.
   to an `https` address on `github.com` from a table in the code, and opens it with the opener plugin, from Rust. A
   script in the page cannot choose an address, a query or a scheme, and a rate limit (one a second, 10 in 10 minutes)
   stops it from flooding the browser.
+- **The pairing open** ([ADR 0044]) is the second, fixed kind of external address. `cloud_connect_begin` takes only
+  the text the user typed. Rust normalizes it, checks `server-info`, and asks in a native dialog that names the origin
+  (with the plain-HTTP warning for `http`). Only after the user confirms does Rust build
+  `<origin>/oauth/authorize?…` from the address it holds, and open it from Rust. The page never sends the authorize
+  address and cannot choose its query. These opens share the rate limit of `links_open`.
 - **Updates from Rust only** ([ADR 0034]). The shell checks for updates, asks in a native dialog, and installs only a
   package signed with the project's updater key.
 - **The asset protocol reads the images folder only.** Its static scope in `tauri.conf.json` is empty, and the shell
@@ -284,6 +314,8 @@ files, and later cloud data.
   - the confirmations of a restore, of a snapshot delete and of a stricter retention
   - the confirmation of a backups root move
   - the update question
+  - the cloud connect confirmation, which names the server's origin ([ADR 0044])
+  - the confirmation of a game purge ([ADR 0050])
 
   A command that cannot claim the slot opens nothing and returns its "nothing happened" result (`null`, `false` or
   `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds the slot throughout.
@@ -685,7 +717,9 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 1. **SteamGridDB** (`assets_refresh` with the mode `sgdb_full`). The core uses `game.sgdb_id` if one is set; otherwise it
    searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
    fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
-   proxy comes later ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). **A name search never stores
+   proxy serves images from M8 ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). From M6, `assets_sgdb_search`
+   and the game lookup go through the connected cloud proxy first when `server-info.sgdb_proxy` is `true`, then the
+   user's key ([ADR 0046]). **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
    to the wrong shared stats.
@@ -779,8 +813,8 @@ its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
   image), `assets.unsupported`, `sgdb.no_key`, and the client's own `sgdb.*` codes. Their text never holds a key, a
   URL or a path.
 
-**SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy will use it
-too. Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
+**SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy uses it too
+(M6). Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
 user's key through one interface. The client treats every response as untrusted input:
 
 - **Key.** The API key goes only in the `Authorization: Bearer` header, marked sensitive. It is never in a URL, a
@@ -843,9 +877,12 @@ The core also keeps a little internal state in `application_settings`, under key
 machine, so it is not a setting: only `backups_root_change_via_picker` writes it, after a native pick, and
 `backups_root_get` reads it.
 
-Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: today
-the SGDB API key (`sgdb_api_key`), later the cloud refresh tokens. It is Tauri-free, and the credential store sits
-behind a trait, so tests use an in-memory store and never touch the real one.
+Secrets never go into either table. The `secrets` module of the core keeps them, one named entry per secret: the
+SGDB API key (`sgdb_api_key`) and, from M6, the cloud refresh token of each account (`cloud_refresh.<cloud_account_id>`,
+[ADR 0044]). It is Tauri-free, and the credential store sits behind a trait, so tests use an in-memory store and never
+touch the real one. The refresh token follows the same store and fallback file rules as the key, and the UI shows the
+same warning when it is in the file. The access token is never stored: it stays in memory. No IPC command returns
+either token.
 
 - **OS credential store.** Through the `keyring` crate (its `v1` mode, pure Rust: no OpenSSL, no `libdbus`): the
   Windows Credential Manager, or the Secret Service on Linux, service `GameplayTimeTracker`, one entry per name.
@@ -1355,9 +1392,23 @@ field in the details.
 
 ### Deleted games
 
-Deleting a game keeps its config and snapshots. A replace import keeps every game that has snapshots as a soft-deleted
-game, with its config and snapshots ([ADR 0028]). No view lists deleted games yet
-([open questions](../open-questions.md)).
+Deleting a game keeps its sessions, its config and its snapshots. A replace import keeps every game that has snapshots
+as a soft-deleted game, with its config and snapshots ([ADR 0028]). Settings → Data lists them under **Deleted games**
+([ADR 0050]):
+
+- **The list** (`games_list_deleted`): each soft-deleted game with its session count, total time and snapshot count.
+- **Restore** (`games_restore(id)`) undeletes the game. Matchers and launch configs that a replace import removed stay
+  gone, and the game page shows its "no matcher" note. A conflict with an active game (the same `sgdb_id`, or the same
+  launch `target_key`) is refused with `game.conflict`, which names the other game. With a cloud account that is
+  `active` or `needs_reauth`, the restore writes `game.resolve` to the outbox. The game's snapshots are reachable from
+  its page as usual.
+- **Purge** (`games_purge_via_dialog(id)`) asks in a native dialog, in the shared slot, that names the game, its
+  session count and its snapshot count; the approve button is **Purge**. Then one transaction deletes the snapshots'
+  rows, the sessions, the launch and backup configs, the matchers and the game. When a cloud account exists, the same
+  transaction writes a `session.delete` tombstone for each session and removes the game's `game_cloud_mapping`.
+  Afterwards the game's images folder is removed, and blob garbage collection reclaims the blobs that no snapshot
+  references ([ADR 0029]). Only a soft-deleted game can be purged (`game.not_deleted`). A busy slot, **Cancel** or a
+  closed dialog returns `declined` and changes nothing.
 
 ## Export, import and database backup
 
@@ -1535,3 +1586,8 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0032]: ../decisions/0032-v2-import-re-run-fills-save-backup-settings.md
 [ADR 0033]: ../decisions/0033-external-links-through-fixed-link-ids.md
 [ADR 0034]: ../decisions/0034-installers-updater-and-release-workflow.md
+[ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+[ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
+[ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+[ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md

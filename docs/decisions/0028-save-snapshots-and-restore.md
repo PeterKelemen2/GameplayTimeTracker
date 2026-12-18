@@ -1,6 +1,6 @@
 # 0028: Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0050](0050-the-deleted-games-view-on-the-desktop.md)
 
 ## Context
 

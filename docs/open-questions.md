@@ -19,16 +19,6 @@ follows a link there, but the other user could still read the save backups, or f
 - whether a root move refuses, or warns about, a folder that other users can write to
 - how this interacts with a backups root on FAT32 or exFAT, which has no permissions at all
 
-## A view of deleted games, to restore their backups [before M6, or Backlog]
-
-A soft-deleted game keeps its save backup config and its snapshots, and a replace import keeps every game that has
-snapshots as a soft-deleted game ([ADR 0028]). The core can restore a deleted game's snapshot, but no view lists
-deleted games, so the user cannot reach those backups. Open points:
-
-- where the view lives (Settings → Data, or a filter in the library)
-- whether it can undelete a game, and what happens to its matchers and launch configs, which a replace import deleted
-- whether it can purge a game with its snapshots, and how that is confirmed (a native dialog, as for a snapshot delete)
-
 ## Rate limits that each replica keeps for itself [before M8]
 
 The general limiter, the login limits and the failure counters live in the memory of one server process
@@ -43,29 +33,17 @@ presence feed of M8 relays its events between replicas through Postgres
 - whether the general limiter stays per replica in any case, because a shared one needs a write to Postgres for every
   request
 
-## Publishing the image, and where [before M6]
+## Publishing the image, and where [before the first public cloud release]
 
 The project publishes no image. Operators build it from `docker/Dockerfile` ([ADR 0040]), and the first build takes
 several minutes. M6 is the first milestone where a desktop talks to the server, so from then on people who do not
-build from source will want an image. Open points:
+build from source will want an image. M6 decided not to publish one yet: the image is for development only
+([ADR 0049]). Open points:
 
 - whether to publish at all, and the registry (GitHub Container Registry or Docker Hub)
 - the tags: a version tag, `latest`, and how the cloud's version relates to the desktop's
 - whether the image is built for `arm64` as well as `amd64`, because many home servers are ARM boards
 - a release workflow for the image, and whether the image is signed and carries a provenance record
-
-## Recovering the only admin [before M6]
-
-The server sends no email and has no command to reset a password. An admin resets the password of another user in the
-web UI, and the last active admin cannot be disabled or demoted ([ADR 0037]). But if the only admin forgets their
-password, nobody can log in as an admin: the env bootstrap and the setup token work only while no user exists. The
-operator guide does not say what to do. Open points:
-
-- whether `cloud-server` gets a subcommand that sets a temporary password, run with
-  `docker compose exec gtt /cloud-server …` (the image has the binary and no shell)
-- or whether the guide documents a manual SQL fix, and what it must do: write an Argon2id hash, set
-  `must_change_password` and revoke the user's sessions
-- how such a reset is audited, because it has no logged-in actor (`audit_log.actor_user_id` may be `NULL`)
 
 ## Disabled and deleted users [before M8]
 
@@ -80,8 +58,7 @@ points:
 - if it deletes: how the audit rows keep their actor (drop the foreign key, or keep an anonymized user row), and what
   happens to the user's blobs, snapshots and synced sessions
 
-[ADR 0028]: decisions/0028-save-snapshots-and-restore.md
 [ADR 0036]: decisions/0036-postgres-schema-migrations-and-test-database.md
-[ADR 0037]: decisions/0037-accounts-passwords-bootstrap-registration-invites.md
 [ADR 0039]: decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 [ADR 0040]: decisions/0040-docker-image-and-example-compose.md
+[ADR 0049]: decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md

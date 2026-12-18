@@ -142,12 +142,51 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
-| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), **Import from Gameplay Time Tracker 2…**, and **Read the import guide** (`links_open("import_guide")`, [ADR 0033]). Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)) |
+| Data           | A toggle for `data.backup_db_on_exit`, **Export…**, **Import…** (merge or replace), **Import from Gameplay Time Tracker 2…**, and **Read the import guide** (`links_open("import_guide")`, [ADR 0033]). Every file and folder comes from a picker that Rust opens, and every import shows a native review before it writes ([ADR 0024], [ADR 0027], [ADR 0031]). The section shows the result afterwards ([§ Import and export](#import-and-export-desktop)). Below it, **Deleted games** ([§ Deleted games](#deleted-games-desktop)) |
+| Cloud          | The connected server ([§ Cloud section](#cloud-section-desktop)) |
 | Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available), **Change folder…** (`backups_root_change_via_picker`) and a line that database backups stay next to the database. The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move`. The section shows the new folder after a move and how many old files could not be deleted, and says why a folder or a move was refused ([ADR 0030]) |
 | Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version", the progress of the download (`update-status`), "Installing the update", "The releases page opened in your web browser" (a deb install) or the error. `declined` shows nothing. The question to install is native ([ADR 0034]) |
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
 the core refuses leaves them as they were.
+
+### Cloud section (desktop)
+
+The section talks to the core only through the `cloud_*` commands, and never sees a token ([desktop.md § IPC
+surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-sync-changed`.
+
+- **Not connected.** A field for the server address and a field for the device name (the host name by default, 1 to
+  64 characters), and **Connect**. The page sends the typed text once to `cloud_connect_begin`. Rust normalizes it,
+  checks the server, and asks in a native dialog that names the server; the page shows no confirmation of its own and
+  never builds an address. `declined` and `cancelled` show a short status. A refused address, a version mismatch or
+  "the server has no admin yet" show plain sentences. `other_user` shows a confirmation in the page that names the
+  number of waiting changes, and answers with `cloud_connect_replace`.
+- **After the first connect**, the backfill question: **All sessions**, **From now on** or **None**
+  (`cloud_backfill`).
+- **Connected.** The server address, the display name, the status, "N changes waiting" and the last sync, **Sync
+  now**, a toggle for session sync, **Upload all history**, **Change address** (only for an `http` account; `https`
+  only), and **Disconnect**. A refresh token in the fallback file shows the same warning as the SGDB key.
+- **`needs_reauth`.** A banner with **Re-pair**, also shown in the app header. **Forget server** shows only while
+  disconnected or `needs_reauth`, with a confirmation in the page.
+- **Games that need identifying** (`cloud_games_unidentified`): each opens the Identify game dialog.
+- **Sync details** (`cloud_rejections`): the rows the server refused, with their code in words and the time.
+
+While N is above 0, the app header shows a small "N changes waiting" indicator that links to this section.
+
+**The Identify game dialog** is a modal dialog in the page, with the keyboard rules of the missing program dialog
+([ADR 0045]). Before any pick it says plainly that a wrong or missing identification attaches the game to the wrong
+shared stats and save history. It shows the server's candidates (`cloud_game_candidates`), a filter over all the
+user's user games (`cloud_user_games`), SGDB results (`assets_sgdb_search`; a note says when search is off), and
+**Keep as unidentified**. The pick goes to `cloud_game_map`. `game.conflict` names the other game that has the
+`sgdb_id`. The dialog never opens on its own.
+
+### Deleted games (desktop)
+
+Part of the Data section ([ADR 0050]). It lists `games_list_deleted`: each game's name, session count, total time and
+snapshot count, with **Restore** and **Purge…**. **Restore** (`games_restore`) shows the restored game in the library
+and says that its matchers may need to be added again; `game.conflict` names the other game. **Purge…**
+(`games_purge_via_dialog`) asks in a native dialog; the page adds no confirmation of its own, and `declined` shows
+nothing. The list reloads on `games-changed`.
 
 ## Game page (desktop)
 
@@ -241,6 +280,8 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     start or change something are disabled: **Back up now**, **Restore…**, **Delete…**, **Change folder…**, **Stop
     backing up**, **Save settings**. **Files** only reads, so it stays on. `core-resync` clears the state, in case the
     last event was missed.
+- **Cloud** (only while an account exists). One line: "Cloud: not identified", or the user game the server mapped it
+  to, with **Change…**, which opens the Identify game dialog ([§ Cloud section](#cloud-section-desktop)).
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -396,8 +437,37 @@ desktop components stay in the desktop: the web UI has no modal dialog yet, and 
 | Admin: invites      | `/admin/invites`    | Create with a role and a lifetime, list, revoke. The new link is shown once         |
 | Admin: registration | `/admin/settings`   | The registration mode: closed, invite or open                                       |
 
-`/` has no page: the guard sends a visitor to the profile or to the login. Login, register and invite are open to
-visitors who are not logged in. A logged-in user who opens the login page goes to the profile.
+In M5, `/` had no page: the guard sent a visitor to the profile or to the login. Login, register and invite are open
+to visitors who are not logged in. A logged-in user who opens the login page goes to the profile (from M6, to the
+games page).
+
+### Pages (M6)
+
+[ADR 0048]. Games, sessions and stats only read; the devices page is the only one that writes. The header gains the
+links Games, Sessions, Stats and Devices, and `/` goes to `/games`.
+
+| Page     | Path               | What it holds                                                                             |
+|----------|--------------------|-------------------------------------------------------------------------------------------|
+| Games    | `/games`           | The user games, with total, last played and an identified badge                           |
+| Game     | `/games/:id`       | The totals with the breakdown by source (tracked, manual, imported), and the game's sessions |
+| Sessions | `/sessions`        | All sessions, newest first, paged, with a game filter                                     |
+| Stats    | `/stats`           | A range of 7, 30 or 90 days, a stacked daily chart (the SVG of [ADR 0023]) with its table, and the totals per game |
+| Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored now, enforced from M7), and **Revoke** with a confirmation in the page |
+| Consent  | `/oauth/authorize` | "Connect <device name>?" for desktop pairing                                              |
+
+- **Time zone.** The stats and totals requests send the browser's IANA zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`)
+  as `tz`; the server computes the days ([ADR 0022]).
+- **The consent page** ([ADR 0043]):
+  - It reads the authorize query from `location.search`. A visitor who is not logged in: it stores the whole query in
+    `sessionStorage` under `gtt.oauth.pending`, goes to `/login`, and after the login (and a forced password change)
+    comes back to `/oauth/authorize` with the stored query. There is no `next=` parameter.
+  - It checks `response_type = code` itself. It shows the device name in an editable field, and the redirect host as
+    "this computer", never the raw address.
+  - **Approve** and **Deny** send `POST /api/v1/oauth/authorize` with `fetch`, the CSRF header and the decision. The
+    page then calls `location.assign(redirect_to)` with the address that the server built. It never builds a redirect
+    address itself.
+  - A `422` for `client_id` or `redirect_uri` shows an error, and the page never redirects.
+
 
 When `server-info.tls` is `false`, every page shows a persistent banner that cannot be closed: "This connection is not
 encrypted. Passwords and tokens are sent in plain text." ([ADR 0003]). When `server-info` cannot be read, the shell
@@ -494,3 +564,9 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0034]: ../decisions/0034-installers-updater-and-release-workflow.md
 [ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md
 [ADR 0041]: ../decisions/0041-the-m5-web-ui.md
+[ADR 0043]: ../decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+[ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+[ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
+[ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+[ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md

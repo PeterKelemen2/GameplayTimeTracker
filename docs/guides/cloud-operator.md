@@ -197,8 +197,33 @@ They also leave a password in your files. If the database is ever empty again, t
 
 New accounts are `closed` by default: only admins create users. An admin can set the registration mode to `invite`
 or `open` in the web UI. The server sends no email, so an admin resets a password by hand
-([cloud.md § Users](../architecture/cloud.md#users)). If the only admin forgets their password, nobody can reset it,
-because there is no reset command yet. Make a second admin account as a spare.
+([cloud.md § Users](../architecture/cloud.md#users)). If the only admin forgets their password, see
+[Recovering an admin](#recovering-an-admin).
+
+## Recovering an admin
+
+The command below comes with milestone M6
+([ADR 0049](../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md)). Until then,
+make a second admin account as a spare.
+
+When nobody can log in as an admin, reset the password from the host:
+
+```sh
+docker compose exec gtt /cloud-server reset-password admin@example.com
+```
+
+Give an email or a username. The command:
+
+- sets a random temporary password of 20 characters, and prints it once. It never goes to the log.
+- makes the user choose a new password at the next login.
+- logs the user out everywhere: every web session and every paired desktop. The desktops then show "re-pair needed".
+- writes `user.password_reset` to the audit log, with no actor and the details `{ "via": "cli" }`.
+
+It works for any user, not only admins. It reads the database URL from the container's settings, as the server does.
+It refuses to run while the database needs migrations: start the server once first.
+
+Anyone who can run `docker compose exec` on the host can use this command on any account. Keep access to the host
+as tight as access to the database.
 
 ## TLS and reverse proxies
 
@@ -499,6 +524,7 @@ and never contains a secret.
 | `GTT_BOOTSTRAP_ADMIN_USERNAME` | `admin`                    | no      | Username of the first admin. Needs the email and the password.       |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` | unset                      | yes     | Password of the first admin, 12 characters or more. Needs the email. |
 | `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume. The server does not read it before M7.              |
+| `GTT_SGDB_API_KEY`             | unset                      | yes     | A SteamGridDB API key (1 to 128 ASCII letters and digits). Turns on the SGDB search for all users, so they can identify games without a key of their own. From M6. |
 | `RUST_LOG`                     | `info`                     | no      | Log filter. The server logs JSON lines to stdout.                    |
 
 Rules for all variables:
@@ -508,7 +534,7 @@ Rules for all variables:
 - The server removes one trailing newline (`\n` or `\r\n`) from the content of a `_FILE` file.
 - Use the `_FILE` form. Plain environment variables show up in `docker inspect` and in process lists.
 
-Later milestones add more settings, such as `GTT_DEFAULT_QUOTA_BYTES` and `GTT_SGDB_API_KEY`.
+Later milestones add more settings, such as `GTT_DEFAULT_QUOTA_BYTES`.
 The server does not read them yet.
 
 ## Troubleshooting

@@ -179,7 +179,8 @@ does that).
 - Rankings: per game and overall, weekly and all-time.
 - Private session from the web UI and the tray.
 - Profile pictures with two-way sync.
-- SGDB proxy with cache and rate limits.
+- SGDB proxy: the asset and image routes with the image cache, and its status for admins. Search and game lookup
+  come with M6 ([ADR 0046](decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)).
 - Admin catalog merge, quotas and audit log view.
 
 ## Backlog

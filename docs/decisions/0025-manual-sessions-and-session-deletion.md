@@ -1,6 +1,6 @@
 # 0025: Manual sessions, the overlap rule, and deleting sessions
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16), amended by [ADR 0047](0047-session-sync-outbox-worker-batch-api-tombstones.md)
 
 ## Context
 

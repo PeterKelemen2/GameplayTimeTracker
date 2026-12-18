@@ -1,6 +1,6 @@
 # 0036: One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17
 
-**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md) and [ADR 0043](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md)
 
 ## Context
 

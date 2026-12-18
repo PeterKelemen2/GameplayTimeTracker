@@ -26,12 +26,13 @@ Table local_users {
 Table cloud_accounts {
   id uuid [primary key]
   local_user_id uuid [not null]
-  server_url varchar [not null, note: 'normalized: scheme + host + port + base path, no trailing slash, no user info; an https scheme is pinned (never downgraded to http)']
+  server_url varchar [not null, note: 'normalized: scheme + host + port, no path (base paths are not supported), no trailing slash, no user info; an https scheme is pinned (never downgraded to http)']
   remote_user_id uuid [not null]
   remote_device_id uuid [not null]
   display_name varchar [not null]
   status varchar [not null, default: 'active', note: 'active | needs_reauth | disconnected']
   plain_http_acknowledged boolean [not null, default: false]
+  session_sync varchar [not null, default: 'on', note: 'on | off (CHECK); off = no session goes into the outbox']
   last_connected_at timestamp
   last_synced_at timestamp
   created_at timestamp [not null]
@@ -222,6 +223,20 @@ Table sync_outbox {
   }
 }
 
+Table sync_rejection {
+  id uuid [primary key]
+  cloud_account_id uuid [not null]
+  kind varchar [not null, note: 'the outbox kind of the rejected row']
+  entity_id uuid [not null]
+  code varchar [not null, note: 'the code from the server, such as sessions.too_long']
+  message text [null]
+  rejected_at timestamp [not null]
+
+  indexes {
+    (cloud_account_id, rejected_at)
+  }
+}
+
 Ref: cloud_accounts.local_user_id > local_users.id
 Ref: game.added_by_id > local_users.id
 Ref: game_session.game_id > game.id
@@ -236,9 +251,10 @@ Ref: backup_snapshot.game_id > game.id
 Ref: backup_snapshot.session_id > game_session.id
 Ref: backup_snapshot_file.snapshot_id > backup_snapshot.id
 Ref: backup_snapshot_file.sha256 > backup_blob.sha256
-Ref: game_cloud_mapping.cloud_account_id > cloud_accounts.id
-Ref: game_cloud_mapping.game_id > game.id
-Ref: sync_outbox.cloud_account_id > cloud_accounts.id
+Ref: game_cloud_mapping.cloud_account_id > cloud_accounts.id [delete: cascade]
+Ref: game_cloud_mapping.game_id > game.id [delete: cascade]
+Ref: sync_outbox.cloud_account_id > cloud_accounts.id [delete: cascade]
+Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 ```
 
 ## Changes from the original plan
@@ -267,6 +283,9 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 | `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | deferred | Cloud columns; migration 0007 leaves them out, and M7 (save sync) adds them     |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
+| `cloud_accounts.session_sync`                    | added     | The backfill choice **None**, and the session sync toggle in Settings → Cloud ([ADR 0047]) |
+| `cloud_accounts.server_url` without a base path  | changed   | The server serves from the root; a path is refused when the URL is normalized ([ADR 0044]) |
+| `sync_rejection`                                 | new       | The sync details show what the server refused after the outbox row is gone; the newest 200 per account are kept ([ADR 0047]) |
 
 ## Notes
 
@@ -288,7 +307,8 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
   (`{"file":{"path":"…","index":0}}` or `{"theme":{"name":"…"}}`), valid and at most 64 KiB. The core checks the value
   again, as text, every time it reads it ([ADR 0019], [ADR 0020]).
 - **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
-  and history survive an accidental delete. Purging is a separate action that the user must confirm.
+  and history survive an accidental delete. Settings → Data lists deleted games, restores them, and purges them after
+  a native confirmation ([ADR 0050]).
 - **Hash cache for backups.** The rows `(relative_path, size, mtime) → sha256` of the game's newest snapshot act as
   the hash cache. No separate table is needed.
 - **Save backups (migration 0007).** Migration 0007 creates `game_backup_config`, `backup_blob`, `backup_snapshot` and
@@ -311,8 +331,17 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
   `legacy.offer_dismissed_at`, as epoch milliseconds, and `backups.root_dir`, the absolute path of a backups root that
   the user chose (no row = the default root, [ADR 0030]). They are not in the settings registry, and an export leaves
   them out ([desktop.md § Settings](../architecture/desktop.md#settings)).
-- **Tables that no migration creates yet.** The cloud tables (`cloud_accounts`, `game_cloud_mapping`,
-  `sync_outbox`) come with M6, and the cloud columns of the backup tables with M7. M3 added no migration.
+- **Cloud sync (migration 0008).** Migration 0008 creates `cloud_accounts` (with `session_sync`), `game_cloud_mapping`,
+  `sync_outbox` and `sync_rejection` ([ADR 0047]). Foreign keys:
+  - `game_cloud_mapping.game_id` and `game_cloud_mapping.cloud_account_id`: `ON DELETE CASCADE`. A purged game loses
+    its mapping, and so does a forgotten account.
+  - `sync_outbox.cloud_account_id` and `sync_rejection.cloud_account_id`: `ON DELETE CASCADE`. **Forget server** deletes
+    the account row, and its outbox and rejections go with it.
+  - `sync_outbox` has no foreign key to the row it names (`entity_id`): a `session.delete` must outlive its session.
+  - In M6 only one `cloud_accounts` row may exist ([ADR 0044]). The refresh token is not in the database: it is the
+    secret `cloud_refresh.<cloud_account_id>` ([desktop.md § Settings](../architecture/desktop.md#settings)).
+  - `sync_rejection` keeps the newest 200 rows per account; the core deletes older ones when it adds a row.
+- **Tables that no migration creates yet.** The cloud columns of the backup tables come with M7. M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
@@ -329,3 +358,6 @@ Ref: sync_outbox.cloud_account_id > cloud_accounts.id
 [ADR 0029]: ../decisions/0029-retention-and-blob-garbage-collection.md
 [ADR 0030]: ../decisions/0030-the-backups-root-and-moving-it.md
 [ADR 0031]: ../decisions/0031-export-format-version-2-and-the-import-review.md
+[ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+[ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md

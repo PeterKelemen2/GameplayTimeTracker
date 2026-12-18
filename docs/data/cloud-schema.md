@@ -111,13 +111,13 @@ Table auth_sessions {
   id uuid [primary key]
   user_id uuid [not null]
   device_id uuid [null, note: 'NULL for web sessions; created in M5 without its foreign key; M6 adds it with devices']
-  session_type varchar [not null, note: 'web | device; a web session never has a device_id (CHECK)']
+  session_type varchar [not null, note: 'web | device; a web session never has a device_id, and (M6) a device session always has one (CHECK)']
   token_hash varchar [null, note: 'sha256 hex of the secret. web: cookie token; device: current access token']
   access_expires_at timestamptz [null]
   refresh_token_hash varchar [null, note: 'device only; rotated on every use (compare-and-swap)']
   previous_refresh_token_hash varchar [null, note: 'the token replaced by the last rotation; replay detection']
   refresh_rotated_at timestamptz [null, note: 'start of the 2-minute retry grace']
-  expires_at timestamptz [not null]
+  expires_at timestamptz [not null, note: 'web: 30 days sliding; device: 90 days sliding, renewed on every refresh']
   last_used_at timestamptz [note: 'written at most every 5 minutes']
   last_ip inet
   user_agent varchar [note: 'stored at login, at most 256 bytes']
@@ -139,6 +139,19 @@ Table oauth_authorization_codes {
   expires_at timestamptz [not null, note: '60 s']
   used_at timestamptz [null]
   session_id uuid [null, note: 'session created by the exchange; revoked if the code is reused']
+  created_at timestamptz [not null]
+
+  indexes {
+    expires_at
+  }
+}
+
+Table oauth_refresh_grace {
+  session_id uuid [primary key]
+  replaced_hash varchar [not null, note: 'sha256 hex of the refresh secret that the rotation replaced']
+  nonce bytea [not null, note: '96-bit ChaCha20-Poly1305 nonce']
+  ciphertext bytea [not null, note: 'the token response, encrypted under a key derived from the old refresh secret']
+  expires_at timestamptz [not null, note: 'the rotation time plus 2 minutes']
   created_at timestamptz [not null]
 
   indexes {
@@ -387,6 +400,7 @@ Ref: devices.user_id > users.id
 Ref: auth_sessions.user_id > users.id [delete: cascade]
 Ref: auth_sessions.device_id > devices.id // added by the M6 migration
 Ref: oauth_authorization_codes.user_id > users.id
+Ref: oauth_refresh_grace.session_id - auth_sessions.id [delete: cascade]
 
 Ref: game_external_ids.game_id > games.id
 Ref: games.merged_into_game_id > games.id
@@ -432,14 +446,14 @@ index above. Without one, deleting a user or a device scans the whole child tabl
 The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then the bootstrap, under one
 session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
-later migration adds tables and foreign keys, not columns to them.
+later migration adds tables, foreign keys and checks, not columns to them.
 
 | Migration    | Tables                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------|
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
-| M6 (planned) | `devices`, `oauth_authorization_codes`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`; the foreign key `auth_sessions.device_id` |
+| M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
 | M7 (planned) | `blobs`, `save_snapshots`, `save_snapshot_entries`, `upload_sessions`, `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id` |
-| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`, `sgdb_cache`                        |
+| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`                                      |
 
 The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move one when it is built.
 
@@ -505,6 +519,8 @@ because the server runs only on Linux.
 | `users.username` unique on normalized form         | changed  | `Admin` and `admin` must not both exist on the public feed                                             |
 | `auth_sessions.previous_refresh_token_hash`, `refresh_rotated_at` | added | A retried refresh is not mistaken for theft, and a random secret cannot revoke a session |
 | `oauth_authorization_codes.session_id`             | added    | A reused code revokes the session it created (RFC 6749 §4.1.2)                                         |
+| `oauth_refresh_grace`                              | new      | The new token pair of the 2-minute retry grace, encrypted, so a lost refresh answer works on every replica and after a restart, and a dump cannot decrypt it ([ADR 0043]) |
+| `auth_sessions`: a `device` session has a `device_id` (CHECK) | added | Bearer auth and revocation join the device; a device session without one would escape a device revoke ([ADR 0043]) |
 | `games.verified_at`                                | added    | Catalog rows that were not checked against SGDB stay out of shared stats                               |
 | `blobs.unreferenced_since`                         | added    | GC grace period, so GC never deletes a blob that a commit is about to reference                        |
 | `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries. A trigger enforces it ([ADR 0036]) |
@@ -527,10 +543,16 @@ The session ID prefix makes the lookup a primary-key read. The secret is then co
 
 | Secret matches                     | Result                                                                    |
 |------------------------------------|---------------------------------------------------------------------------|
-| `refresh_token_hash`               | Normal rotation                                                           |
-| `previous_refresh_token_hash`, within 2 minutes of `refresh_rotated_at` | A retry after a lost response: return the same new pair again |
-| `previous_refresh_token_hash`, later | The old token was replayed: revoke the session                          |
+| `refresh_token_hash`               | Normal rotation: a compare-and-swap on `refresh_token_hash`, plus the grace row, in one transaction. If the swap changes no row, a concurrent refresh won: read the session again and go on as for the previous hash |
+| `previous_refresh_token_hash`, within 2 minutes of `refresh_rotated_at` | A retry after a lost response: decrypt the `oauth_refresh_grace` row and return the same new pair again. A missing row, or one that does not decrypt, is `401`, and nothing is revoked |
+| `previous_refresh_token_hash`, later | The old token was replayed: revoke the session and its device         |
 | neither                            | `401`, and nothing is revoked                                             |
+
+**The grace row.** Its key comes from HKDF-SHA256 over the old refresh secret's base64url text as sent, with the session
+ID's 16 bytes as the salt and `"gtt refresh grace v1"` as the info (32 bytes). The cipher is ChaCha20-Poly1305 with a
+random 96-bit nonce, and the associated data is the session ID's bytes followed by `replaced_hash`. The server never
+stores the old secret, so only a client that presents it can make the server decrypt the row; a database dump or an
+SQL read cannot. A cleanup task deletes expired rows every 10 minutes ([ADR 0043]).
 
 Only a match with a hash that was really issued can revoke a session. If any wrong secret revoked it, anyone who knows
 a session ID could log its user out.
@@ -541,3 +563,5 @@ a session ID could log its user out.
 [ADR 0036]: ../decisions/0036-postgres-schema-migrations-and-test-database.md
 [ADR 0038]: ../decisions/0038-web-sessions-csrf-and-permission-checks.md
 [ADR 0042]: ../decisions/0042-m5-security-review-decisions.md
+[ADR 0043]: ../decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
+[ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md

@@ -1,6 +1,6 @@
 # 0038: Web sessions: a hashed cookie token, an Origin and header check on every write, and permissions as marker types
 
-**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md) and [ADR 0043](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md)
 
 ## Context
 

@@ -1,6 +1,6 @@
 # 0033: External links: the page sends a link ID, and Rust opens the fixed address for it
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0044](0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md)
 
 ## Context
 
