@@ -25,24 +25,24 @@ use crate::{
 };
 
 /// An SGDB ID that the fake does not know.
-const UNKNOWN_ID: u64 = 404_404;
+pub(super) const UNKNOWN_ID: u64 = 404_404;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Ok,
     Fail,
     RateLimited,
 }
 
 /// A fake SGDB: counts its calls, can fail, and can hold every call until the test lets it go.
-struct FakeSgdb {
+pub(super) struct FakeSgdb {
     calls: AtomicUsize,
     mode: Mutex<Mode>,
     gate: Option<Semaphore>,
 }
 
 impl FakeSgdb {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             mode: Mutex::new(Mode::Ok),
@@ -51,7 +51,7 @@ impl FakeSgdb {
     }
 
     /// A fake whose calls wait until [`FakeSgdb::release`].
-    fn held() -> Arc<Self> {
+    pub(super) fn held() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             mode: Mutex::new(Mode::Ok),
@@ -59,15 +59,15 @@ impl FakeSgdb {
         })
     }
 
-    fn release(&self, n: usize) {
+    pub(super) fn release(&self, n: usize) {
         self.gate.as_ref().unwrap().add_permits(n);
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
 
-    fn set(&self, mode: Mode) {
+    pub(super) fn set(&self, mode: Mode) {
         *self.mode.lock().unwrap() = mode;
     }
 
@@ -128,7 +128,11 @@ impl SgdbSource for FakeSgdb {
 }
 
 /// A server with the proxy on, the fake upstream, and the rate limits on a manual clock.
-fn server_with(pool: PgPool, fake: &Arc<FakeSgdb>, gate: Option<UpstreamGate>) -> Server {
+pub(super) fn server_with(
+    pool: PgPool,
+    fake: &Arc<FakeSgdb>,
+    gate: Option<UpstreamGate>,
+) -> Server {
     let state = state_with_config(pool.clone(), config(), hasher(4), NoAssets)
         .with_limits(Limits::new(Clock::manual()));
     let upstream: Arc<dyn SgdbSource> = fake.clone();

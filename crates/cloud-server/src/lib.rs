@@ -14,6 +14,7 @@ pub mod config;
 pub mod db;
 pub mod devices;
 pub mod error;
+pub mod games;
 pub mod hardening;
 pub mod healthcheck;
 pub mod invites;
@@ -38,7 +39,6 @@ use axum::{
 };
 use sqlx::PgPool;
 use tower_http::{
-    limit::RequestBodyLimitLayer,
     timeout::{RequestBodyTimeoutLayer, TimeoutLayer},
     trace::{DefaultOnResponse, TraceLayer},
 };
@@ -97,14 +97,19 @@ impl AppState {
     }
 
     /// Starts the background work of this state: pruning the rate limits every minute, deleting expired grace rows
-    /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), and old SGDB cache rows daily
-    /// ([`sgdb_proxy::spawn_cleanup`]). `main` aborts them at shutdown.
+    /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), old SGDB cache rows daily
+    /// ([`sgdb_proxy::spawn_cleanup`]), and, with the proxy on, checking unverified catalog games hourly
+    /// ([`games::spawn_verifier`]). `main` aborts them at shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
-        Housekeeping(vec![
+        let mut tasks = vec![
             auth::limits::spawn_pruner(&self.limits),
             oauth::spawn_cleanup(self.db.clone()),
             sgdb_proxy::spawn_cleanup(self.db.clone()),
-        ])
+        ];
+        if let Some(proxy) = &self.sgdb {
+            tasks.push(games::spawn_verifier(self.db.clone(), proxy.clone()));
+        }
+        Housekeeping(tasks)
     }
 
     /// Replaces the rate limits, for tests that move their clock.
@@ -190,8 +195,9 @@ pub fn app(state: AppState) -> Router {
     //    refused at once. It needs the client IP from 2.
     // 5. body timeout, 10 s between two parts of the body ([ADR 0042]): [`api::ApiJson`] answers a stalled body
     //    with `408 request.timeout`.
-    // 6. body limit, 64 KiB: `RequestBodyLimitLayer` refuses a large `Content-Length` before any handler runs and
-    //    caps a streamed body; `DefaultBodyLimit` is the extractors' limit ([`hardening::BODY_LIMIT`] on M7 routes).
+    // 6. body limit, 64 KiB, 256 KiB on the batch routes: [`hardening::limit_body`] refuses a large `Content-Length`
+    //    before any handler runs and caps a streamed body; `DefaultBodyLimit` is the extractors' limit, raised on the
+    //    batch routes themselves ([`hardening::LARGE_BODY_PATHS`]).
     // 7. CSRF, on the API routes only (`route_layer` in [`api::router`]), then the handlers.
     //
     // The connection timeouts (the request head, idle keep-alive) are in [`server`].
@@ -206,7 +212,7 @@ pub fn app(state: AppState) -> Router {
         // Everything else: a 404 for an unknown `/api/...` path, otherwise the web UI.
         .fallback(web::fallback)
         .layer(DefaultBodyLimit::max(hardening::BODY_LIMIT))
-        .layer(RequestBodyLimitLayer::new(hardening::BODY_LIMIT))
+        .layer(middleware::from_fn(hardening::limit_body))
         .layer(RequestBodyTimeoutLayer::new(
             hardening::REQUEST_BODY_TIMEOUT,
         ))

@@ -100,6 +100,24 @@ pub fn device_name(name: &str) -> Result<String, FieldError> {
     Ok(name)
 }
 
+/// Checks a game name ([ADR 0045]): trimmed, 1 to 200 characters, with the character rules of [`display_name`].
+/// Returns the trimmed name. The codes are those of a device name.
+///
+/// [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
+pub fn game_name(name: &str) -> Result<String, FieldError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(FieldError::Required);
+    }
+    if name.chars().count() > protocol::GAME_NAME_MAX_CHARS {
+        return Err(FieldError::DisplayNameTooLong);
+    }
+    if name.chars().any(is_forbidden_in_name) {
+        return Err(FieldError::DisplayNameInvalid);
+    }
+    Ok(name.to_owned())
+}
+
 /// Control characters (Cc) and format characters (Cf) but the zero-width joiner ([ADR 0042]).
 ///
 /// [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
@@ -251,6 +269,18 @@ mod tests {
         // A family emoji is joined with U+200D.
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(display_name(Some(family)), Ok(Some(family.to_owned())));
+    }
+
+    #[test]
+    fn game_names_are_trimmed_and_checked() {
+        assert_eq!(game_name("  Hades II ").unwrap(), "Hades II");
+        assert_eq!(game_name(&"é".repeat(200)).unwrap(), "é".repeat(200));
+        assert_eq!(game_name(" "), Err(FieldError::Required));
+        assert_eq!(
+            game_name(&"a".repeat(201)),
+            Err(FieldError::DisplayNameTooLong)
+        );
+        assert_eq!(game_name("a\u{202e}b"), Err(FieldError::DisplayNameInvalid));
     }
 
     #[test]

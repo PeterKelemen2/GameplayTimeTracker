@@ -14,6 +14,7 @@ chacha20poly1305.workspace = true
 getrandom.workspace = true
 governor.workspace = true
 hex.workspace = true
+http-body-util.workspace = true
 hkdf.workspace = true
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service", "tokio"] }
 ipnet.workspace = true
@@ -35,7 +36,7 @@ time.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 # `Service`: the accept loop calls the router's make-service (`crate::server`).
 tower.workspace = true
-tower-http = { workspace = true, features = ["limit", "timeout", "trace"] }
+tower-http = { workspace = true, features = ["timeout", "trace"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-normalization.workspace = true

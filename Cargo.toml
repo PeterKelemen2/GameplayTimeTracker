@@ -45,6 +45,8 @@ tower-http = "0.7.1"
 hyper-util = "0.1.22"
 # The `Body` trait, for a test body that sends its bytes slowly. Already in the tree through axum.
 http-body = "1.1.0"
+# `Limited`: the body size limit per route (ADR 0039, 0047). Already in the tree through axum.
+http-body-util = "0.1.5"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 # GTT_PUBLIC_URL, parsed and checked as an http(s) origin. Already in the tree through reqwest.
 url = "2.5.9"

@@ -70,6 +70,10 @@ pub enum ErrorCode {
     UnsupportedGrantType,
     #[serde(rename = "devices.revoked")]
     DeviceRevoked,
+    #[serde(rename = "games.sgdb_unknown")]
+    GamesSgdbUnknown,
+    #[serde(rename = "games.offset_out_of_range")]
+    GamesOffsetOutOfRange,
     #[serde(rename = "sgdb.disabled")]
     SgdbDisabled,
     #[serde(rename = "sgdb.busy")]
@@ -109,6 +113,8 @@ impl ErrorCode {
             Self::InvalidClient => codes::OAUTH_INVALID_CLIENT,
             Self::UnsupportedGrantType => codes::OAUTH_UNSUPPORTED_GRANT_TYPE,
             Self::DeviceRevoked => codes::DEVICES_REVOKED,
+            Self::GamesSgdbUnknown => codes::GAMES_SGDB_UNKNOWN,
+            Self::GamesOffsetOutOfRange => codes::GAMES_OFFSET_OUT_OF_RANGE,
             Self::SgdbDisabled => codes::SGDB_DISABLED,
             Self::SgdbBusy => codes::SGDB_BUSY,
             Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
@@ -232,6 +238,14 @@ pub enum ApiError {
     /// A change to a revoked device.
     #[error("the device is revoked")]
     DeviceRevoked,
+    /// `:map` to an SGDB ID that SGDB does not know, or one out of range ([ADR 0045]). `422`.
+    ///
+    /// [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
+    #[error("SteamGridDB does not know this game")]
+    GamesSgdbUnknown,
+    /// `:map` with an imported offset outside 0 to 360 000 000 s. `422`.
+    #[error("the imported playtime is out of range")]
+    GamesOffsetOutOfRange,
     /// The SGDB proxy is off: the server has no `GTT_SGDB_API_KEY` ([ADR 0046]).
     ///
     /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
@@ -278,7 +292,9 @@ impl ApiError {
             Self::Busy | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
-            Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Validation(_) | Self::GamesSgdbUnknown | Self::GamesOffsetOutOfRange => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             Self::SetupAlreadyDone
             | Self::EmailTaken
             | Self::UsernameTaken
@@ -316,6 +332,8 @@ impl ApiError {
             Self::InvalidClient => ErrorCode::InvalidClient,
             Self::UnsupportedGrantType => ErrorCode::UnsupportedGrantType,
             Self::DeviceRevoked => ErrorCode::DeviceRevoked,
+            Self::GamesSgdbUnknown => ErrorCode::GamesSgdbUnknown,
+            Self::GamesOffsetOutOfRange => ErrorCode::GamesOffsetOutOfRange,
             Self::SgdbDisabled => ErrorCode::SgdbDisabled,
             Self::SgdbBusy { .. } => ErrorCode::SgdbBusy,
             Self::SgdbUpstreamFailed => ErrorCode::SgdbUpstreamFailed,
@@ -436,6 +454,8 @@ mod tests {
             ErrorCode::InvalidClient,
             ErrorCode::UnsupportedGrantType,
             ErrorCode::DeviceRevoked,
+            ErrorCode::GamesSgdbUnknown,
+            ErrorCode::GamesOffsetOutOfRange,
             ErrorCode::SgdbDisabled,
             ErrorCode::SgdbBusy,
             ErrorCode::SgdbUpstreamFailed,

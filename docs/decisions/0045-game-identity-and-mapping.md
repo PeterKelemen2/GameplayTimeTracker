@@ -48,7 +48,14 @@ The owner chose the proxy part of [ADR 0046] for M6.
   item is `rejected { code: "games.sgdb_unknown" }`. If it does, the `games` row gets SGDB's name and release year and
   `verified_at = now()`.
 - Without a key, the row is made from the sent name, with `verified_at = NULL`.
-- (lead) A background job runs hourly, only with a key, and checks up to 50 unverified rows per run. A row that SGDB
+- (lead) When the proxy cannot answer (busy, an upstream failure), the row is made from the sent name, unverified, as
+  without a key, and the job below checks it later. One resolve call stops asking SGDB after 10 s and makes the rest
+  of its new rows the same way. Reason: `rejected` is permanent, so a transient outage must not reject a game; an
+  unverified row stays out of shared stats, so a made-up ID gains nothing; and the global upstream limit (2 a second)
+  would otherwise make a first sync of 200 identified games outlast the 30 s request timeout.
+- (lead) A background job runs hourly, only with a key, and checks up to 50 unverified rows per run, the least
+  recently checked first. A row that SGDB knows gets `verified_at` and, if it has none, the release year; its name
+  stays. A run stops when the proxy cannot answer. A row that SGDB
   does not know stays unverified and is logged; the admin merge comes in M8. Reason: a key that the admin adds later
   verifies the old rows without flooding SGDB, inside the global upstream limit.
 

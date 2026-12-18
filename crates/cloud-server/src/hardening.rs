@@ -14,20 +14,55 @@
 use std::time::Duration;
 
 use axum::{
+    body::Body,
+    extract::Request,
     http::{HeaderValue, StatusCode, header},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 
 use crate::error::ApiError;
 
-/// The body size limit of every M5 route: 64 KiB.
+/// The body size limit of every route but those of [`LARGE_BODY_PATHS`]: 64 KiB.
 ///
-/// M7 routes with bigger limits (snapshot manifests, upload chunks) must be layered per route: an inner layer can
-/// only lower the router-wide limit of [`crate::app`], never raise it, because the outer `RequestBodyLimitLayer`
-/// refuses a large `Content-Length` before the route runs. So M7 moves these two layers from the whole router onto
-/// the route groups that keep 64 KiB, and gives each big route its own `RequestBodyLimitLayer` and
-/// `DefaultBodyLimit`. Until then a new route is safe by default.
+/// Two layers enforce it ([`crate::app`]): [`limit_body`], router-wide, refuses a larger `Content-Length` before any
+/// handler runs and caps a streamed body; axum's `DefaultBodyLimit` is the extractors' limit. A route with a bigger
+/// limit is named in [`LARGE_BODY_PATHS`] (or a later list like it) and sets its own `DefaultBodyLimit`; every other
+/// route, the fallback included, is safe by default.
 pub const BODY_LIMIT: usize = 64 * 1024;
+
+/// The body size limit of the batch routes of [ADR 0047]: 256 KiB. 200 games or 500 sessions do not fit in 64 KiB.
+///
+/// [ADR 0047]: ../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+pub const LARGE_BODY_LIMIT: usize = 256 * 1024;
+
+/// The exact paths that get [`LARGE_BODY_LIMIT`].
+pub const LARGE_BODY_PATHS: &[&str] = &["/api/v1/devices/me/games:resolve"];
+
+/// The body size limit of a path.
+pub fn body_limit_for(path: &str) -> usize {
+    if LARGE_BODY_PATHS.contains(&path) {
+        LARGE_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    }
+}
+
+/// The router-wide body limit ([`body_limit_for`]): a declared `Content-Length` over it is `413 request.too_large`
+/// at once; a streamed body is cut at the limit, and the extractor answers `413` too.
+pub async fn limit_body(request: Request, next: Next) -> Response {
+    let limit = body_limit_for(request.uri().path());
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit as u64) {
+        return ApiError::TooLarge.into_response();
+    }
+    let request = request.map(|body| Body::new(http_body_util::Limited::new(body, limit)));
+    next.run(request).await
+}
 
 /// The longest pause between two parts of a request body. A body that stalls longer ends the request with
 /// `408 request.timeout`.
@@ -72,7 +107,7 @@ pub fn finish_response(response: Response, tls: bool, is_api: bool) -> Response 
 }
 
 /// A `413` or `408` that is not already JSON becomes `413 request.too_large` or `408 request.timeout` in the API's
-/// error shape. The plain 413s come from `RequestBodyLimitLayer` (a `Content-Length` over the limit) and from axum
+/// error shape. The plain 413s come from axum
 /// extractors other than [`crate::api::ApiJson`]; the plain 408 from the `TimeoutLayer` of [`REQUEST_TIMEOUT`].
 fn plain_errors_as_json(response: Response) -> Response {
     let error = match response.status() {

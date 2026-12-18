@@ -29,6 +29,9 @@
 //! | `DELETE /api/v1/devices/{id}`                  | session                          | [`devices::revoke`]         |
 //! | `GET /api/v1/devices/me`                       | bearer                           | [`devices::me`]             |
 //! | `DELETE /api/v1/devices/me`                    | bearer                           | [`devices::revoke_me`]      |
+//! | `POST /api/v1/devices/me/games:resolve`        | bearer                           | [`games::resolve`]          |
+//! | `POST /api/v1/devices/me/games/{id}:map`       | bearer                           | [`games::map`]              |
+//! | `GET /api/v1/user-games`                       | session or bearer                | [`games::list`]             |
 //! | `GET /api/v1/sgdb/search?term=`                | session or bearer                | [`sgdb::search`]            |
 //! | `GET /api/v1/sgdb/games/{sgdb_id}`             | session or bearer                | [`sgdb::game`]              |
 //!
@@ -41,6 +44,7 @@
 pub mod admin;
 pub mod auth;
 pub mod devices;
+pub mod games;
 pub mod me;
 pub mod oauth;
 pub mod register;
@@ -52,7 +56,7 @@ pub mod types;
 use axum::{
     Router,
     extract::{
-        FromRequest, Request,
+        DefaultBodyLimit, FromRequest, Request,
         rejection::{BytesRejection, JsonRejection},
     },
     middleware,
@@ -64,6 +68,7 @@ use crate::{
     AppState,
     auth::csrf,
     error::{ApiError, FieldError},
+    hardening,
 };
 
 /// The `/api/v1` routes, with the CSRF check.
@@ -112,6 +117,14 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/api/v1/devices/{id}",
             patch(devices::update).delete(devices::revoke),
         )
+        // 256 KiB for the extractor too; `hardening::limit_body` lets the body through (ADR 0047).
+        .route(
+            "/api/v1/devices/me/games:resolve",
+            post(games::resolve).layer(DefaultBodyLimit::max(hardening::LARGE_BODY_LIMIT)),
+        )
+        // `{target}` is `<local_game_id>:map`; the handler takes the suffix off.
+        .route("/api/v1/devices/me/games/{target}", post(games::map))
+        .route("/api/v1/user-games", get(games::list))
         .route("/api/v1/sgdb/search", get(sgdb::search))
         .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
         // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the

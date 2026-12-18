@@ -4,6 +4,7 @@
 
 mod admin;
 mod devices;
+mod games;
 mod hardening;
 mod login_limits;
 mod pairing;
