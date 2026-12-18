@@ -21,6 +21,8 @@ protocol.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The SGDB proxy's upstream (ADR 0046): the desktop's client, HTTPS only, no redirects, with timeouts and size caps.
+sgdb.workspace = true
 sha2.workspace = true
 specta = { workspace = true, features = ["time03"] }
 # No TLS feature: the server talks to Postgres on a private network (docs/architecture/cloud.md § Deployment).

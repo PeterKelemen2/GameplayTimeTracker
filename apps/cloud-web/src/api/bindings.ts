@@ -142,7 +142,7 @@ export type ErrorBody = {
 };
 
 /**  Every error code of the API. Serialized as the dotted string in `#[serde(rename)]`. */
-export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "internal";
+export type ErrorCode = "not_found" | "auth.unauthenticated" | "auth.token_expired" | "auth.invalid_credentials" | "auth.password_change_required" | "auth.forbidden" | "auth.busy" | "rate_limited" | "csrf.rejected" | "request.too_large" | "request.timeout" | "validation.failed" | "setup.invalid_token" | "setup.already_done" | "invite.invalid" | "registration.closed" | "users.email_taken" | "users.username_taken" | "users.last_admin" | "users.cannot_disable_self" | "oauth.invalid_grant" | "oauth.invalid_client" | "oauth.unsupported_grant_type" | "devices.revoked" | "sgdb.disabled" | "sgdb.busy" | "sgdb.upstream_failed" | "internal";
 
 /**  The code of one invalid field, in the `details` of `validation.failed`. */
 export type FieldError = 
@@ -270,7 +270,7 @@ export type ServerInfo = {
 	registration_mode: RegistrationMode,
 	/**  Whether this request came over TLS, as seen through the trusted proxies. */
 	tls: boolean,
-	/**  Whether the SteamGridDB proxy is on. Always `false` until it exists. */
+	/**  Whether the SteamGridDB proxy is on: the server has `GTT_SGDB_API_KEY` (ADR 0046). */
 	sgdb_proxy: boolean,
 	/**  `true` while the server has no user, so the web UI can show the setup page. */
 	setup_required: boolean,

@@ -89,7 +89,7 @@ pub struct ServerInfo {
     pub registration_mode: RegistrationMode,
     /// Whether this request came over TLS, as seen through the trusted proxies.
     pub tls: bool,
-    /// Whether the SteamGridDB proxy is on. Always `false` until it exists.
+    /// Whether the SteamGridDB proxy is on: the server has `GTT_SGDB_API_KEY` (ADR 0046).
     pub sgdb_proxy: bool,
     /// `true` while the server has no user, so the web UI can show the setup page.
     pub setup_required: bool,

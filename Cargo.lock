@@ -702,6 +702,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sgdb",
  "sha2",
  "specta",
  "specta-serde",

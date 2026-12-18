@@ -21,6 +21,7 @@ pub mod oauth;
 pub mod request_context;
 pub mod server;
 pub mod settings;
+pub mod sgdb_proxy;
 #[cfg(test)]
 mod testing;
 pub mod users;
@@ -56,6 +57,8 @@ pub struct AppState {
     hasher: Arc<Hasher>,
     limits: Arc<Limits>,
     assets: web::SharedAssets,
+    /// The SGDB proxy, when the server has a key ([`AppState::with_sgdb`]).
+    sgdb: Option<Arc<sgdb_proxy::SgdbProxy>>,
     /// Set once the warning about forwarding headers from an untrusted peer was logged ([`request_context`]).
     proxy_warning_sent: Arc<AtomicBool>,
 }
@@ -70,16 +73,37 @@ impl AppState {
             hasher,
             limits: Arc::new(Limits::default()),
             assets: Arc::new(assets),
+            sgdb: None,
             proxy_warning_sent: Arc::default(),
         }
     }
 
-    /// Starts the background work of this state: pruning the rate limits every minute, and deleting expired grace
-    /// rows and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]). `main` aborts both at shutdown.
+    /// Turns the SGDB proxy on with this upstream: `main` passes [`sgdb_proxy::client`] when `GTT_SGDB_API_KEY` is
+    /// set, tests a fake.
+    pub fn with_sgdb(self, upstream: Arc<dyn sgdb::SgdbSource>) -> Self {
+        let proxy = sgdb_proxy::SgdbProxy::new(self.db.clone(), upstream);
+        self.with_sgdb_proxy(proxy)
+    }
+
+    /// Turns the SGDB proxy on with this proxy, for tests that set its upstream limit.
+    pub fn with_sgdb_proxy(mut self, proxy: sgdb_proxy::SgdbProxy) -> Self {
+        self.sgdb = Some(Arc::new(proxy));
+        self
+    }
+
+    /// The SGDB proxy, if it is on.
+    pub fn sgdb(&self) -> Option<&Arc<sgdb_proxy::SgdbProxy>> {
+        self.sgdb.as_ref()
+    }
+
+    /// Starts the background work of this state: pruning the rate limits every minute, deleting expired grace rows
+    /// and authorization codes every 10 minutes ([`oauth::spawn_cleanup`]), and old SGDB cache rows daily
+    /// ([`sgdb_proxy::spawn_cleanup`]). `main` aborts them at shutdown.
     pub fn spawn_housekeeping(&self) -> Housekeeping {
         Housekeeping(vec![
             auth::limits::spawn_pruner(&self.limits),
             oauth::spawn_cleanup(self.db.clone()),
+            sgdb_proxy::spawn_cleanup(self.db.clone()),
         ])
     }
 

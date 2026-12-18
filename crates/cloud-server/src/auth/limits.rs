@@ -11,6 +11,7 @@
 //! | General, bearer token    | `sha256` of the session ID | The cookie limit's budget and map (ADR 0043)                  |
 //! | `/oauth/token`           | client IP              | GCRA: 30 at once, then one more every 10 s (30 in 5 minutes)      |
 //! | `POST /api/v1/oauth/authorize` | user ID          | GCRA: 10 at once, then one more every 6 s (10 a minute)           |
+//! | SGDB proxy routes        | user ID                | GCRA: 10 at once, then one more every 2 s (30 a minute), ADR 0046 |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
@@ -81,6 +82,11 @@ pub const TOKEN_PER_IP_PERIOD: Duration = Duration::from_secs(10);
 pub const AUTHORIZE_PER_USER_BURST: u32 = 10;
 /// … then one more each period: 10 a minute.
 pub const AUTHORIZE_PER_USER_PERIOD: Duration = Duration::from_secs(6);
+
+/// SGDB proxy requests per user: a burst of this many …
+pub const SGDB_PER_USER_BURST: u32 = 10;
+/// … then one more each period: 30 a minute.
+pub const SGDB_PER_USER_PERIOD: Duration = Duration::from_secs(2);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -238,6 +244,7 @@ pub struct Limits {
     creation_per_ip: KeyedLimiter,
     token_per_ip: KeyedLimiter,
     authorize_per_user: Limiter<Uuid>,
+    sgdb_per_user: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -251,6 +258,7 @@ impl std::fmt::Debug for Limits {
             .field("creation_per_ip_keys", &self.creation_per_ip.len())
             .field("token_per_ip_keys", &self.token_per_ip.len())
             .field("authorize_per_user_keys", &self.authorize_per_user.len())
+            .field("sgdb_per_user_keys", &self.sgdb_per_user.len())
             .finish_non_exhaustive()
     }
 }
@@ -292,6 +300,10 @@ impl Limits {
             ),
             authorize_per_user: RateLimiter::hashmap_with_clock(
                 quota(AUTHORIZE_PER_USER_BURST, AUTHORIZE_PER_USER_PERIOD),
+                clock.clone(),
+            ),
+            sgdb_per_user: RateLimiter::hashmap_with_clock(
+                quota(SGDB_PER_USER_BURST, SGDB_PER_USER_PERIOD),
                 clock.clone(),
             ),
             clock,
@@ -344,6 +356,11 @@ impl Limits {
     /// The per-user limit of `POST /api/v1/oauth/authorize`.
     pub fn check_authorize(&self, user_id: Uuid) -> Result<(), ApiError> {
         check(&self.authorize_per_user, &self.clock, user_id)
+    }
+
+    /// The per-user limit of the SGDB proxy routes.
+    pub fn check_sgdb(&self, user_id: Uuid) -> Result<(), ApiError> {
+        check(&self.sgdb_per_user, &self.clock, user_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -420,8 +437,10 @@ impl Limits {
             limiter.retain_recent();
             limiter.shrink_to_fit();
         }
-        self.authorize_per_user.retain_recent();
-        self.authorize_per_user.shrink_to_fit();
+        for limiter in [&self.authorize_per_user, &self.sgdb_per_user] {
+            limiter.retain_recent();
+            limiter.shrink_to_fit();
+        }
         self.general_per_cookie.retain_recent();
         self.general_per_cookie.shrink_to_fit();
         let now = self.clock.elapsed();

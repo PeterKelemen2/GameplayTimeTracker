@@ -20,7 +20,7 @@ pub async fn get(
         min_desktop_version: MIN_DESKTOP_VERSION.to_owned(),
         registration_mode,
         tls: context.tls,
-        sgdb_proxy: false,
+        sgdb_proxy: state.sgdb().is_some(),
         setup_required,
         api_version: API_VERSION,
     }))

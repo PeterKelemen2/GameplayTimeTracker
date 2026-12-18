@@ -29,6 +29,8 @@
 //! | `DELETE /api/v1/devices/{id}`                  | session                          | [`devices::revoke`]         |
 //! | `GET /api/v1/devices/me`                       | bearer                           | [`devices::me`]             |
 //! | `DELETE /api/v1/devices/me`                    | bearer                           | [`devices::revoke_me`]      |
+//! | `GET /api/v1/sgdb/search?term=`                | session or bearer                | [`sgdb::search`]            |
+//! | `GET /api/v1/sgdb/games/{sgdb_id}`             | session or bearer                | [`sgdb::game`]              |
 //!
 //! `GET /api/v1/me` also takes a bearer token ([`crate::auth::AuthAnyAllowingPasswordChange`]); every other route
 //! above that needs a session takes only the cookie. `POST /oauth/token` is not under `/api/`: [`crate::oauth::token`].
@@ -44,6 +46,7 @@ pub mod oauth;
 pub mod register;
 pub mod server_info;
 pub mod setup;
+pub mod sgdb;
 pub mod types;
 
 use axum::{
@@ -109,6 +112,8 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/api/v1/devices/{id}",
             patch(devices::update).delete(devices::revoke),
         )
+        .route("/api/v1/sgdb/search", get(sgdb::search))
+        .route("/api/v1/sgdb/games/{sgdb_id}", get(sgdb::game))
         // `route_layer`: only matched routes. An unknown path stays a 404. A wrong method on a known path gets the
         // CSRF check too, so a `PUT` there is `403 csrf.rejected`, and only a request that passes it gets the 405
         // (ADR 0042 accepts this).

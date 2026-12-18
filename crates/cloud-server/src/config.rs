@@ -12,6 +12,7 @@
 //! | `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin           |
 //! | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin        |
 //! | `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin        |
+//! | `GTT_SGDB_API_KEY` or `_FILE`             | unset                 | Turns on the SGDB proxy (ADR 0046)         |
 //!
 //! Rules:
 //! - An empty value counts as unset.
@@ -53,6 +54,10 @@ const BOOTSTRAP_EMAIL: &str = "GTT_BOOTSTRAP_ADMIN_EMAIL";
 const BOOTSTRAP_USERNAME: &str = "GTT_BOOTSTRAP_ADMIN_USERNAME";
 const BOOTSTRAP_PASSWORD: &str = "GTT_BOOTSTRAP_ADMIN_PASSWORD";
 const BOOTSTRAP_PASSWORD_FILE: &str = "GTT_BOOTSTRAP_ADMIN_PASSWORD_FILE";
+const SGDB_API_KEY: &str = "GTT_SGDB_API_KEY";
+const SGDB_API_KEY_FILE: &str = "GTT_SGDB_API_KEY_FILE";
+/// The longest SGDB API key accepted, as on the desktop.
+pub const SGDB_API_KEY_MAX_CHARS: usize = 128;
 
 /// The validated settings.
 #[derive(Debug, Clone)]
@@ -74,6 +79,11 @@ pub struct Config {
     ///
     /// [ADR 0037]: ../../../docs/decisions/0037-accounts-passwords-bootstrap-registration-invites.md
     pub bootstrap_admin: Option<BootstrapAdmin>,
+    /// The admin's SteamGridDB API key: 1 to 128 ASCII letters and digits. Set, it turns on the SGDB proxy
+    /// ([ADR 0046]). Redacted: it is a secret.
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+    pub sgdb_api_key: Option<Redacted<String>>,
 }
 
 /// The first admin, from the environment.
@@ -222,6 +232,11 @@ impl Config {
 
         let bootstrap_admin = parse_bootstrap(&source)?;
 
+        let sgdb_api_key = source
+            .secret(SGDB_API_KEY, SGDB_API_KEY_FILE)?
+            .map(|key| parse_sgdb_api_key(key).map(Redacted))
+            .transpose()?;
+
         Ok(Self {
             bind,
             database: Redacted(database),
@@ -231,7 +246,22 @@ impl Config {
             max_connections,
             hash_concurrency,
             bootstrap_admin,
+            sgdb_api_key,
         })
+    }
+}
+
+/// 1 to 128 ASCII letters and digits. The error names the variable, never the value.
+fn parse_sgdb_api_key(key: String) -> Result<String, ConfigError> {
+    let valid = (1..=SGDB_API_KEY_MAX_CHARS).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_alphanumeric());
+    if valid {
+        Ok(key)
+    } else {
+        Err(invalid(
+            SGDB_API_KEY,
+            "must be 1 to 128 ASCII letters and digits",
+        ))
     }
 }
 
@@ -469,6 +499,43 @@ mod tests {
         result
             .expect_err("the config should be invalid")
             .to_string()
+    }
+
+    #[test]
+    fn the_sgdb_api_key_is_a_checked_secret() {
+        let key = "0123456789abcdefABCDEF0123456789";
+        assert!(parse_db(&[]).unwrap().sgdb_api_key.is_none());
+        let config = parse_db(&[(SGDB_API_KEY, key)]).unwrap();
+        assert_eq!(config.sgdb_api_key.as_ref().unwrap().expose(), key);
+        assert!(!format!("{config:?}").contains(key));
+
+        let config = parse_with(
+            &[
+                (DATABASE_URL, DB_URL),
+                (SGDB_API_KEY_FILE, "/run/secrets/sgdb"),
+            ],
+            &[("/run/secrets/sgdb", &format!("{key}\n"))],
+        )
+        .unwrap();
+        assert_eq!(config.sgdb_api_key.unwrap().expose(), key);
+
+        assert!(matches!(
+            parse_with(
+                &[
+                    (DATABASE_URL, DB_URL),
+                    (SGDB_API_KEY, key),
+                    (SGDB_API_KEY_FILE, "/x")
+                ],
+                &[("/x", key)],
+            ),
+            Err(ConfigError::PlainAndFile { .. })
+        ));
+        for bad in [" abc", "abc def", "abc-def", "ключ", &"a".repeat(129)] {
+            let text = error_text(parse_db(&[(SGDB_API_KEY, bad)]));
+            assert!(text.starts_with(SGDB_API_KEY), "{text}");
+            assert!(!text.contains(bad), "{text}");
+        }
+        assert!(parse_db(&[(SGDB_API_KEY, &"a".repeat(128))]).is_ok());
     }
 
     #[test]

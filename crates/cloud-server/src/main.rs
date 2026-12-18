@@ -104,7 +104,18 @@ async fn serve() -> anyhow::Result<()> {
     tracing::info!(address = %listener.local_addr()?, "listening");
 
     let options = server::Options::new(config.max_connections.get());
-    let state = AppState::new(pool.clone(), config, hasher, Embedded);
+    let sgdb_client = config
+        .sgdb_api_key
+        .as_ref()
+        .map(|key| cloud_server::sgdb_proxy::client(key.expose()))
+        .transpose()
+        .context("cannot build the SteamGridDB client")?;
+    let mut state = AppState::new(pool.clone(), config, hasher, Embedded);
+    if let Some(client) = sgdb_client {
+        // ADR 0046: search and game lookup for users without a key of their own.
+        tracing::info!("the SteamGridDB proxy is on");
+        state = state.with_sgdb(Arc::new(client));
+    }
     // Prunes the rate limit state every minute (ADR 0039) and deletes expired grace rows and codes every 10 minutes
     // (ADR 0043); ends with the server.
     let housekeeping = state.spawn_housekeeping();

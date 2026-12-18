@@ -70,6 +70,12 @@ pub enum ErrorCode {
     UnsupportedGrantType,
     #[serde(rename = "devices.revoked")]
     DeviceRevoked,
+    #[serde(rename = "sgdb.disabled")]
+    SgdbDisabled,
+    #[serde(rename = "sgdb.busy")]
+    SgdbBusy,
+    #[serde(rename = "sgdb.upstream_failed")]
+    SgdbUpstreamFailed,
     #[serde(rename = "internal")]
     Internal,
 }
@@ -103,6 +109,9 @@ impl ErrorCode {
             Self::InvalidClient => codes::OAUTH_INVALID_CLIENT,
             Self::UnsupportedGrantType => codes::OAUTH_UNSUPPORTED_GRANT_TYPE,
             Self::DeviceRevoked => codes::DEVICES_REVOKED,
+            Self::SgdbDisabled => codes::SGDB_DISABLED,
+            Self::SgdbBusy => codes::SGDB_BUSY,
+            Self::SgdbUpstreamFailed => codes::SGDB_UPSTREAM_FAILED,
             Self::Internal => codes::INTERNAL,
         }
     }
@@ -223,6 +232,17 @@ pub enum ApiError {
     /// A change to a revoked device.
     #[error("the device is revoked")]
     DeviceRevoked,
+    /// The SGDB proxy is off: the server has no `GTT_SGDB_API_KEY` ([ADR 0046]).
+    ///
+    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+    #[error("the SteamGridDB proxy is off")]
+    SgdbDisabled,
+    /// The global upstream limit would make the request wait over 5 s. `Retry-After` in seconds.
+    #[error("SteamGridDB is busy, try again later")]
+    SgdbBusy { retry_after_secs: u64 },
+    /// SGDB did not answer, or answered with an error.
+    #[error("SteamGridDB did not answer")]
+    SgdbUpstreamFailed,
     /// A bug or an infrastructure failure. The cause is logged, never sent.
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
@@ -240,7 +260,9 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::NotFound | Self::SgdbDisabled => StatusCode::NOT_FOUND,
+            Self::SgdbBusy { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::SgdbUpstreamFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated
             | Self::TokenExpired
             | Self::InvalidCredentials
@@ -294,6 +316,9 @@ impl ApiError {
             Self::InvalidClient => ErrorCode::InvalidClient,
             Self::UnsupportedGrantType => ErrorCode::UnsupportedGrantType,
             Self::DeviceRevoked => ErrorCode::DeviceRevoked,
+            Self::SgdbDisabled => ErrorCode::SgdbDisabled,
+            Self::SgdbBusy { .. } => ErrorCode::SgdbBusy,
+            Self::SgdbUpstreamFailed => ErrorCode::SgdbUpstreamFailed,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -301,7 +326,9 @@ impl ApiError {
     fn retry_after_secs(&self) -> Option<u64> {
         match self {
             Self::Busy => Some(1),
-            Self::RateLimited { retry_after_secs } => Some((*retry_after_secs).max(1)),
+            Self::RateLimited { retry_after_secs } | Self::SgdbBusy { retry_after_secs } => {
+                Some((*retry_after_secs).max(1))
+            }
             _ => None,
         }
     }
@@ -409,6 +436,9 @@ mod tests {
             ErrorCode::InvalidClient,
             ErrorCode::UnsupportedGrantType,
             ErrorCode::DeviceRevoked,
+            ErrorCode::SgdbDisabled,
+            ErrorCode::SgdbBusy,
+            ErrorCode::SgdbUpstreamFailed,
             ErrorCode::Internal,
         ] {
             assert_eq!(
@@ -450,6 +480,23 @@ mod tests {
                 ApiError::DeviceRevoked,
                 StatusCode::CONFLICT,
                 "devices.revoked",
+            ),
+            (
+                ApiError::SgdbDisabled,
+                StatusCode::NOT_FOUND,
+                "sgdb.disabled",
+            ),
+            (
+                ApiError::SgdbBusy {
+                    retry_after_secs: 3,
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sgdb.busy",
+            ),
+            (
+                ApiError::SgdbUpstreamFailed,
+                StatusCode::BAD_GATEWAY,
+                "sgdb.upstream_failed",
             ),
         ] {
             assert_eq!(
