@@ -143,6 +143,7 @@ Table oauth_authorization_codes {
 
   indexes {
     expires_at
+    user_id
   }
 }
 
@@ -167,22 +168,27 @@ Table server_settings {
 
 Table games {
   id uuid [primary key]
-  name varchar [not null]
+  name varchar [not null, note: 'SGDB name, or the name sent without a key (at most 200 characters); 1 to 500 characters (CHECK)']
   release_year int
   merged_into_game_id uuid [null, note: 'set by admin merge; row kept as a redirect']
   verified_at timestamptz [null, note: 'NULL = SGDB ID not checked yet; excluded from shared stats']
   created_at timestamptz [not null]
   updated_at timestamptz
+
+  indexes {
+    merged_into_game_id
+  }
 }
 
 Table game_external_ids {
   id uuid [primary key]
   game_id uuid [not null]
-  provider varchar [not null, note: 'sgdb (authoritative); steam, gog… later']
-  external_id varchar [not null]
+  provider varchar [not null, note: 'sgdb (authoritative); steam, gog… later. CHECK: sgdb only until a migration widens it']
+  external_id varchar [not null, note: 'for sgdb: a positive integer of at most 2^53 - 1, as decimal text (CHECK)']
 
   indexes {
     (provider, external_id) [unique]
+    game_id
   }
 }
 
@@ -203,6 +209,7 @@ Table user_games {
 
   indexes {
     (user_id, game_id) [unique, note: 'partial: WHERE game_id IS NOT NULL AND deleted_at IS NULL']
+    user_id
     game_id [note: 'per-game rankings and shared stats']
   }
 }
@@ -330,6 +337,7 @@ Table imported_offsets {
   indexes {
     (user_id, legacy_key) [pk]
     user_game_id
+    device_id
   }
 }
 
@@ -440,6 +448,22 @@ Ref: admin_save_unlocks.user_game_id > user_games.id
 
 Postgres does not index foreign keys on its own. Every foreign key that a delete, a join or a cleanup job uses has an
 index above. Without one, deleting a user or a device scans the whole child table.
+
+The M6 migration also repeats the server's input rules as `CHECK` constraints, where a bad row would be a bug:
+
+- Names: `devices.name` 1 to 64 characters, `user_games.display_name` 1 to 200, `games.name` 1 to 500
+  (`char_length`).
+- Enums: `devices.platform` (`windows` or `linux`), `game_sessions.source`, `game_sessions.visibility`,
+  `user_games.auto_keep_rule` and `manual_keep_rule`, `game_external_ids.provider` (`sgdb`).
+- Ranges: `devices.client_version` 1 to 32 characters, `games.release_year` 1 to 9999, the keep counts and days of
+  `user_games`, `imported_offsets.seconds` 0 to 360 000 000.
+- Shapes: an SGDB `external_id`, `oauth_authorization_codes.code_challenge` (43 characters), `redirect_uri` (at most
+  64), `oauth_refresh_grace.nonce` (12 bytes) and `replaced_hash` (64), `sgdb_cache.cache_key` (`search:` or `game:`
+  prefix).
+- Sessions: `started_at` from 2000-01-01, `ended_at > started_at`, and at most 7 days long.
+- `games.merged_into_game_id` is not the row's own `id`.
+- No `ON DELETE` rule except `oauth_refresh_grace.session_id` (`CASCADE`): M6 deletes no user, device, game or user
+  game, so everything else is `NO ACTION`.
 
 ## Migrations and tests
 

@@ -204,6 +204,7 @@ Table game_cloud_mapping {
 
   indexes {
     (cloud_account_id, game_id) [pk]
+    game_id [note: 'not in the original plan: a purge looks up the mappings of a game through the foreign key']
   }
 }
 
@@ -212,7 +213,7 @@ Table sync_outbox {
   cloud_account_id uuid [not null]
   kind varchar [not null, note: 'session.upsert | session.delete | snapshot.upload | game.resolve | profile.update | privacy.update']
   entity_id uuid [not null]
-  payload text [null, note: 'JSON; for snapshot.upload holds upload progress']
+  payload text [null, note: 'JSON (CHECK json_valid); NULL for the M6 kinds, whose data is read from the database at send time; snapshot.upload holds upload progress']
   attempts int [not null, default: 0]
   next_attempt_at timestamp [not null]
   last_error text [null]
@@ -342,7 +343,18 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   - `sync_outbox` has no foreign key to the row it names (`entity_id`): a `session.delete` must outlive its session.
   - In M6 only one `cloud_accounts` row may exist ([ADR 0044]). The refresh token is not in the database: it is the
     secret `cloud_refresh.<cloud_account_id>` ([desktop.md § Settings](../architecture/desktop.md#settings)).
-  - `sync_rejection` keeps the newest 200 rows per account; the core deletes older ones when it adds a row.
+  - `sync_rejection` keeps the newest 200 rows per account; the core deletes older ones when it adds a row. Like
+    `sync_outbox`, it has no foreign key to the row it names.
+  - `game_cloud_mapping(game_id)` has an index, because its primary key starts with the account and a purge looks the
+    mappings up by game.
+  - The `kind` CHECK of `sync_outbox` and `sync_rejection` lists every kind of the table above, also the ones that M7
+    and M8 write (`snapshot.upload`, `profile.update`, `privacy.update`), so they need no migration. The CHECKs also
+    cover `cloud_accounts.status`, `session_sync`, `plain_http_acknowledged`, the 16-byte IDs and a `server_url` of 1 to
+    2048 characters.
+- **Backfill choice (migration 0009).** Migration 0009 adds `cloud_accounts.backfill_choice` (`all`, `from_now`,
+  `none` or `NULL`). `From now on` changes no data, so the answer cannot be read from the outbox or from
+  `session_sync`; without the column the desktop would ask again at every start. A new pairing with the same server
+  keeps the answer. A pairing for another remote user makes a new account row, which asks again.
 - **Tables that no migration creates yet.** The cloud columns of the backup tables come with M7. M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md

@@ -393,8 +393,8 @@ Back up **two things together**: the Postgres database and the `/data` volume.
 
 Why together? From milestone M7, the save files live in `/data`, and the rows in the database point at them.
 A database from one moment and a volume from another can disagree. A row can name a file that the volume does not
-have, and then that save cannot be restored. In M5 the volume is empty. Back it up anyway, so that your routine is
-right when it starts to matter.
+have, and then that save cannot be restored. The volume is still empty in M6: the devices, games and synced sessions
+are rows in Postgres. Back up the volume anyway, so that your routine is right when it starts to matter.
 
 Run the `docker compose` commands in `<checkout>/docker`. The volume name is the project name of the example
 (`gtt-cloud`), then `_gtt-data`. Run `docker volume ls` to see yours. `<backup-dir>` must be an absolute path.
@@ -540,7 +540,7 @@ and never contains a secret.
 | `GTT_BOOTSTRAP_ADMIN_USERNAME` | `admin`                    | no      | Username of the first admin. Needs the email and the password.       |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` | unset                      | yes     | Password of the first admin, 12 characters or more. Needs the email. |
 | `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume. The server does not read it before M7.              |
-| `GTT_SGDB_API_KEY`             | unset                      | yes     | A SteamGridDB API key (1 to 128 ASCII letters and digits). Turns on the SGDB search for all users, so they can identify games without a key of their own. From M6. |
+| `GTT_SGDB_API_KEY`             | unset                      | yes     | A SteamGridDB API key (1 to 128 ASCII letters and digits). Turns on the SGDB search for all users, so they can identify games without a key of their own. Each user may make 30 requests a minute, and the server makes at most 2 requests a second to SGDB with your key. Without it, the search answers `404 sgdb.disabled` and desktops use their own key. From M6. |
 | `RUST_LOG`                     | `info`                     | no      | Log filter. The server logs JSON lines to stdout.                    |
 
 Rules for all variables:

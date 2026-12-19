@@ -163,6 +163,35 @@ does that).
 - Session sync with history backfill.
 - Web UI: games, sessions, stats, devices.
 
+**Done.** Pairing with `/oauth/authorize` and `/oauth/token`: PKCE with a loopback redirect, a consent page that never
+builds a redirect, 90-day sliding device sessions, refresh rotation by compare-and-swap with the 2-minute retry grace
+kept encrypted in Postgres under a key from the old token, theft detection, device succession on a new pairing, bearer
+auth with its own CSRF and rate-limit rules, and the devices API
+([ADR 0043](decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md)). The rotation tests cover a
+lost answer retried in the grace, a replay after it, a random secret and two concurrent refreshes. The desktop connects
+through a native confirmation, opens the sign-in page from Rust, and keeps the refresh token in the credential store
+([ADR 0044](decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md)). Game mapping
+with the Identify game dialog, catalog rows checked through the SGDB proxy, and imported offsets
+([ADR 0045](decisions/0045-game-identity-and-mapping.md)); SGDB search and game lookup in the proxy, with a Postgres
+cache, single-flight and limits ([ADR 0046](decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)). Session sync
+through an outbox written in the same transaction as each change, a sync worker with backoff and the failure matrix,
+the batch and tombstone APIs, and the history backfill
+([ADR 0047](decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md)). The web UI's games, sessions, stats
+(daily totals in the browser's time zone) and devices pages
+([ADR 0048](decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md)). The `reset-password` subcommand
+recovers an admin, and no image is published yet
+([ADR 0049](decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md)). The desktop has a
+view of deleted games with restore and purge ([ADR 0050](decisions/0050-the-deleted-games-view-on-the-desktop.md)). A
+security review of the whole milestone closed its gaps ([ADR 0051](decisions/0051-m6-security-review-decisions.md)):
+Change address is now a new pairing and never sends a token to an unconfirmed address; the bearer CSRF exemption
+applies only to bearer routes; a verified catalog row takes SGDB's name; new catalog rows and the SGDB lookups of a sync
+are limited per user; a pending consent request expires; the loopback listener caps concurrent connections only; and
+Forget server and the replace step ask in a native dialog. Not tested: pairing against the real server end to end (the
+desktop tests use a fake server, and the server tests a scripted client), pairing through a real reverse proxy with
+TLS, the Windows Credential Manager with a refresh token, the native dialogs and the browser opening on Windows, the
+SGDB proxy against the real SGDB, several replicas (the limits stay per replica, while the grace works across them),
+and the totals of a user with years of history ([open question](open-questions.md#the-cost-of-a-users-all-time-totals-before-m8)).
+
 ## M7: Save sync
 
 - Resumable uploads, `blobs:check`, snapshot commit, retention and trash on the server.

@@ -10,7 +10,7 @@
 3. **Idempotent and retry-safe.** Every push carries a client-made ID: `local_session_id`, `client_snapshot_id` or
    `local_game_id`. The server stores each one once per `(device_id, client_id)`, so the desktop can retry any request
    blindly. A session is never edited: a retry gets `duplicate` ([ADR 0047]).
-4. **No server-to-desktop push in v1.** The desktop polls. It syncs on startup, on each outbox write (debounced
+4. **No server-to-desktop push in v1.** The desktop polls. It syncs on startup, after outbox writes (debounced
    5 s), and every 10 minutes. Presence is the only near-real-time channel, and it only goes up from the desktop.
 
 ## Connecting
@@ -41,6 +41,10 @@ server needs **Forget server** first (`cloud.account_exists`).
 6. The first sync starts: game mapping for every game that is not deleted, then the history backfill
    ([§ Sessions](#sessions)). Snapshots follow in M7.
 
+- **Change address** needs an `https` address (`cloud.https_required`). The same address as the stored one does
+  nothing: the outcome is `declined`, with no dialog. The server-info check runs first, without a token. A pairing for another remote
+  user does not replace the account: the outcome is `other_user`, as in a new connect, and the desktop then asks to
+  replace it.
 - **The scheme is pinned to the account.** If an account was paired over HTTPS, the desktop refuses to talk to it over
   HTTP later (`cloud.scheme_downgrade`). Moving a server from HTTP to HTTPS, or to another host name, uses **Change
   address**, which is a new pairing with the new `https` address: a native dialog names the old and the new origin,
@@ -134,7 +138,13 @@ The details are in [ADR 0047].
   outbox in the same transaction. Running sessions do not; presence covers them. The payload is read from the
   database at send time, so a session deleted in the meantime is not sent.
 - Session rows go into the outbox only while the account is `active` or `needs_reauth` and `session_sync` is `on`.
-- **Push:** `POST /api/v1/sessions:batch` with up to 500 sessions:
+  Turning `session_sync` off (the backfill choice **None**, or the toggle) deletes the `session.upsert` rows that wait.
+  Tombstones stay.
+- **Imports.** An import of v2 data or of a data file writes `game.resolve` for each game it creates, and no
+  `session.upsert`: **Upload all history** covers the imported sessions. A replace import that drops sessions writes
+  their tombstones in the same transaction.
+- **Push:** `POST /api/v1/sessions:batch` with up to 500 sessions, only of games that are mapped and not deleted. The
+  worker runs the time checks below locally first: a session that fails one is a rejection without a request.
   `{ local_session_id, local_game_id, started_at, ended_at, source, visibility }`. Times are RFC 3339 UTC strings with
   milliseconds (`2026-12-18T10:00:00.000Z`), as in every protocol type. The server resolves `local_game_id` through
   `device_game_mappings`. The body limit of this route is 256 KiB.
@@ -147,7 +157,8 @@ The details are in [ADR 0047].
   | `rejected { code }` | A server check failed; permanent        | Deletes the row, records it in `sync_rejection`, logs it |
   | `not_mapped`       | The game has no mapping on the server    | Keeps the row, clears the local mapping, resolves the game again |
 
-- A session whose game has no mapping yet waits in the outbox until the game is mapped.
+- A session whose game has no mapping yet, or whose game is deleted, waits in the outbox, due and without an attempt,
+  until the game is mapped or restored.
 - **Server-side checks.** The server rejects a session when:
   - `ended_at` is not after `started_at` (`sessions.invalid_range`)
   - `ended_at` is more than 5 minutes in the future (`sessions.in_future`)
@@ -189,8 +200,10 @@ The details are in [ADR 0047].
 
 ### The sync worker
 
-One task in `desktop-core` drains the outbox. It runs when the core starts, after an outbox write (debounced 5 s),
-every 10 minutes, and on **Sync now**.
+One task in `desktop-core` drains the outbox. It runs when the core starts, after an outbox write, every 10 minutes,
+when a row's backoff or the worker's own backoff ends, and on **Sync now**. The debounce does not reset: the writes
+within 5 s of the first one make one run. One run at a time; **Sync now** also runs after a pause and ignores the
+worker's backoff.
 
 ```mermaid
 flowchart TD
@@ -205,8 +218,18 @@ flowchart TD
   tomb --> up["Session upserts, 500 per call, oldest first"]
 ```
 
-- A failed row waits `min(30 s × 2^attempts, 1 h)`, with ±20 % jitter. A network error of the whole run uses the same
-  formula for the worker.
+- **A failure either fails the rows of one call, or stops the run.**
+  - A call that the server answers with an error (another `4xx`, a `5xx` other than `503`, an answer that does not
+    parse) fails only its rows. Each gets an attempt and waits `min(30 s × 2^attempts, 1 h)`, with ±20 % jitter. The
+    run goes on with the next step.
+  - No answer at all (the network), `429`, `503`, a `401` that remains after one refresh, and any other failure before
+    a call stop the run. The worker then waits by the same formula, counted in failed runs, and at least the
+    `Retry-After` (at most 1 h). A refresh that the server refuses sets `needs_reauth` and stops the worker for the
+    account until a new pairing.
+- **`last_synced_at`** is set at the end of a run in which no call failed its rows. A run that stopped, or that had a
+  failed call, leaves it as it was.
+- **Games that need identifying** are the games that are not deleted, have no mapping and have no `game.resolve` row.
+  The worker drops the row of a `needs_decision` answer, so nothing else is stored.
 - The worker emits `cloud-sync-changed` with `{ status, pending, last_synced_at, paused_reason?, last_error? }`. The UI
   shows "N changes waiting" in Settings → Cloud, and a small indicator in the app header while N is above 0.
 

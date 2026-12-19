@@ -220,10 +220,11 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
 
 - **Cloud** ([sync.md](sync.md), [ADR 0044], [ADR 0045], [ADR 0047]). No command takes or returns a token; they return
   status objects only.
-  - `cloud_status()` returns the account (`null` when there is none): server address, display name, `status`,
-    `session_sync`, where the refresh token is stored (`keyring` or `file`), the number of waiting changes, the last
-    sync, the reason for a pause (`paused_reason`), the error of the last run (`last_error`) and the answer to the
-    backfill question (`backfill_choice`, `null` until the user answers).
+  - `cloud_status()` returns the account (`null` when there is none): `server_url`, `display_name`, `status`,
+    `session_sync`, `plain_http`, where the refresh token is stored (`token_storage`: `keyring`, `file` or `null`),
+    `pending_changes`, `last_connected_at`, `last_synced_at`, the reason for a pause (`paused_reason`), the error of
+    the last run (`last_error`) and the answer to the backfill question (`backfill_choice`, `null` until the user
+    answers).
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
@@ -234,9 +235,13 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     A re-pair after `needs_reauth` is `cloud_connect_begin` with the stored address.
   - `cloud_connect_cancel()` cancels the pairing that waits for the browser: the loopback listener stops, and the
     waiting command returns `cancelled`.
-  - `cloud_backfill(choice)` with `all`, `from_now` or `none`, after the first connect. `cloud_set_session_sync(on)`
-    and `cloud_upload_history()` change it later.
-  - `cloud_sync_now()` and `cloud_disconnect()`. `cloud_forget()` asks in a native dialog that names the server and
+  - `cloud_backfill(choice)` with `all`, `from_now` or `none`, after the first connect; the answer is kept.
+    `cloud_set_session_sync(on)` and `cloud_upload_history()` change it later. Turning sync off drops the waiting
+    session upserts, and tombstones still go out. `cloud_upload_history()` turns sync on and returns how many sessions
+    it queued.
+  - `cloud_sync_now()` runs one sync and returns when it ends; the result shows in `cloud_status` and
+    `cloud-sync-changed`. It also runs after a version pause. `cloud_disconnect()` revokes this device (best effort,
+    10 s), deletes the stored token and keeps the mappings and the outbox. `cloud_forget()` asks in a native dialog that names the server and
     the waiting changes, and returns `forgotten` or `declined`.
   - `cloud_account_change_url(url)` (`https` only) is a new pairing with the new address ([ADR 0044] § Change
     address): `server-info` there without a token, a native dialog that names the old and the new origin, then the
@@ -244,11 +249,17 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     after the exchange succeeds. It returns the outcomes of `cloud_connect_begin`.
   - `cloud_games_unidentified()` lists the games that need identifying. `cloud_game_candidates(game_id)` asks the
     server for one game's candidates, and `cloud_user_games()` for all the user's user games.
-    `cloud_game_map(game_id, choice)` sends the decision: a user game, an SGDB ID, or `unidentified`.
+    `cloud_game_map(game_id, choice)` sends the decision and returns the user game. `choice` is
+    `{ kind: "user_game", user_game_id }`, `{ kind: "sgdb", sgdb_id }` or `{ kind: "unidentified" }`.
+    `cloud_games_unidentified()` returns `[{ game_id, name }]`, and `cloud_game_candidates` returns
+    `{ outcome: "mapped", user_game }`, `{ outcome: "needs_decision", candidates }` or `{ outcome: "rejected", code }`.
     `cloud_game_mapping(game_id)` returns the game's mapping, `{ user_game_id }`, or `null`; the desktop does not
     store the user game's name, so the game page gets it from `cloud_user_games`. SGDB search in the
     dialog is `assets_sgdb_search`, which uses the cloud proxy first ([ADR 0046]).
   - `cloud_rejections()` returns the rows of `sync_rejection`, newest first, for the sync details.
+  - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
+    `cloud_account_change_url`, `cloud_connect_replace` and `cloud_forget` open native dialogs in the shared slot, and
+    a busy slot gives `declined`.
 
 Events. The core's bus carries each one except `core-resync` and `update-status`, which the shell makes. The webview
 may listen to them and may not emit any.
@@ -264,7 +275,7 @@ may listen to them and may not emit any.
 | `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
-| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason?, last_error? }` | The account's status, the number of waiting changes or the last sync changed; the worker paused ([ADR 0047]) |
+| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error }` (`status` is `null` without an account; the last three are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
@@ -830,6 +841,21 @@ its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 - Errors: `assets.invalid_image` (damaged, too large, not an allowed format), `assets.no_image` (the source has no
   image), `assets.unsupported`, `sgdb.no_key`, and the client's own `sgdb.*` codes. Their text never holds a key, a
   URL or a path.
+
+**Cloud HTTP client.** The core's client for the cloud API treats every answer as untrusted input:
+
+- One time limit of 10 s covers each call, the body included, so a server that sends one byte a second cannot hold a
+  call open.
+- A body is read as a stream and counted. A call stops at 64 KiB (a few answers have a larger cap: 4 MiB for the
+  resolve answer and the user game list, 512 KiB for a batch answer). A `Content-Length` over the cap fails before the
+  body is read.
+- No redirect is followed: a `3xx` is `cloud.bad_response`, so a token and the address never move to another host.
+- No system proxy: the desktop talks to the address the user confirmed.
+- TLS is rustls with the platform certificate store. Plain `http` is allowed ([ADR 0003]) after the user confirmed the
+  warning.
+- The bearer token goes in a header marked sensitive, and no error or log line holds it. `Retry-After` is read in
+  seconds and capped at 1 hour. The `User-Agent` is `GameplayTimeTracker/<version>`.
+- A `401` refreshes the access token once and retries once. A refresh that the server refuses sets `needs_reauth`.
 
 **SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy uses it too
 (M6). Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
@@ -1408,6 +1434,37 @@ each code itself ([frontend.md § Game page](frontend.md#game-page-desktop)).
 A bad value in `backups_config_update` or a picked save folder that is no valid path is `validation.invalid`, with the
 field in the details.
 
+The cloud commands fail with `cloud.<name>` codes ([ADR 0044]), with fixed text that holds no token and no address.
+`details` holds what is named below:
+
+| Code                       | Meaning                                                                              |
+|----------------------------|--------------------------------------------------------------------------------------|
+| `cloud.url_invalid`        | The text is no address that the desktop accepts (scheme, user info, query, fragment, path, length) |
+| `cloud.https_required`     | **Change address** takes only an `https` address                                     |
+| `cloud.scheme_downgrade`   | The account was paired over `https`; the same host over `http` is refused            |
+| `cloud.unreachable`        | No answer: DNS, TCP, TLS or a timeout                                                |
+| `cloud.bad_response`       | Not the GTT API: a redirect, a body that is too large or not the expected JSON       |
+| `cloud.server_error`       | An error code that the call does not expect; `details` hold `status` and the server's `code` |
+| `cloud.server_too_old`, `cloud.server_too_new` | `api_version` is not 1                                       |
+| `cloud.desktop_too_old`    | The server needs a newer desktop (`min_desktop_version`)                             |
+| `cloud.server_not_set_up`  | The server has no admin yet; `details` hold `registration_mode`                      |
+| `cloud.pairing_timeout`    | Nobody finished the pairing in the browser within 10 minutes                         |
+| `cloud.pairing_failed`     | The server refused the code, or the loopback listener gave up                        |
+| `cloud.open_failed`        | The system could not open the browser                                                |
+| `cloud.account_exists`     | One account exists; **Forget server** first (M6 allows one)                          |
+| `cloud.no_account`         | There is no cloud account                                                            |
+| `cloud.account_active`     | **Forget server** needs a disconnected or `needs_reauth` account                     |
+| `cloud.not_connected`      | The account is not `active` for this call                                            |
+| `cloud.needs_reauth`       | The server refused the stored token: pair again                                      |
+| `cloud.no_pending_pairing` | `cloud_connect_replace` with no pairing that waits for the answer                    |
+| `cloud.user_game_not_found` | The server has no such user game of this user                                       |
+| `cloud.sgdb_unknown`       | SGDB does not know the ID (`games.sgdb_unknown`)                                     |
+| `cloud.offset_out_of_range` | The imported playtime is out of range (`games.offset_out_of_range`)                 |
+| `cloud.rate_limited`       | `429` or `503`; `details` hold `retry_after_secs` when the server sent it            |
+
+`game.conflict` (an SGDB ID that another local game has, naming that game) and `game.not_deleted` also come from the
+cloud and deleted-games commands.
+
 ### Deleted games
 
 Deleting a game keeps its sessions, its config and its snapshots. A replace import keeps every game that has snapshots
@@ -1578,6 +1635,7 @@ order of [Export, import and database backup](#export-import-and-database-backup
 
 [ADR 0001]: ../decisions/0001-in-process-desktop-core.md
 [ADR 0005]: ../decisions/0005-sgdb-game-identity.md
+[ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
 [ADR 0008]: ../decisions/0008-single-local-user.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md

@@ -164,18 +164,22 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   `cloud_connect_replace(true)`; Rust asks in a native dialog that names the waiting changes, so the page shows no
   confirmation of its own ([ADR 0044]).
 - **After the first connect**, the backfill question: **All sessions**, **From now on** or **None**
-  (`cloud_backfill`).
+  (`cloud_backfill`). It shows while the account is `active` and `backfill_choice` is `null`, so it comes back after a
+  restart until the user answers.
 - **Connected.** The server address, the display name, the status, "N changes waiting" and the last sync, **Sync
   now**, a toggle for session sync, **Upload all history**, **Change address** (`https` only; a new pairing, so the
   user signs in again in the browser, with a native dialog that names the old and the new server), and
-  **Disconnect**, with a confirmation in the page. A refresh token in the fallback file shows the same warning as the SGDB key.
-- **`needs_reauth`.** A banner with **Re-pair**, also shown in the app header. **Forget server** shows only while
+  **Disconnect**, with a confirmation in the page (it keeps every waiting change). A refresh token in the fallback file
+  shows the same warning as the SGDB key.
+- **`needs_reauth`.** A banner with **Re-pair**, and the "Re-pair needed" indicator in the library header. **Forget server** shows only while
   disconnected or `needs_reauth`; Rust asks in a native dialog that names the server and the waiting changes, and a
   declined dialog shows "Nothing was changed".
 - **Games that need identifying** (`cloud_games_unidentified`): each opens the Identify game dialog.
 - **Sync details** (`cloud_rejections`): the rows the server refused, with their code in words and the time.
 
-While N is above 0, the app header shows a small "N changes waiting" indicator that links to this section.
+**The header indicator** (`CloudIndicator`) is a link in the header of the library page. It says "N changes waiting"
+while N is above 0, and "Re-pair needed" while the status is `needs_reauth`. It shows nothing otherwise, and links to
+this section. It reads `cloud_status` and updates on `cloud-sync-changed`.
 
 **The Identify game dialog** is a modal dialog in the page, with the keyboard rules of the missing program dialog
 ([ADR 0045]). Before any pick it says plainly that a wrong or missing identification attaches the game to the wrong
@@ -284,10 +288,11 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     start or change something are disabled: **Back up now**, **Restore…**, **Delete…**, **Change folder…**, **Stop
     backing up**, **Save settings**. **Files** only reads, so it stays on. `core-resync` clears the state, in case the
     last event was missed.
-- **Cloud** (only while an account exists). One line: "Cloud: not identified", "waiting for the server" (a resolve
-  is queued), or the user game the server mapped it to (`cloud_game_mapping` gives its ID, `cloud_user_games` its
-  name, looked up again only when the mapping changes), with **Change…**, which opens the Identify game dialog
-  ([§ Cloud section](#cloud-section-desktop)).
+- **Cloud** (only while an account exists). One line: "Cloud: not identified" (the game is in
+  `cloud_games_unidentified`), "waiting for the server" (a resolve is queued), or the user game the server mapped it
+  to (`cloud_game_mapping` gives its ID, `cloud_user_games` its name, looked up again only when the mapping changes;
+  when that call fails, the line says only that the game is identified), with **Change…**, which opens the Identify
+  game dialog ([§ Cloud section](#cloud-section-desktop)).
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -444,17 +449,18 @@ desktop components stay in the desktop: the web UI has no modal dialog yet, and 
 | Admin: registration | `/admin/settings`   | The registration mode: closed, invite or open                                       |
 
 In M5, `/` had no page: the guard sent a visitor to the profile or to the login. Login, register and invite are open
-to visitors who are not logged in. A logged-in user who opens the login page goes to the profile (from M6, to the
-games page).
+to visitors who are not logged in. A logged-in user who opens the login page goes to the profile.
 
 ### Pages (M6)
 
 [ADR 0048]. Games, sessions and stats only read; the devices page is the only one that writes. The header gains the
-links Games, Sessions, Stats and Devices, and `/` goes to `/games`.
+links Games, Sessions, Stats and Devices. The guard sends `/` to `/games` for a logged-in user and to `/login`
+otherwise (the `/` route has a placeholder page that never shows). The consent page is public to the guard: it
+decides itself where a visitor who is not logged in goes.
 
 | Page     | Path               | What it holds                                                                             |
 |----------|--------------------|-------------------------------------------------------------------------------------------|
-| Games    | `/games`           | The user games, with total, last played and an identified badge                           |
+| Games    | `/games`           | The user games (`GET /user-games`) with total, last played and an identified badge (`GET /stats/games`) |
 | Game     | `/games/:id`       | The totals with the breakdown by source (tracked, manual, imported), and the game's sessions |
 | Sessions | `/sessions`        | All sessions, newest first, paged, with a game filter                                     |
 | Stats    | `/stats`           | A range of 7, 30 or 90 days, a stacked daily chart (the SVG of [ADR 0023]) with its table, and the totals per game |

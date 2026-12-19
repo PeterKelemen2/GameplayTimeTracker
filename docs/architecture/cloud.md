@@ -12,7 +12,7 @@ It needs a Postgres database and a writable data volume.
 M5 built the server itself: the HTTP surface, the security headers and limits, accounts, web sessions, roles and
 permissions, the audit log, the account and admin pages of the web UI, the image and the example compose file.
 
-M6 is being built: desktop pairing, per-device permissions (stored and shown; M7 enforces them), game identity,
+M6 built desktop pairing, per-device permissions (stored and shown; M7 enforces them), game identity,
 session sync, the search and game lookup of the SGDB proxy, and the games, sessions, stats and devices pages of the web
 UI ([ADR 0043] to [ADR 0049]). The other sections describe later milestones. They are design only, and no code reads
 them yet:
@@ -91,30 +91,36 @@ From M6, `GET /api/v1/me` also accepts a bearer token; every other M5 route stay
 "A session" is the cookie; "a device" is a bearer access token ([§ Desktop pairing](#desktop-pairing-oauth-20-authorization-code-with-pkce));
 "either" accepts both. A bearer request without a cookie skips the CSRF check, but only on the routes that accept a
 bearer token ("a device" or "either"); everywhere else the check applies ([ADR 0043]). A user with `must_change_password`
-gets `403 auth.password_change_required` on every route below.
+gets `403 auth.password_change_required` on every route below except `/oauth/token`, which reads no session.
 
 | Route                                                 | Needs             | Answer                                                         |
 |-------------------------------------------------------|-------------------|----------------------------------------------------------------|
-| `POST /oauth/token`                                   | a code and verifier, or a refresh token | `200` and the token response ([ADR 0043])   |
+| `POST /oauth/token`                                   | a code and verifier, or a refresh token | `200` and the token response ([ADR 0043]); not under `/api/`, no CSRF check |
 | `POST /api/v1/oauth/authorize`                        | a session         | `200 { redirect_to }`, the loopback address with the code or `error=access_denied` |
 | `GET /api/v1/devices`                                 | a session         | The user's devices, revoked ones too                           |
 | `PATCH /api/v1/devices/{id}`                          | a session         | The device after a change of `name`, `can_upload` or `can_download`; a revoked device is `409 devices.revoked` |
 | `DELETE /api/v1/devices/{id}`                         | a session         | `204`; revokes the device and its session                      |
 | `GET /api/v1/devices/me`                              | a device          | The calling device, with its permissions                      |
 | `DELETE /api/v1/devices/me`                           | a device          | `204`; the desktop's Disconnect                                |
-| `POST /api/v1/devices/me/games:resolve`               | a device          | One `mapped`, `needs_decision` or `rejected` per game, at most 200 ([ADR 0045]) |
-| `POST /api/v1/devices/me/games/{local_game_id}:map`   | a device          | The mapping, created or replaced                               |
-| `GET /api/v1/user-games`                              | either            | The user's user games                                          |
+| `POST /api/v1/devices/me/games:resolve`               | a device          | One `mapped`, `needs_decision` or `rejected` per game, at most 200; body up to 256 KiB ([ADR 0045]) |
+| `POST /api/v1/devices/me/games/{local_game_id}:map`   | a device          | The mapping, created or replaced. Errors are request errors: `404` for another user's or a deleted user game or a bad ID, `422` for `games.sgdb_unknown`, `games.offset_out_of_range` or a bad name |
+| `GET /api/v1/user-games`                              | either            | The user's user games that are not deleted                     |
 | `GET /api/v1/user-games/{id}`                         | a session         | The user game, with its totals ([ADR 0048])                    |
-| `POST /api/v1/sessions:batch`                         | a device          | One `stored`, `duplicate`, `rejected` or `not_mapped` per session, at most 500 ([ADR 0047]) |
+| `POST /api/v1/sessions:batch`                         | a device          | One `stored`, `duplicate`, `rejected` or `not_mapped` per session, at most 500; body up to 256 KiB ([ADR 0047]) |
 | `POST /api/v1/sessions:delete`                        | a device          | `{ deleted }`; only this device's sessions, at most 500 IDs    |
-| `GET /api/v1/sessions?user_game_id=&before=&limit=`   | a session         | Sessions, newest first, at most 200                            |
+| `GET /api/v1/sessions?user_game_id=&before=&limit=`   | a session         | Sessions, newest first, `limit` 1 to 200 (default 50); `next_before` is an opaque cursor, absent on the last page |
 | `GET /api/v1/stats/daily?from=&to=&tz=`               | a session         | Seconds per local day and per game, at most 366 days           |
-| `GET /api/v1/stats/games?tz=`                         | a session         | Totals per game                                                |
+| `GET /api/v1/stats/games?tz=`                         | a session         | Totals per game. `tz` is checked but changes nothing: all-time totals have no day boundary |
 | `GET /api/v1/sgdb/search?term=`                       | either            | A list of `SgdbGame`; `404 sgdb.disabled` without a server key ([ADR 0046]) |
-| `GET /api/v1/sgdb/games/{sgdb_id}`                    | either            | One `SgdbGame`                                                 |
+| `GET /api/v1/sgdb/games/{sgdb_id}`                    | either            | One `SgdbGame`; an ID that is not valid or that SGDB does not know is `404 not_found` |
 
-Another user's ID is `404` on every route. Times are RFC 3339 UTC strings with milliseconds.
+There are two route groups in the code. The routes where no method takes a bearer token get the full CSRF check
+(`Origin` and `X-GTT-CSRF`). The routes where every method takes a bearer token (`devices/me`, `games:resolve`,
+`:map`, `user-games`, `sessions:batch`, `sessions:delete`, the SGDB routes) skip it for a request with a bearer header
+and no cookie. `GET /api/v1/me` takes either, but it is in the first group: `PATCH` takes only the cookie. A route
+with a cookie-only method never skips the check, so a made-up bearer header changes nothing on login, register or
+setup. Every body is up to 64 KiB, except the two batch routes. Another user's ID is `404` on every route. Times are
+RFC 3339 UTC strings with milliseconds.
 
 ### Errors
 
@@ -148,7 +154,9 @@ error".
 | `oauth.invalid_client`          | 401    | `/oauth/token`: a `client_id` other than `gtt-desktop`                        |
 | `oauth.unsupported_grant_type`  | 400    | `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token` |
 | `devices.revoked`               | 409    | A change to a revoked device                                                  |
-| `games.not_mapped`              | 404    | A map call for a local game whose mapping is gone; the desktop resolves it again |
+| `games.not_mapped`              | -      | Defined in `protocol::codes`, but the server never sends it. A session of an unmapped game is the batch item `not_mapped`. The desktop treats this code as "the mapping is gone" and resolves the game again |
+| `games.sgdb_unknown`            | 422    | `:map`: SGDB does not know the ID, or it is out of range. A batch item code in `games:resolve` |
+| `games.offset_out_of_range`     | 422    | `:map`: an imported offset outside 0 to 360 000 000 s. A batch item code in `games:resolve` |
 | `sgdb.disabled`                 | 404    | The SGDB proxy is off (no `GTT_SGDB_API_KEY`)                                 |
 | `sgdb.busy`                     | 503    | The global upstream limit would make the request wait over 5 s; `Retry-After` |
 | `sgdb.upstream_failed`          | 502    | SGDB did not answer, or answered with an error                                |
@@ -162,9 +170,8 @@ of the expected shape), `validation.role_unknown`, `validation.out_of_range` (an
 `validation.time_zone_unknown` (a `tz` that is not an IANA zone). The web UI gets all of them as generated types
 ([frontend.md](frontend.md#tokens-requests-and-types)).
 
-Batch answers carry codes per item, not as the request's error: `games.sgdb_unknown` (SGDB does not know the ID) and
-`games.offset_out_of_range` (an imported offset outside 0 to 360 000 000 s) in `games:resolve` and `:map`, and
-`sessions.invalid_range`, `sessions.in_future`, `sessions.too_old`, `sessions.too_long` and `validation.invalid_body`
+Batch answers carry codes per item, not as the request's error: `games.sgdb_unknown` and `games.offset_out_of_range`
+in `games:resolve` (`:map` answers them as `422` request errors, see the table), and `sessions.invalid_range`, `sessions.in_future`, `sessions.too_old`, `sessions.too_long` and `validation.invalid_body`
 in `sessions:batch`. A session whose game has no mapping answers `not_mapped` ([sync.md § Sessions](sync.md#sessions)).
 
 ### Configuration
@@ -387,7 +394,7 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
 - **Password reset.** The server sends no email and has no SMTP settings. An admin resets a password by hand from the
   admin pages:
   1. The admin sets a temporary password. The server sets `users.must_change_password` and revokes all of the user's
-     sessions.
+     sessions and devices.
   2. The admin passes the temporary password to the user outside the app.
   3. At the next login, the user must choose a new password before doing anything else. The server enforces this,
      not only the UI. While `must_change_password` is set, every API call returns
@@ -1038,6 +1045,13 @@ volumes:
   lock, so several replicas can start at the same time safely ([ADR 0036]). While the database refuses connections
   (for example, it is still starting), the server tries again every second for 30 s, then stops. A wrong password or a
   missing database stops it at once.
+- **Background jobs.** The server starts them after startup and stops them at shutdown. A failed run is logged and
+  tried again at the next tick.
+  - Every minute: the rate limiter drops state that no longer counts.
+  - Every 10 minutes (the first run at once): delete expired refresh grace rows, and authorization codes that expired
+    more than a day ago.
+  - Every day: delete expired `sgdb_cache` rows.
+  - Every hour, only with an SGDB key: verify up to 50 unverified catalog games ([§ Game identity](#game-identity)).
 - **Database connection.** The server connects to Postgres without TLS: the build has no TLS feature for `sqlx`. Keep
   the database on a private network, as the example does (`internal: true`).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The

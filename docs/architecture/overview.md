@@ -31,8 +31,8 @@ flowchart LR
     Server -->|"SGDB proxy"| SGDB["steamgriddb.com"]
 ```
 
-The desktop app does not need the cloud. All cloud features are additive: the desktop app connects to one or more
-cloud accounts, and the cloud stores copies of data that the desktop owns.
+The desktop app does not need the cloud. All cloud features are additive: the desktop app connects to a cloud
+server (one in the UI; the schema allows more later), and the cloud stores copies of data that the desktop owns.
 
 ## Components
 
