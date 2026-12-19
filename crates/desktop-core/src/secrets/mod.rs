@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use self::credential::MemoryMode;
 use self::credential::{CredentialStore, MemoryStore, OsKeyring, StoreError};
 use crate::error::{CoreError, CoreResult};
@@ -254,8 +254,8 @@ impl Secrets {
     }
 
     /// A credential store in memory in `mode`, with the fallback file at `fallback_file`, for
-    /// tests of where a secret goes.
-    #[cfg(test)]
+    /// tests of where a secret goes. Only the Unix tests use it: Windows has no fallback file.
+    #[cfg(all(test, unix))]
     pub(crate) fn in_memory_with(mode: MemoryMode, fallback_file: Option<PathBuf>) -> Self {
         Self::with_store(Arc::new(MemoryStore::with_mode(mode)), fallback_file)
     }
