@@ -183,11 +183,13 @@ pub async fn update_pairing(
     Ok(updated > 0)
 }
 
-/// Moves the account to a new address (**Change address**, [ADR 0044]). Returns `false` if there
-/// is no such account.
+/// Moves the account to a new address, for tests. Returns `false` if there is no such account.
+/// The app never moves an account this way: **Change address** is a new pairing that ends in
+/// [`update_pairing`] ([ADR 0044]).
 ///
 /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
-pub async fn set_server_url(
+#[cfg(test)]
+pub(crate) async fn set_server_url(
     conn: &mut SqliteConnection,
     id: CloudAccountId,
     server_url: &str,

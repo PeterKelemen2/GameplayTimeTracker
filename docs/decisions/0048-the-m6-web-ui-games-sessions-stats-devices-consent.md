@@ -1,6 +1,6 @@
 # 0048: The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
 
 ## Context
 
@@ -60,7 +60,8 @@ The devices routes are those of [ADR 0043]. `GET /api/v1/user-games` is in [ADR 
 
 - `/` goes to `/games`. The header gets the links Games, Sessions, Stats and Devices.
 - The consent page follows [ADR 0043]: it sends the decision with `fetch` and the CSRF header, and goes to the
-  `redirect_to` that the server built. A visitor who is not logged in comes back through `sessionStorage`.
+  `redirect_to` that the server built. A visitor who is not logged in comes back through `sessionStorage`; the stored
+  request expires after 10 minutes and a logout drops it ([ADR 0043]).
 - The types come from `protocol` through the existing specta bindings ([ADR 0041]).
 
 ## Consequences

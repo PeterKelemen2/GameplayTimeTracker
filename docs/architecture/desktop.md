@@ -227,16 +227,26 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
-    browser), or `other_user` with the number of waiting changes when the new pairing is for another remote user.
-    `cloud_connect_replace(confirm)` answers that question: with `true` the old account row goes and the new one is
-    stored; with `false` the new device is revoked and nothing changes. A re-pair after `needs_reauth` is
-    `cloud_connect_begin` with the stored address.
+    browser, or `cloud_connect_cancel`), or `other_user` with the number of waiting changes when the new pairing is
+    for another remote user. `cloud_connect_replace(confirm)` answers that question: with `true` Rust asks in a native
+    dialog that names the old server, the new account and the waiting changes, and on approval the old account row
+    goes and the new one is stored; with `false` or a declined dialog the new device is revoked and nothing changes.
+    A re-pair after `needs_reauth` is `cloud_connect_begin` with the stored address.
+  - `cloud_connect_cancel()` cancels the pairing that waits for the browser: the loopback listener stops, and the
+    waiting command returns `cancelled`.
   - `cloud_backfill(choice)` with `all`, `from_now` or `none`, after the first connect. `cloud_set_session_sync(on)`
     and `cloud_upload_history()` change it later.
-  - `cloud_sync_now()`, `cloud_disconnect()`, `cloud_forget()` and `cloud_account_change_url(url)` (`https` only).
+  - `cloud_sync_now()` and `cloud_disconnect()`. `cloud_forget()` asks in a native dialog that names the server and
+    the waiting changes, and returns `forgotten` or `declined`.
+  - `cloud_account_change_url(url)` (`https` only) is a new pairing with the new address ([ADR 0044] § Change
+    address): `server-info` there without a token, a native dialog that names the old and the new origin, then the
+    pairing of `cloud_connect_begin` with `previous_device_id`. The stored address and the refresh token change only
+    after the exchange succeeds. It returns the outcomes of `cloud_connect_begin`.
   - `cloud_games_unidentified()` lists the games that need identifying. `cloud_game_candidates(game_id)` asks the
     server for one game's candidates, and `cloud_user_games()` for all the user's user games.
-    `cloud_game_map(game_id, choice)` sends the decision: a user game, an SGDB ID, or `unidentified`. SGDB search in the
+    `cloud_game_map(game_id, choice)` sends the decision: a user game, an SGDB ID, or `unidentified`.
+    `cloud_game_mapping(game_id)` returns the game's mapping, `{ user_game_id }`, or `null`; the desktop does not
+    store the user game's name, so the game page gets it from `cloud_user_games`. SGDB search in the
     dialog is `assets_sgdb_search`, which uses the cloud proxy first ([ADR 0046]).
   - `cloud_rejections()` returns the rows of `sync_rejection`, newest first, for the sync details.
 
@@ -271,9 +281,13 @@ files (`themes_export_via_picker`, `transfer_export_via_picker`, `backups_restor
 `backups_config_set_save_path_via_picker` set; `legacy_import_detected` reads two files from the folder that the OS
 names for v2). A script injected into the webview could call them, so an XSS in the UI equals code execution on the
 user's PC. `games_purge_via_dialog` deletes a game's data and images. Some commands also reach the network: the SGDB
-commands, and from M6 `cloud_connect_begin`, `cloud_account_change_url`, `cloud_disconnect`, `cloud_sync_now`,
-`cloud_game_candidates`, `cloud_user_games` and `cloud_game_map`; each talks only to SGDB or to the account's stored
-server address. The UI shows text from outside sources: SGDB names, imported themes, export files and v2 files, and
+commands, and from M6 `cloud_connect_begin`, `cloud_account_change_url`, `cloud_connect_replace`,
+`cloud_disconnect`, `cloud_sync_now`, `cloud_game_candidates`, `cloud_user_games` and `cloud_game_map`. Each sends a
+token or a secret only to SGDB or to the account's stored server address. A pairing (a connect, or Change address)
+also talks to the address that the user confirmed in its native dialog, but sends it only the requests of that
+pairing (`server-info`, and the code exchange with its own PKCE verifier), never a stored token
+([ADR 0044] § Change address). `cloud_forget` and `cloud_connect_replace(true)` drop waiting changes only after a
+native confirmation. The UI shows text from outside sources: SGDB names, imported themes, export files and v2 files, and
 cloud data (user game names, device and display names).
 
 - **CSP.** The Tauri config sets a strict CSP: `default-src 'self'; script-src 'self'; style-src 'self';
@@ -292,8 +306,8 @@ cloud data (user game names, device and display names).
   to an `https` address on `github.com` from a table in the code, and opens it with the opener plugin, from Rust. A
   script in the page cannot choose an address, a query or a scheme, and a rate limit (one a second, 10 in 10 minutes)
   stops it from flooding the browser.
-- **The pairing open** ([ADR 0044]) is the second, fixed kind of external address. `cloud_connect_begin` takes only
-  the text the user typed. Rust normalizes it, checks `server-info`, and asks in a native dialog that names the origin
+- **The pairing open** ([ADR 0044]) is the second, fixed kind of external address. `cloud_connect_begin` and
+  `cloud_account_change_url` take only the text the user typed. Rust normalizes it, checks `server-info`, and asks in a native dialog that names the origin
   (with the plain-HTTP warning for `http`). Only after the user confirms does Rust build
   `<origin>/oauth/authorize?…` from the address it holds, and open it from Rust. The page never sends the authorize
   address and cannot choose its query. These opens share the rate limit of `links_open`.
@@ -315,7 +329,10 @@ cloud data (user game names, device and display names).
   - the confirmations of a restore, of a snapshot delete and of a stricter retention
   - the confirmation of a backups root move
   - the update question
-  - the cloud connect confirmation, which names the server's origin ([ADR 0044])
+  - the cloud connect confirmation, which names the server's origin, and the Change address confirmation, which
+    names the old and the new origin ([ADR 0044])
+  - the confirmations of Forget server and of replacing the account after `other_user`, which name the server and
+    the number of waiting changes ([ADR 0044])
   - the confirmation of a game purge ([ADR 0050])
 
   A command that cannot claim the slot opens nothing and returns its "nothing happened" result (`null`, `false` or

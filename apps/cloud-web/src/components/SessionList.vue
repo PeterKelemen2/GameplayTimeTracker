@@ -8,6 +8,7 @@ import { isApiError } from '../api/client'
 import { listSessions, revokeSession } from '../api/endpoints'
 import { formatDateTime } from '../format'
 import { describeError } from '../messages'
+import { clearPending } from '../oauth'
 import type { routes } from '../routes'
 import { clearSession } from '../stores/session'
 import StatusMessage from './StatusMessage.vue'
@@ -53,6 +54,7 @@ async function revoke(session: SessionInfo): Promise<void> {
   busyId.value = null
   if (session.current) {
     clearSession()
+    clearPending()
     await router.replace('login')
     return
   }

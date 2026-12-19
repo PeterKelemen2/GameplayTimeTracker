@@ -327,30 +327,44 @@ export const commands = {
 	 */
 	cloudConnectBegin: (url: string, deviceName: string, options?: InvokeOptions) => typedError<ConnectOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_connect_begin", { url, deviceName }, options)),
 	/**
-	 * Answers `other_user`: with `true` the old account goes, with its mappings and waiting
-	 * changes, and the new pairing is stored (`connected`); with `false` the new device is revoked
-	 * and nothing changes (`declined`). `cloud.no_pending_pairing` when nothing waits.
+	 * Answers `other_user`. With `true`, Rust asks in a native dialog that names the old server, the
+	 * new account and the waiting changes that would be dropped; once the user approves, the old
+	 * account goes, with its mappings and waiting changes, and the new pairing is stored
+	 * (`connected`). With `false`, or when the dialog is not approved or another native dialog is
+	 * open, the new device is revoked and nothing changes (`declined`). `cloud.no_pending_pairing`
+	 * when nothing waits.
 	 */
 	cloudConnectReplace: (confirm: boolean, options?: InvokeOptions) => typedError<ConnectOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_connect_replace", { confirm }, options)),
+	/**
+	 * Cancels the pairing that waits for the browser: its listener stops, and the waiting
+	 * `cloud_connect_begin` or `cloud_account_change_url` returns `cancelled`. Nothing happens when
+	 * no pairing waits.
+	 */
+	cloudConnectCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cloud_connect_cancel", undefined, options),
 	/**
 	 * Disconnect: revokes this device on the server (best effort, 10 s), deletes the stored token and
 	 * sets `disconnected`. The mappings and the waiting changes stay. `cloud.no_account`.
 	 */
 	cloudDisconnect: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_disconnect", undefined, options)),
 	/**
-	 * Forget server: only while disconnected or `needs_reauth`. Deletes the account with its
-	 * mappings and waiting changes. `cloud.no_account`, `cloud.account_active`.
+	 * Forget server: only while disconnected or `needs_reauth`. Rust asks in a native dialog that
+	 * names the server and the waiting changes; once the user approves, the account goes with its
+	 * mappings and waiting changes (`forgotten`). `declined` when the dialog is not approved or
+	 * another native dialog is open: then nothing changed. `cloud.no_account`,
+	 * `cloud.account_active`.
 	 */
-	cloudForget: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_forget", undefined, options)),
+	cloudForget: (options?: InvokeOptions) => typedError<ForgetOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_forget", undefined, options)),
 	/**
-	 * Change address: moves the account to a new `https` address once that address answers
-	 * `server-info` and names this device in `GET /api/v1/devices/me` ([ADR 0044] § The scheme pin).
-	 * `cloud.https_required`, `cloud.url_invalid`, `cloud.not_connected`, `cloud.device_mismatch`,
-	 * and the `server-info` codes.
+	 * Change address ([ADR 0044] § Change address): a new pairing with a new `https` address. Rust
+	 * normalizes the text, checks `server-info` there (without a token), asks in a native dialog
+	 * that names the old and the new server, and then pairs as `cloud_connect_begin` does, at the
+	 * new address. The stored address changes only after the pairing succeeds. Returns the outcomes
+	 * of `cloud_connect_begin` (`declined` also for the stored address). `cloud.https_required`,
+	 * `cloud.url_invalid`, `cloud.no_account`, the `server-info` codes and the pairing codes.
 	 * 
 	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 	 */
-	cloudAccountChangeUrl: (url: string, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_account_change_url", { url }, options)),
+	cloudAccountChangeUrl: (url: string, options?: InvokeOptions) => typedError<ConnectOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_account_change_url", { url }, options)),
 	/**
 	 * Sync now ([ADR 0047]): a sync run now, also after a version pause and without waiting for the
 	 * worker's backoff. It returns when the run ends; the result shows in `cloud_status` and
@@ -397,6 +411,11 @@ export const commands = {
 	 * `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the cloud codes of a call.
 	 */
 	cloudGameMap: (gameId: GameId, choice: MapChoice, options?: InvokeOptions) => typedError<UserGame_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_map", { gameId, choice }, options)),
+	/**
+	 * The game's mapping for the account: `{ user_game_id }`, or `null` without an account or a
+	 * mapping. The desktop does not store the user game's name; `cloud_user_games` has it.
+	 */
+	cloudGameMapping: (gameId: GameId, options?: InvokeOptions) => typedError<GameCloudMapping | null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_mapping", { gameId }, options)),
 	/** What the server refused (the newest 200), newest first, for the sync details. */
 	cloudRejections: (options?: InvokeOptions) => typedError<CloudRejection_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_rejections", undefined, options)),
 };
@@ -954,14 +973,19 @@ export type ConnectOutcome_Deserialize =
 { outcome: "connected" } | 
 /**
  *  The user did not confirm the native dialog (or another dialog was open, or the browser
- *  open was rate limited), or answered `cloud_connect_replace(false)`. Nothing changed.
+ *  open was rate limited), or `cloud_connect_replace` was answered with `false` or its
+ *  native dialog was not confirmed. Nothing changed.
  */
 { outcome: "declined" } | 
-/**  The user chose Deny in the browser, or a newer `cloud_connect_begin` replaced this one. */
+/**
+ *  The user chose Deny in the browser, a newer pairing replaced this one, or the page called
+ *  `cloud_connect_cancel`.
+ */
 { outcome: "cancelled" } | 
 /**
- *  The new pairing is for another remote user than the stored account. The page asks, naming
- *  the waiting changes that would be dropped, and answers with `cloud_connect_replace`.
+ *  The new pairing is for another remote user than the stored account. The page answers
+ *  with `cloud_connect_replace`; with `true`, a native dialog names the waiting changes that
+ *  would be dropped.
  */
 { outcome: "other_user"; pending_changes: number; username: string; display_name?: string | null };
 
@@ -975,14 +999,19 @@ export type ConnectOutcome_Serialize =
 { outcome: "connected" } | 
 /**
  *  The user did not confirm the native dialog (or another dialog was open, or the browser
- *  open was rate limited), or answered `cloud_connect_replace(false)`. Nothing changed.
+ *  open was rate limited), or `cloud_connect_replace` was answered with `false` or its
+ *  native dialog was not confirmed. Nothing changed.
  */
 { outcome: "declined" } | 
-/**  The user chose Deny in the browser, or a newer `cloud_connect_begin` replaced this one. */
+/**
+ *  The user chose Deny in the browser, a newer pairing replaced this one, or the page called
+ *  `cloud_connect_cancel`.
+ */
 { outcome: "cancelled" } | 
 /**
- *  The new pairing is for another remote user than the stored account. The page asks, naming
- *  the waiting changes that would be dropped, and answers with `cloud_connect_replace`.
+ *  The new pairing is for another remote user than the stored account. The page answers
+ *  with `cloud_connect_replace`; with `true`, a native dialog names the waiting changes that
+ *  would be dropped.
  */
 { outcome: "other_user"; pending_changes: number; username: string; display_name: string | null };
 
@@ -1095,6 +1124,13 @@ export type ErrorPayload_Serialize = {
 	details?: Value,
 };
 
+/**  What `cloud_forget` did. */
+export type ForgetOutcome = 
+/**  The account is gone, with its mappings and waiting changes. */
+"forgotten" | 
+/**  The user did not confirm the native dialog, or another dialog was open. Nothing changed. */
+"declined";
+
 /**  The answer of `cloud_game_candidates`. */
 export type GameCandidates = GameCandidates_Serialize | GameCandidates_Deserialize;
 
@@ -1115,6 +1151,14 @@ export type GameCandidates_Serialize =
 { outcome: "needs_decision"; candidates: UserGame_Serialize[] } | 
 /**  The server refused the game, with its code (`games.sgdb_unknown`, …). */
 { outcome: "rejected"; code: string };
+
+/**
+ *  A game's mapping for the account (`cloud_game_mapping`). The desktop stores only the user
+ *  game's ID; the page gets its name from `cloud_user_games`.
+ */
+export type GameCloudMapping = {
+	user_game_id: string,
+};
 
 /**  One game with everything that belongs to it. */
 export type GameDetail = GameDetail_Serialize | GameDetail_Deserialize;

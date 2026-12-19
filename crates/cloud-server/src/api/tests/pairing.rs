@@ -311,9 +311,13 @@ db_test! {
             .assert_error(StatusCode::UNAUTHORIZED, "auth.unauthenticated");
         server.post("/api/v1/oauth/authorize", authorize_body("approve")).session(&cookie).without_csrf_header().send().await
             .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
-        // A desktop's token cannot approve a pairing.
+        // A desktop's token cannot approve a pairing: the route takes no bearer token, so the CSRF check applies, and
+        // with the check passed the token is still no session.
         let tokens = server.pair(&cookie, None).await;
         server.post("/api/v1/oauth/authorize", authorize_body("approve")).bearer(&tokens.access).send().await
+            .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
+        server.post("/api/v1/oauth/authorize", authorize_body("approve")).bearer(&tokens.access)
+            .origin(Some(super::ORIGIN)).header("x-gtt-csrf", "1").send().await
             .assert_error(StatusCode::UNAUTHORIZED, "auth.unauthenticated");
 
         server.user("temp@example.com", "temp", USER_ROLE_ID, true).await;
@@ -835,11 +839,21 @@ db_test! {
             (Method::GET, "/api/v1/devices", None),
             (Method::DELETE, &format!("/api/v1/devices/{}", tokens.device), None),
         ] {
-            let mut call = server.call(method.clone(), uri).bearer(&tokens.access);
-            if let Some(body) = body {
-                call = call.json(body);
+            let call = |csrf: bool| {
+                let mut call = server.call(method.clone(), uri).bearer(&tokens.access);
+                if csrf {
+                    call = call.origin(Some(super::ORIGIN)).header("x-gtt-csrf", "1");
+                }
+                if let Some(body) = &body {
+                    call = call.json(body.clone());
+                }
+                call
+            };
+            // These routes take no bearer token, so a mutating request gets the CSRF check first.
+            if method != Method::GET {
+                call(false).send().await.assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
             }
-            let reply = call.send().await;
+            let reply = call(true).send().await;
             reply.assert_error(StatusCode::UNAUTHORIZED, "auth.unauthenticated");
             assert!(!reply.clears_cookie(), "{method} {uri}");
         }
@@ -869,6 +883,43 @@ db_test! {
         let reply = server.delete("/api/v1/devices/me").bearer(&tokens.access).send().await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
         assert!(server.device_revoked(tokens.device).await);
+    }
+}
+
+db_test! {
+    async fn a_made_up_bearer_header_does_not_exempt_routes_that_take_no_bearer_token(pool: PgPool) {
+        // A page reached through DNS rebinding (ADR 0042 L3) sends its own `Origin`, the CSRF header and a made-up
+        // bearer header, without a cookie. Only the bearer routes are exempt; everywhere else it is `403`.
+        let server = Server::new(pool);
+        let setup_token = server.issue_setup_token().await;
+        let evil = |call: Call| call.bearer("made-up").origin(Some("http://evil.example")).header("x-gtt-csrf", "1");
+        for (uri, body) in [
+            ("/api/v1/setup", super::setup_body(&setup_token, "eve@example.com", "eve")),
+            ("/api/v1/auth/login", json!({ "email": "eve@example.com", "password": PASSWORD })),
+            ("/api/v1/auth/register", json!({ "email": "eve@example.com", "username": "eve", "password": PASSWORD })),
+            ("/api/v1/auth/logout", json!({})),
+            ("/api/v1/oauth/authorize", authorize_body("approve")),
+        ] {
+            evil(server.post(uri, body.clone())).send().await
+                .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
+            // No `Origin` at all: the same.
+            server.post(uri, body).bearer("made-up").send().await
+                .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
+        }
+        assert_eq!(server.count("SELECT count(*) FROM users").await, 0);
+
+        // A cookie-only method on a path that also takes a bearer token for `GET`.
+        evil(server.patch("/api/v1/me", json!({ "display_name": "X" }))).send().await
+            .assert_error(StatusCode::FORBIDDEN, "csrf.rejected");
+
+        // A real bearer route still works without `Origin` and without the CSRF header.
+        let (_, cookie) = server.logged_in("alice@example.com", "alice").await;
+        let tokens = server.pair(&cookie, None).await;
+        let reply = server.post("/api/v1/sessions:delete", json!({ "local_session_ids": [] }))
+            .bearer(&tokens.access).send().await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        let reply = server.delete("/api/v1/devices/me").bearer(&tokens.access).send().await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.json);
     }
 }
 

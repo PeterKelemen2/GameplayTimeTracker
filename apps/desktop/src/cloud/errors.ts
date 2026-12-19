@@ -26,7 +26,6 @@ const MESSAGES: Record<string, string> = {
   'cloud.not_connected': 'GTT is not connected to the server. Connect first.',
   'cloud.needs_reauth': 'The server no longer accepts this computer. Re-pair it first.',
   'cloud.https_required': 'The new address must use https.',
-  'cloud.device_mismatch': 'The new address belongs to another server or another account.',
   'cloud.no_pending_pairing': 'No connection waits for an answer any more. Press Connect again.',
   'cloud.rate_limited': 'The server asks you to slow down. Try again in a minute.',
   'cloud.user_game_not_found': 'That game is no longer on the server. The list was reloaded.',

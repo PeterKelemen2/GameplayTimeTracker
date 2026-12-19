@@ -1,6 +1,6 @@
 # 0044: Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
 
 ## Context
 
@@ -83,10 +83,50 @@ sequenceDiagram
 ### The scheme pin
 
 - An account paired over `https` refuses `http` for the same host (`cloud.scheme_downgrade`).
-- (lead) Moving an `http` account to `https`: **Change address** in Settings → Cloud runs
-  `cloud_account_change_url(url)`. It accepts only `https`, checks `server-info`, and calls `GET /api/v1/devices/me`
-  with the current token over the new address. It changes `server_url` only when the answer names the same device ID.
-  Reason: the new address must be the same server, proven with a token that only that server accepts.
+- Moving an `http` account to `https`, or to another host name, is **Change address** (below).
+
+### Change address
+
+(lead, after the M6 security review, [ADR 0051]) **Change address** in Settings → Cloud runs
+`cloud_account_change_url(url)`, and it is a **new pairing** with the new address. Reason: to prove "the same server" by sending the current token to the new address leaks the
+token. A script in the page could name an attacker's `https` server that forwards to the real one: it would get the
+token, pass the check, become the stored address, and then receive every refresh token. A server identity field in
+`server-info` would not stop this either, because a forwarding proxy repeats it.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Page
+    participant R as Rust (desktop-core and shell)
+    participant N as New address
+    participant B as Browser
+    P->>R: cloud_account_change_url(typed text)
+    R->>R: claim the dialog slot, normalize (https only)
+    R->>N: GET /api/v1/server-info (no token)
+    N-->>R: ServerInfo
+    R->>R: native dialog names the old and the new origin
+    Note over R: the user confirms
+    R->>B: open <new origin>/oauth/authorize?…
+    B-->>R: loopback callback with the code
+    R->>N: POST /oauth/token (code, verifier, previous_device_id)
+    N-->>R: the new token pair
+    R->>R: store server_url and the new refresh token
+```
+
+- Rust claims the shared dialog slot, normalizes the text and accepts only `https` (`cloud.https_required`). The
+  stored address itself is no change: the result is `declined`, and nothing is asked.
+- It checks `server-info` at the new address, without a token, as a connect does.
+- A native confirmation names the old and the new origin, and says that the browser opens to sign in again and that
+  the address changes only after that.
+- On confirm, the normal pairing runs at the new address (PKCE, the loopback listener, the authorize page, the token
+  exchange). The token request carries `previous_device_id` = the current device, so the device succession of
+  [ADR 0043] keeps the history when it is the same server and user, and that server revokes the old device.
+- Only after a successful exchange does the account's `server_url` change, and the new refresh token replaces the
+  old one, in the same row: the mappings and the outbox stay.
+- A pairing for another remote user goes the `other_user` way of a connect (below).
+- The result is the result of a connect: `connected`, `declined`, `cancelled` or `other_user`.
+- **No token or secret goes to an address other than the stored `server_url`.** The new address gets only
+  `server-info`, the authorize page (in the browser) and the code exchange of its own pairing.
 
 ### PKCE and the loopback listener
 
@@ -98,7 +138,14 @@ sequenceDiagram
 - It accepts exactly one `GET /cb` whose `state` matches, compared in constant time. (lead) Any other request gets a
   static `404` and does not stop the listener. Reason: a browser's favicon request, or a local scan, must not end the
   pairing.
+- (lead, [ADR 0051]) It handles at most 16 connections at the same time; a connection over the cap is closed at once, without an
+  answer. The cap never ends the pairing: the listener keeps listening until the match or the end of its lifetime.
+  Reason: a web page in the browser can open connections to `127.0.0.1` ports; a cap on all connections over the
+  listener's life would let it end the pairing, and a cap on concurrent ones only delays it by at most the 5 s read
+  timeout.
 - It closes after the match, or after 10 minutes; pairing then fails with `cloud.pairing_timeout`.
+- **Cancel** in the page calls `cloud_connect_cancel()`: the listener closes, and the waiting `cloud_connect_begin`
+  (or `cloud_account_change_url`) returns `cancelled`.
 - It answers a static HTML page that never echoes the query.
 - `error=access_denied` with the right `state` ends the pairing as cancelled.
 
@@ -127,11 +174,18 @@ again.
   earlier must not stay there after the user deletes it.
 - (lead) **Connecting again** to the same server sends `previous_device_id`, so the server moves the old device's
   data to the new one (device succession, [ADR 0043]), and the desktop keeps its mappings. If the new pairing is for a
-  different remote user, the desktop first deletes the old account row (with its mappings and outbox, by cascade),
-  after a confirmation in the page that names the number of waiting changes. Reason: changes queued for one user must
-  never reach another.
+  different remote user, the connect returns `other_user`, and the page answers with `cloud_connect_replace(confirm)`.
+  With `true`, the desktop deletes the old account row (with its mappings and outbox, by cascade) only after a
+  **native confirmation** in the shared dialog slot that names the old server, the new account and the number of
+  waiting changes. With `false`, or a declined dialog, the new device is revoked and nothing changes. Reason: changes
+  queued for one user must never reach another.
 - (lead) **Forget server** (only when the account is disconnected or `needs_reauth`) deletes the account row with its
-  mappings and outbox. Reason: Disconnect keeps what a later reconnect needs; Forget is the explicit way to drop it.
+  mappings and outbox, after a **native confirmation** in the shared dialog slot that names the server and the number
+  of waiting changes; it returns `forgotten` or `declined`. Reason: Disconnect keeps what a later reconnect needs;
+  Forget is the explicit way to drop it.
+- (lead, [ADR 0051]) The two actions that drop waiting changes (Forget server, and `cloud_connect_replace(true)`) ask in a native
+  dialog, as a game purge does ([ADR 0050]); Disconnect keeps all data and asks in the page. Reason: a script in the
+  page must not be able to drop queued changes without the user's click in a dialog it cannot answer.
 
 ## Consequences
 
@@ -142,11 +196,14 @@ again.
 - The refresh token is as safe as the SGDB key: in the OS credential store, or in a `0600` file on Linux with a
   warning.
 - Reconnecting to the same server keeps the synced history attached to the desktop. Switching to another server needs
-  Forget server first.
+  Forget server first, or Change address, which pairs again.
+- Change address needs the user to sign in again in the browser, also when the new address is the same server.
 
 [ADR 0003]: 0003-plain-http-allowed.md
 [ADR 0033]: 0033-external-links-through-fixed-link-ids.md
 [ADR 0043]: 0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 [ADR 0047]: 0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0050]: 0050-the-deleted-games-view-on-the-desktop.md
+[ADR 0051]: 0051-m6-security-review-decisions.md
 [desktop.md § Webview hardening]: ../architecture/desktop.md#webview-hardening
 [sync.md § Connecting]: ../architecture/sync.md#connecting

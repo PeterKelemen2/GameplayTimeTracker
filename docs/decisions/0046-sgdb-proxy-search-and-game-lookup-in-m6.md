@@ -1,6 +1,6 @@
 # 0046: A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
 
 ## Context
 
@@ -52,6 +52,10 @@ other items were decided by the project owner or come from the docs.
 - The term has 1 to 100 characters after trim.
 - (lead) Per user: 30 requests a minute, burst 10 (`429 rate_limited`). Reason: a person who types into a search box
   sends a few requests a minute; the burst covers a dialog that opens with a search.
+- (lead) The catalog's lookups of new SGDB IDs (`games:resolve`, `:map`, [ADR 0045]) count against the same per-user
+  limit. When it is spent, the lookup is not made and the catalog row is made unverified; the call is never refused
+  for it. Reason: without this, one user's desktop could send many new IDs and use the whole global upstream limit,
+  and every other user's proxy requests would get `503 sgdb.busy`.
 - A global upstream limit of 2 requests a second keeps the admin's key under SGDB's own limits. (lead) A request that
   would wait more than 5 s for its turn gets `503 sgdb.busy` with `Retry-After`. Reason: a request must not wait until
   the 30 s request timeout of [ADR 0042] cuts it off.

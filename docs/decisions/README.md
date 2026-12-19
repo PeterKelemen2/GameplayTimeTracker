@@ -48,13 +48,14 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0040 | [A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file](0040-docker-image-and-example-compose.md) | Accepted, amended by 0042 and 0049 |
 | 0041 | [The M5 web UI: shared `@gtt/ui` parts, account and admin pages, tokens kept out of the address bar, and generated API types](0041-the-m5-web-ui.md) | Accepted |
 | 0042 | [The M5 security review: connection timeouts and a cap, rate-limited password changes, invites bound to their creator, a non-superuser database role, a stricter CSRF origin and ASCII usernames](0042-m5-security-review-decisions.md) | Accepted |
-| 0043 | [Desktop pairing on the server: the OAuth endpoints, devices, refresh rotation with an encrypted retry grace, bearer auth and revocation](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md) | Accepted |
-| 0044 | [Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token](0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md) | Accepted |
-| 0045 | [Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog](0045-game-identity-and-mapping.md) | Accepted |
-| 0046 | [A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit](0046-sgdb-proxy-search-and-game-lookup-in-m6.md) | Accepted |
+| 0043 | [Desktop pairing on the server: the OAuth endpoints, devices, refresh rotation with an encrypted retry grace, bearer auth and revocation](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md) | Accepted, amended by 0051 |
+| 0044 | [Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token](0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md) | Accepted, amended by 0051 |
+| 0045 | [Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog](0045-game-identity-and-mapping.md) | Accepted, amended by 0051 |
+| 0046 | [A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit](0046-sgdb-proxy-search-and-game-lookup-in-m6.md) | Accepted, amended by 0051 |
 | 0047 | [Session sync: the outbox, the sync worker, the batch API, tombstones and the history backfill](0047-session-sync-outbox-worker-batch-api-tombstones.md) | Accepted |
-| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted |
+| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted, amended by 0051 |
 | 0049 | [Recovering an admin from the command line, and no published image yet](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md) | Accepted |
 | 0050 | [The deleted-games view on the desktop: list, restore, and purge behind a native confirmation](0050-the-deleted-games-view-on-the-desktop.md) | Accepted |
+| 0051 | [The M6 security review: Change address as a new pairing, the bearer CSRF exemption only on bearer routes, SGDB names on verified catalog rows, limits on catalog growth, and native dialogs for lost changes](0051-m6-security-review-decisions.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

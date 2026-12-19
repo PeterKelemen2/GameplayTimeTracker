@@ -79,6 +79,7 @@ pub const COMMANDS: &[&str] = &[
     "cloud_status",
     "cloud_connect_begin",
     "cloud_connect_replace",
+    "cloud_connect_cancel",
     "cloud_disconnect",
     "cloud_forget",
     "cloud_account_change_url",
@@ -90,5 +91,6 @@ pub const COMMANDS: &[&str] = &[
     "cloud_game_candidates",
     "cloud_user_games",
     "cloud_game_map",
+    "cloud_game_mapping",
     "cloud_rejections",
 ];

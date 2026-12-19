@@ -7,18 +7,18 @@ import { useCoarseNow } from '../stores/now'
 import ConnectForm from './ConnectForm.vue'
 import { describeCloudError, describeSyncCode } from './errors'
 
-// The connected account (frontend.md § Cloud section). The page never sees a token.
+// The connected account (frontend.md § Cloud section). The page never sees a token. Disconnect keeps every change,
+// so it asks in the page; Forget server drops the waiting changes, so Rust asks in a native dialog (ADR 0044).
 const props = defineProps<{ status: CloudStatus }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const now = useCoarseNow()
-const ids = { url: useId(), sync: useId() }
+const ids = { sync: useId() }
 const busy = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
-const confirming = ref<'disconnect' | 'forget' | null>(null)
+const confirmingDisconnect = ref(false)
 const changingUrl = ref(false)
-const newUrl = ref('')
 
 const statusText = computed(
   () =>
@@ -74,29 +74,28 @@ async function uploadHistory(): Promise<void> {
   }, 'The history could not be queued.')
 }
 
-async function saveUrl(): Promise<void> {
-  const done = await run(
-    () => unwrap(commands.cloudAccountChangeUrl(newUrl.value)).then(() => emit('changed')),
-    'The address could not be changed.',
-  )
-  if (done) {
-    changingUrl.value = false
-    newUrl.value = ''
-    notice.value = 'The server address was changed.'
-  }
+function urlChanged(): void {
+  changingUrl.value = false
+  error.value = null
+  notice.value = 'The server address was changed.'
+  emit('changed')
 }
 
-async function confirmed(): Promise<void> {
-  const what = confirming.value
-  if (what === null) return
+async function disconnect(): Promise<void> {
   const done = await run(
-    () =>
-      unwrap(what === 'disconnect' ? commands.cloudDisconnect() : commands.cloudForget()).then(() =>
-        emit('changed'),
-      ),
-    what === 'disconnect' ? 'Disconnecting failed.' : 'Forgetting the server failed.',
+    () => unwrap(commands.cloudDisconnect()).then(() => emit('changed')),
+    'Disconnecting failed.',
   )
-  if (done) confirming.value = null
+  if (done) confirmingDisconnect.value = false
+}
+
+async function forget(): Promise<void> {
+  confirmingDisconnect.value = false
+  await run(async () => {
+    const outcome = await unwrap(commands.cloudForget())
+    if (outcome === 'declined') notice.value = 'Nothing was changed.'
+    else emit('changed')
+  }, 'Forgetting the server failed.')
 }
 </script>
 
@@ -192,7 +191,7 @@ async function confirmed(): Promise<void> {
         type="button"
         class="btn btn--quiet"
         :disabled="busy"
-        @click="confirming = 'disconnect'"
+        @click="confirmingDisconnect = true"
       >
         Disconnect
       </button>
@@ -201,49 +200,31 @@ async function confirmed(): Promise<void> {
         type="button"
         class="btn btn--quiet"
         :disabled="busy"
-        @click="confirming = 'forget'"
+        @click="forget"
       >
         Forget server
       </button>
     </div>
 
-    <form v-if="changingUrl" class="form" @submit.prevent="saveUrl">
-      <div class="field">
-        <label class="field__label" :for="ids.url">New server address</label>
-        <input
-          :id="ids.url"
-          v-model="newUrl"
-          class="input"
-          type="text"
-          inputmode="url"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="https://gtt.example.com"
-        />
-        <p class="field__hint">
-          The new address must use https and belong to the same server and account.
-        </p>
-      </div>
-      <div class="form-actions">
-        <button type="submit" class="btn" :disabled="busy">Save address</button>
-        <button type="button" class="btn btn--quiet" @click="changingUrl = false">Cancel</button>
-      </div>
-    </form>
+    <div v-if="changingUrl" class="banner" role="group" aria-label="Change address">
+      <ConnectForm change-address label="Sign in at the new address" @done="urlChanged" />
+    </div>
 
-    <div v-if="confirming" class="confirm" role="group" aria-label="Confirm">
-      <p v-if="confirming === 'disconnect'">
+    <div v-if="confirmingDisconnect" class="confirm" role="group" aria-label="Confirm">
+      <p>
         Disconnect from {{ status.server_url }}? GTT stops uploading sessions. Your sessions, the
         game mappings and the {{ waiting }} stay on this computer.
       </p>
-      <p v-else>
-        Forget the server {{ status.server_url }}? GTT removes the account from this computer, with
-        its game mappings and the {{ waiting }}. Nothing is deleted on the server.
-      </p>
       <div class="form-actions">
-        <button type="button" class="btn btn--negative" :disabled="busy" @click="confirmed">
-          {{ confirming === 'disconnect' ? 'Disconnect' : 'Forget server' }}
+        <button type="button" class="btn btn--negative" :disabled="busy" @click="disconnect">
+          Disconnect
         </button>
-        <button type="button" class="btn btn--quiet" :disabled="busy" @click="confirming = null">
+        <button
+          type="button"
+          class="btn btn--quiet"
+          :disabled="busy"
+          @click="confirmingDisconnect = false"
+        >
           Cancel
         </button>
       </div>

@@ -1,6 +1,6 @@
 # 0045: Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
 
 ## Context
 
@@ -53,9 +53,20 @@ The owner chose the proxy part of [ADR 0046] for M6.
   of its new rows the same way. Reason: `rejected` is permanent, so a transient outage must not reject a game; an
   unverified row stays out of shared stats, so a made-up ID gains nothing; and the global upstream limit (2 a second)
   would otherwise make a first sync of 200 identified games outlast the 30 s request timeout.
+- (lead) Each SGDB lookup of a new ID made by `games:resolve` or `:map` counts against the user's SGDB limit of
+  [ADR 0046] (30 a minute, burst 10), as a proxy request does. When the user's budget is spent, the item takes the
+  "cannot answer now" path above: the row is made unverified, never rejected. Reason: the global upstream limit is
+  shared by every user, so one user's desktop must not take all of it; the hourly job checks the row later.
+- (lead) Each user may add at most 200 new catalog rows an hour, burst 400 (in process, per replica, like the other
+  limits). An item that needs a new row when the budget is spent stops the call: the server answers `429 rate_limited`
+  with `Retry-After`, and processes no later item. The items done before it stay done. Resolve is idempotent, so the
+  desktop's retry goes on from there. `:map` answers the same `429`. Reason: the catalog is shared, and without a key
+  every made-up ID makes a row; the burst covers a first sync of a large library.
 - (lead) A background job runs hourly, only with a key, and checks up to 50 unverified rows per run, the least
-  recently checked first. A row that SGDB knows gets `verified_at` and, if it has none, the release year; its name
-  stays. A run stops when the proxy cannot answer. A row that SGDB
+  recently checked first. A row that SGDB knows gets `verified_at`, and SGDB's name and release year replace the
+  ones that the row was made with; each user's `user_games.display_name` keeps that user's name. (lead) Reason: the
+  first desktop to send an ID names the shared row, so a verified row must not keep a made-up name. A run stops when
+  the proxy cannot answer. A row that SGDB
   does not know stays unverified and is logged; the admin merge comes in M8. Reason: a key that the admin adds later
   verifies the old rows without flooding SGDB, inside the global upstream limit.
 

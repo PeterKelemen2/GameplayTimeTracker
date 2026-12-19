@@ -45,6 +45,17 @@ build from source will want an image. M6 decided not to publish one yet: the ima
 - whether the image is built for `arm64` as well as `amd64`, because many home servers are ARM boards
 - a release workflow for the image, and whether the image is signed and carries a provenance record
 
+## The cost of a user's all-time totals [before M8]
+
+`GET /api/v1/stats/games` and `GET /api/v1/user-games/{id}` read all of the user's sessions on every request, and merge
+their overlaps in memory ([ADR 0048]). A user with years of synced history makes each of these requests heavy. It
+reads only the user's own data, under the general rate limit, so the M6 security review left it
+([ADR 0051]). Open points:
+
+- whether the M8 rollup table `user_game_daily_totals` also serves the user's own totals, or only public totals and
+  rankings, given that the user's own totals include private sessions
+- if not, whether the server caches each user's totals and clears the cache on a batch or a tombstone
+
 ## Disabled and deleted users [before M8]
 
 An admin can disable a user in M5: the user cannot log in, and their sessions end. Nothing deletes a user
@@ -61,4 +72,6 @@ points:
 [ADR 0036]: decisions/0036-postgres-schema-migrations-and-test-database.md
 [ADR 0039]: decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 [ADR 0040]: decisions/0040-docker-image-and-example-compose.md
+[ADR 0048]: decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+[ADR 0051]: decisions/0051-m6-security-review-decisions.md
 [ADR 0049]: decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md

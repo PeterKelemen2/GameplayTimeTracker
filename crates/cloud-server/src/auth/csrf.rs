@@ -10,10 +10,14 @@
 //! rebinding), so a server reached by a host name needs `GTT_PUBLIC_URL`; without it, every write is refused.
 //! `X-Forwarded-Host` is never read.
 //!
-//! **Bearer requests** ([ADR 0043]): a request with an `Authorization: Bearer` header and no `Cookie` header skips the
-//! check. A browser cannot send such a request across sites with the user's credentials: it attaches cookies on its
-//! own, never an `Authorization` header. With both headers the check applies, so a page cannot slip a cookie request
-//! past it by adding a made-up bearer header.
+//! **Bearer requests** ([ADR 0043]): on a route that takes a bearer token ([`require_allowing_bearer`]), a request with
+//! an `Authorization: Bearer` header and no `Cookie` header skips the check. A browser cannot send such a request
+//! across sites with the user's credentials: it attaches cookies on its own, never an `Authorization` header. With
+//! both headers the check applies, so a page cannot slip a cookie request past it by adding a made-up bearer header.
+//! On every other route ([`require`]) the header changes nothing: a page reached through DNS rebinding ([ADR 0042]
+//! L3) can send a made-up bearer header without a cookie, and must not skip the `Origin` check on login, register or
+//! setup that way. The API router puts each route in one of two groups, each with its own middleware
+//! ([`crate::api::router`]).
 //!
 //! [ADR 0038]: ../../../../docs/decisions/0038-web-sessions-csrf-and-permission-checks.md
 //! [ADR 0042]: ../../../../docs/decisions/0042-m5-security-review-decisions.md
@@ -33,9 +37,23 @@ use crate::{
 
 pub const CSRF_HEADER: &str = "x-gtt-csrf";
 
-/// The middleware. Put it on the API routes.
+/// The middleware for the routes that take no bearer token: every mutating request is checked.
 pub async fn require(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if is_safe(request.method()) || is_bearer_only(request.headers()) {
+    check(&state, request, next, false).await
+}
+
+/// The middleware for the routes whose every method takes a bearer token: a bearer request without a cookie is
+/// exempt.
+pub async fn require_allowing_bearer(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    check(&state, request, next, true).await
+}
+
+async fn check(state: &AppState, request: Request, next: Next, allow_bearer: bool) -> Response {
+    if is_safe(request.method()) || (allow_bearer && is_bearer_only(request.headers())) {
         return next.run(request).await;
     }
     let tls = request
@@ -58,7 +76,8 @@ fn is_safe(method: &Method) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
-/// `true` for a request with an `Authorization: Bearer` header and no `Cookie` header: exempt from the check.
+/// `true` for a request with an `Authorization: Bearer` header and no `Cookie` header: exempt from the check on the
+/// bearer routes.
 pub fn is_bearer_only(headers: &HeaderMap) -> bool {
     bearer::has_bearer(headers) && !headers.contains_key(header::COOKIE)
 }

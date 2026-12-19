@@ -142,8 +142,6 @@ pub enum CloudFailure {
     NotConnected,
     /// The server refused the stored token: pair again.
     NeedsReauth,
-    /// The new address answered for another device (Change address).
-    DeviceMismatch,
     /// `cloud_connect_replace` with no pairing that waits for the answer.
     NoPendingPairing,
     /// The server knows no such user game of this user (deleted, or another user's).
@@ -179,7 +177,6 @@ impl CloudFailure {
             Self::AccountActive => "account_active",
             Self::NotConnected => "not_connected",
             Self::NeedsReauth => "needs_reauth",
-            Self::DeviceMismatch => "device_mismatch",
             Self::NoPendingPairing => "no_pending_pairing",
             Self::UserGameNotFound => "user_game_not_found",
             Self::SgdbUnknown => "sgdb_unknown",
@@ -221,9 +218,6 @@ impl CloudFailure {
             Self::AccountActive => "Disconnect from the server first",
             Self::NotConnected => "This PC is not connected to the server right now",
             Self::NeedsReauth => "The server signed this PC out. Connect again",
-            Self::DeviceMismatch => {
-                "The new address belongs to another server, or the server does not know this PC"
-            }
             Self::NoPendingPairing => "No connection waits for an answer",
             Self::UserGameNotFound => "The server no longer has this game. Reload the list",
             Self::SgdbUnknown => "SteamGridDB does not know this game",
@@ -939,7 +933,6 @@ mod tests {
             (CloudFailure::AccountActive, "cloud.account_active"),
             (CloudFailure::NotConnected, "cloud.not_connected"),
             (CloudFailure::NeedsReauth, "cloud.needs_reauth"),
-            (CloudFailure::DeviceMismatch, "cloud.device_mismatch"),
             (CloudFailure::NoPendingPairing, "cloud.no_pending_pairing"),
             (CloudFailure::UserGameNotFound, "cloud.user_game_not_found"),
             (CloudFailure::SgdbUnknown, "cloud.sgdb_unknown"),

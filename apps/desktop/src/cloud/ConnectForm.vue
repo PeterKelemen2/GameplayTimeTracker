@@ -4,16 +4,19 @@ import { commands, type ConnectOutcome_Serialize as ConnectOutcome } from '../bi
 import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'
 
-// Connect and Re-pair (ADR 0044). The page sends the typed text once; Rust normalizes it, checks the server and
-// confirms in a native dialog that names the server. The page never builds an address and shows no confirmation
-// of its own, except for `other_user`, which is about waiting changes and has no native dialog.
+// Connect, Re-pair and Change address (ADR 0044). The page sends the typed text once; Rust normalizes it, checks
+// the server and confirms in a native dialog that names the server. Change address is a new pairing with the new
+// address. The page never builds an address and shows no confirmation of its own: for `other_user` it calls
+// `cloud_connect_replace(true)`, and Rust asks in a native dialog that names the waiting changes.
 //
-// There is no command that cancels a pairing. **Cancel** stops the page from waiting; the pairing ends when the
-// user denies in the browser, when it times out, or when a new Connect replaces it.
+// **Cancel** calls `cloud_connect_cancel`, which stops the loopback listener; the waiting command then returns
+// `cancelled`.
 
 const props = defineProps<{
   /** The stored address, for Re-pair and Connect again. Then the form has no fields. */
   storedUrl?: string
+  /** Change address: one field for the new address, sent to `cloud_account_change_url`. */
+  changeAddress?: boolean
   /** The text of the button. */
   label: string
 }>()
@@ -22,15 +25,11 @@ const emit = defineEmits<{ done: [] }>()
 const ids = { url: useId(), device: useId(), hint: useId() }
 const url = ref('')
 const deviceName = ref('')
-const phase = ref<'idle' | 'waiting' | 'other_user'>('idle')
+const phase = ref<'idle' | 'waiting' | 'replacing'>('idle')
 const note = ref<string | null>(null)
 const error = ref<string | null>(null)
-const other = ref<{ pending: number; user: string } | null>(null)
+const other = ref<string | null>(null)
 let attempt = 0
-
-function plural(count: number): string {
-  return `${count} ${count === 1 ? 'change' : 'changes'}`
-}
 
 function show(outcome: ConnectOutcome): void {
   note.value = null
@@ -48,13 +47,13 @@ function show(outcome: ConnectOutcome): void {
       note.value = 'Connection cancelled.'
       break
     case 'other_user':
-      phase.value = 'other_user'
-      other.value = {
-        pending: outcome.pending_changes,
-        user: outcome.display_name
-          ? `${outcome.display_name} (${outcome.username})`
-          : outcome.username,
-      }
+      // The native dialog of `cloud_connect_replace` asks, naming the waiting changes; declining it keeps the old
+      // account.
+      other.value = outcome.display_name
+        ? `${outcome.display_name} (${outcome.username})`
+        : outcome.username
+      phase.value = 'replacing'
+      void run(() => unwrap(commands.cloudConnectReplace(true)))
       break
   }
 }
@@ -82,6 +81,8 @@ async function run(start: () => Promise<ConnectOutcome>): Promise<void> {
 function connect(): Promise<void> {
   if (phase.value !== 'idle') return Promise.resolve()
   phase.value = 'waiting'
+  other.value = null
+  if (props.changeAddress) return run(() => unwrap(commands.cloudAccountChangeUrl(url.value)))
   return run(() =>
     unwrap(
       commands.cloudConnectBegin(
@@ -92,16 +93,11 @@ function connect(): Promise<void> {
   )
 }
 
-function answer(confirm: boolean): Promise<void> {
-  phase.value = 'waiting'
-  return run(() => unwrap(commands.cloudConnectReplace(confirm)))
-}
-
 function cancel(): void {
   attempt += 1
   phase.value = 'idle'
-  note.value =
-    'Connection cancelled. If the browser page is still open, close it or deny the request.'
+  void commands.cloudConnectCancel()
+  note.value = 'Connection cancelled. You can close the browser page.'
 }
 </script>
 
@@ -109,7 +105,26 @@ function cancel(): void {
   <div class="connect">
     <template v-if="phase === 'idle'">
       <form class="form" @submit.prevent="connect">
-        <template v-if="storedUrl === undefined">
+        <div v-if="changeAddress" class="field">
+          <label class="field__label" :for="ids.url">New server address</label>
+          <input
+            :id="ids.url"
+            v-model="url"
+            class="input"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="https://gtt.example.com"
+            :aria-describedby="ids.hint"
+          />
+          <p :id="ids.hint" class="field__hint">
+            The new address must use https. GTT opens it in your browser, and you sign in again. The
+            address changes only after you approve this computer there.
+          </p>
+        </div>
+        <template v-else-if="storedUrl === undefined">
           <div class="field">
             <label class="field__label" :for="ids.url">Server address</label>
             <input
@@ -155,19 +170,10 @@ function cancel(): void {
       </div>
     </div>
 
-    <div v-else-if="other" class="form" role="group" aria-label="Replace the server account">
-      <p class="notice">
-        You connected as <strong>{{ other.user }}</strong>, and this computer is paired with another
-        account. If you replace it, {{ plural(other.pending) }} that
-        {{ other.pending === 1 ? 'is' : 'are' }} still waiting for the old account will be dropped.
-      </p>
-      <div class="form-actions">
-        <button type="button" class="btn" @click="answer(true)">Replace the account</button>
-        <button type="button" class="btn btn--quiet" @click="answer(false)">
-          Keep the old account
-        </button>
-      </div>
-    </div>
+    <p v-else-if="phase === 'replacing'" class="notice" role="status">
+      You signed in as <strong>{{ other }}</strong>, and this computer is paired with another
+      account. Answer the dialog to replace it or to keep the old account.
+    </p>
 
     <p v-if="note" class="muted" role="status">{{ note }}</p>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>

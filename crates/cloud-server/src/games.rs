@@ -4,9 +4,16 @@
 //! - **Catalog rows** for an SGDB ID ([`find_or_create_game`]): an ID that the catalog has resolves through
 //!   `merged_into_game_id`. A new one is looked up through the proxy when it is on: SGDB does not know it → none is
 //!   made (`games.sgdb_unknown`); SGDB knows it → the row gets SGDB's name and year and `verified_at = now()`; the
-//!   proxy cannot answer now (busy, upstream failure, or the request's lookup budget is spent) → the row is made from
-//!   the sent name, unverified, as without a key, and the hourly job checks it later. Two requests that create the
-//!   same ID at once end with one row: the external ID's unique key decides, and the loser re-reads.
+//!   proxy cannot answer now (busy, upstream failure, the request's lookup budget is spent, or the user's SGDB limit
+//!   is spent) → the row is made from the sent name, unverified, as without a key, and the hourly job checks it
+//!   later. Two requests that create the same ID at once end with one row: the external ID's unique key decides, and
+//!   the loser re-reads.
+//! - **Limits** ([`Requester`]): each try to add an ID that the catalog does not have counts against the user's limit
+//!   on new catalog rows (200 an hour, burst 400); when it is spent, the call is `429 rate_limited` and nothing is
+//!   made. Each SGDB check of a new ID counts against the user's SGDB limit, as a proxy request does; when that is
+//!   spent, the ID takes the "cannot answer now" path, never a rejection.
+//! - **Verification** ([`verify_unverified`]): a row that SGDB confirms gets SGDB's name and release year, over the
+//!   sent ones, so a made-up name does not stay on a verified row. The user games keep the users' names.
 //! - **User games**: one live user game per (user, catalog game), by the partial unique index; a racing insert
 //!   re-reads.
 //! - **Mappings** ([`apply_mapping`]): created or replaced. A replacement moves this device's sessions and imported
@@ -21,13 +28,14 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use protocol::{ImportedOffset, MAX_SGDB_ID, RESOLVE_MAX_CANDIDATES, UserGame, WireTime};
+use protocol::{ImportedOffset, MAX_SGDB_ID, RESOLVE_MAX_CANDIDATES, SgdbGame, UserGame, WireTime};
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
+    auth::limits::Limits,
     error::ApiError,
     sgdb_proxy::{GameLookup, SgdbProxy},
 };
@@ -146,6 +154,13 @@ pub enum Lookup<'a> {
     BudgetSpent,
 }
 
+/// The user for whom [`find_or_create_game`] adds a catalog row: their limits on new rows and on SGDB checks apply.
+#[derive(Debug, Clone, Copy)]
+pub struct Requester<'a> {
+    pub limits: &'a Limits,
+    pub user_id: Uuid,
+}
+
 /// The outcome of [`find_or_create_game`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogGame {
@@ -154,10 +169,12 @@ pub enum CatalogGame {
     Unknown,
 }
 
-/// Finds or creates the catalog game of an SGDB ID. See the module docs for the rules.
+/// Finds or creates the catalog game of an SGDB ID. See the module docs for the rules. With a [`Requester`], a new
+/// row that the user's limit does not allow is `429 rate_limited`; `None` (only tests) skips the limits.
 pub async fn find_or_create_game(
     pool: &PgPool,
     lookup: Lookup<'_>,
+    requester: Option<Requester<'_>>,
     sgdb_id: u64,
     sent_name: &str,
 ) -> Result<CatalogGame, ApiError> {
@@ -170,6 +187,20 @@ pub async fn find_or_create_game(
     }
     drop(conn);
 
+    // Before the SGDB check: a request that may not add a row spends none of the upstream budget.
+    let lookup = match requester {
+        Some(requester) => {
+            requester.limits.check_new_game(requester.user_id)?;
+            match lookup {
+                Lookup::Proxy(_) if requester.limits.check_sgdb(requester.user_id).is_err() => {
+                    Lookup::BudgetSpent
+                }
+                lookup => lookup,
+            }
+        }
+        None => lookup,
+    };
+
     // No pooled connection is held while SGDB is asked.
     let (name, release_year, verified) = match lookup {
         Lookup::Proxy(proxy) => match proxy.lookup_game(sgdb_id).await {
@@ -179,7 +210,7 @@ pub async fn find_or_create_game(
         },
         Lookup::Off | Lookup::BudgetSpent => (sent_name.to_owned(), None, false),
     };
-    let name: String = name.chars().take(500).collect();
+    let name = catalog_name(&name);
 
     let mut tx = pool.begin().await?;
     let game_id = Uuid::now_v7();
@@ -189,7 +220,7 @@ pub async fn find_or_create_game(
     )
     .bind(game_id)
     .bind(&name)
-    .bind(release_year.filter(|year| (1..=9999).contains(year)))
+    .bind(catalog_year(release_year))
     .bind(verified)
     .execute(&mut *tx)
     .await?;
@@ -220,6 +251,31 @@ pub async fn find_or_create_game(
                 "the SGDB ID {sgdb_id} vanished from the catalog"
             ))
         })
+}
+
+/// A name as the catalog stores it: at most 500 characters.
+fn catalog_name(name: &str) -> String {
+    name.chars().take(500).collect()
+}
+
+/// A release year as the catalog stores it: 1 to 9999, else none.
+fn catalog_year(year: Option<i32>) -> Option<i32> {
+    year.filter(|year| (1..=9999).contains(year))
+}
+
+/// Marks an unverified catalog row verified with SGDB's name and release year, over the ones it was made with. A
+/// row that is verified already is left as it is.
+async fn mark_verified(pool: &PgPool, game_id: Uuid, game: &SgdbGame) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE games SET verified_at = now(), name = $2, release_year = $3, updated_at = now()
+         WHERE id = $1 AND verified_at IS NULL",
+    )
+    .bind(game_id)
+    .bind(catalog_name(&game.name))
+    .bind(catalog_year(game.release_year))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The user's live user game of a catalog game, created with `name` when there is none.
@@ -452,7 +508,8 @@ pub struct VerifyReport {
 }
 
 /// Checks up to [`VERIFY_BATCH`] unverified catalog rows through the proxy, the least recently checked first. Found:
-/// `verified_at` is set, and the release year where the row has none; the name stays. SGDB does not know it: logged,
+/// `verified_at` is set, and the name and release year become SGDB's ([`mark_verified`]); the users' user games keep
+/// their names. SGDB does not know it: logged,
 /// the row stays unverified and goes to the back of the queue. The proxy cannot answer: the run stops.
 pub async fn verify_unverified(
     pool: &PgPool,
@@ -475,14 +532,7 @@ pub async fn verify_unverified(
         };
         match proxy.lookup_game(sgdb_id).await {
             GameLookup::Found(game) => {
-                sqlx::query(
-                    "UPDATE games SET verified_at = now(), release_year = coalesce(release_year, $2), updated_at = now()
-                     WHERE id = $1 AND verified_at IS NULL",
-                )
-                .bind(game_id)
-                .bind(game.release_year.filter(|year| (1..=9999).contains(year)))
-                .execute(pool)
-                .await?;
+                mark_verified(pool, game_id, &game).await?;
                 report.verified += 1;
             }
             GameLookup::NotFound => {

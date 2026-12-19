@@ -89,7 +89,8 @@ From M6, `GET /api/v1/me` also accepts a bearer token; every other M5 route stay
 ### API routes (M6)
 
 "A session" is the cookie; "a device" is a bearer access token ([§ Desktop pairing](#desktop-pairing-oauth-20-authorization-code-with-pkce));
-"either" accepts both. A bearer request without a cookie skips the CSRF check. A user with `must_change_password`
+"either" accepts both. A bearer request without a cookie skips the CSRF check, but only on the routes that accept a
+bearer token ("a device" or "either"); everywhere else the check applies ([ADR 0043]). A user with `must_change_password`
 gets `403 auth.password_change_required` on every route below.
 
 | Route                                                 | Needs             | Answer                                                         |
@@ -222,8 +223,9 @@ Limits ([ADR 0039]):
   presents, valid or not; an IPv6 client is keyed by its /64, as in the login limits. A bearer request is keyed by the
   SHA-256 of its session ID, with the same numbers ([ADR 0043]). Login, setup and invite redemption have stricter limits
   ([§ Users](#users)), and so do `/oauth/token` (30 per IP in 5 minutes), `POST /api/v1/oauth/authorize` (10 a minute
-  per user) and the SGDB proxy (30 a minute per user, burst 10). A refused request gets `429 rate_limited` with
-  `Retry-After`.
+  per user), the SGDB proxy (30 a minute per user, burst 10; the catalog's SGDB lookups of new IDs count against it
+  too) and new catalog rows (200 an hour per user, burst 400, [§ Game identity](#game-identity)). A refused request
+  gets `429 rate_limited` with `Retry-After`.
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
   times each limit.
 
@@ -476,7 +478,8 @@ Parameters of the `/oauth/authorize` request (step 4):
   and the page shows an error and never redirects (RFC 6749 §4.1.2.1).
   - A visitor who is not logged in: the page stores the query in `sessionStorage` (`gtt.oauth.pending`), sends the
     visitor to `/login`, and returns to `/oauth/authorize` with it after the login. There is no `next=` parameter, so
-    no open redirect. A user with `must_change_password` changes the password first.
+    no open redirect. A user with `must_change_password` changes the password first. The stored query expires after
+    10 minutes, the desktop listener's lifetime, and a logout drops it.
 - **The token exchange** consumes the code with one conditional `UPDATE`, checks `redirect_uri` and the PKCE verifier
   in constant time, and in one transaction creates a `devices` row and an `auth_sessions` row with
   `session_type = 'device'`. It writes `device.pair` to the audit log.
@@ -710,8 +713,13 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
   - Without a key, the server cannot check the ID. It creates the row from the name the desktop sent, and leaves
     `games.verified_at` empty. Shared stats and rankings count only verified games.
   - With a key, a background job runs every hour and checks up to 50 unverified rows per run through the proxy cache.
-    A row that SGDB does not know stays unverified and is logged; admins merge or fix such rows by hand from M8
+    A row that SGDB knows is verified and takes SGDB's name and release year; each user's display name stays. A row
+    that SGDB does not know stays unverified and is logged; admins merge or fix such rows by hand from M8
     ([ADR 0045]).
+  - Each SGDB lookup of a new ID counts against the user's SGDB proxy limit; when it is spent, the row is made
+    unverified, as without a key. Each user may add at most 200 new catalog rows an hour (burst 400); past that,
+    `games:resolve` stops at the item and answers `429 rate_limited` with `Retry-After`, and `:map` answers the same.
+    The items done before it stay done.
 - **Admin merge.** An admin can merge two catalog games, for example a duplicate SGDB entry. The merge moves every
   `user_games.game_id` and external ID to the surviving row.
 
@@ -862,7 +870,9 @@ Rules:
 - **Upstream requests** go through the `sgdb` crate's `SgdbClient`, as on the desktop. They use HTTPS only and follow
   no redirects. They time out after 10 s, and stop reading after 10 MiB.
 - **Rate limit.** Requests are rate-limited per user: 30 a minute, burst 10 (`429 rate_limited`). The proxy never
-  serves unauthenticated requests, so the server cannot become an open proxy for the admin's key.
+  serves unauthenticated requests, so the server cannot become an open proxy for the admin's key. The catalog's
+  lookups of new SGDB IDs count against the same limit; when it is spent, the catalog row is made unverified instead
+  of a lookup ([ADR 0045], [ADR 0046]).
   - A global upstream limit (default 2 requests per second) keeps the admin's key under SGDB's own limits, whatever
     the number of users. A request that would wait more than 5 s gets `503 sgdb.busy` with `Retry-After`. A failed
     upstream request is `502 sgdb.upstream_failed`.

@@ -29,9 +29,11 @@
 //! The cloud commands ([ADR 0044]) take no token and return none: [`cloud_status`] says where the
 //! refresh token is stored, never what it is. [`cloud_connect_begin`] takes only the text the user
 //! typed; Rust normalizes it, asks in a native dialog that names the server, and builds and opens
-//! the authorize address itself. The sync and identify commands ([`cloud_sync_now`],
+//! the authorize address itself. [`cloud_account_change_url`] is a new pairing of the same kind:
+//! it sends no token to the new address. The sync and identify commands ([`cloud_sync_now`],
 //! [`cloud_game_candidates`], [`cloud_user_games`], [`cloud_game_map`]) talk only to the stored
-//! server address.
+//! server address. [`cloud_forget`] and [`cloud_connect_replace`] drop waiting changes only after
+//! a native confirmation.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
@@ -52,8 +54,8 @@ use desktop_core::backups::{
     SnapshotFile,
 };
 use desktop_core::cloud::{
-    BackfillChoice, CloudRejection, CloudStatus, ConnectOutcome, GameCandidates, MapChoice,
-    UnidentifiedGame, UserGame,
+    BackfillChoice, CloudRejection, CloudStatus, ConnectOutcome, ForgetOutcome, GameCandidates,
+    GameCloudMapping, MapChoice, UnidentifiedGame, UserGame,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -153,6 +155,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_status,
         cloud_connect_begin,
         cloud_connect_replace,
+        cloud_connect_cancel,
         cloud_disconnect,
         cloud_forget,
         cloud_account_change_url,
@@ -164,6 +167,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_game_candidates,
         cloud_user_games,
         cloud_game_map,
+        cloud_game_mapping,
         cloud_rejections,
     ]
 }
@@ -1024,15 +1028,29 @@ pub(crate) async fn cloud_connect_begin(
     ipc(core.cloud().connect_begin(&url, &device_name, &ui).await)
 }
 
-/// Answers `other_user`: with `true` the old account goes, with its mappings and waiting
-/// changes, and the new pairing is stored (`connected`); with `false` the new device is revoked
-/// and nothing changes (`declined`). `cloud.no_pending_pairing` when nothing waits.
+/// Answers `other_user`. With `true`, Rust asks in a native dialog that names the old server, the
+/// new account and the waiting changes that would be dropped; once the user approves, the old
+/// account goes, with its mappings and waiting changes, and the new pairing is stored
+/// (`connected`). With `false`, or when the dialog is not approved or another native dialog is
+/// open, the new device is revoked and nothing changes (`declined`). `cloud.no_pending_pairing`
+/// when nothing waits.
 #[tauri::command]
 pub(crate) async fn cloud_connect_replace(
+    window: WebviewWindow<Wry>,
     core: State<'_, Core>,
     confirm: bool,
 ) -> IpcResult<ConnectOutcome> {
-    ipc(core.cloud().connect_replace(confirm).await)
+    // The confirmer takes the one native-dialog slot while the dialog is open.
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.cloud().connect_replace(confirm, &confirmer).await)
+}
+
+/// Cancels the pairing that waits for the browser: its listener stops, and the waiting
+/// `cloud_connect_begin` or `cloud_account_change_url` returns `cancelled`. Nothing happens when
+/// no pairing waits.
+#[tauri::command]
+pub(crate) fn cloud_connect_cancel(core: State<'_, Core>) {
+    core.cloud().connect_cancel();
 }
 
 /// Disconnect: revokes this device on the server (best effort, 10 s), deletes the stored token and
@@ -1042,22 +1060,41 @@ pub(crate) async fn cloud_disconnect(core: State<'_, Core>) -> IpcResult<()> {
     ipc(core.cloud().disconnect().await)
 }
 
-/// Forget server: only while disconnected or `needs_reauth`. Deletes the account with its
-/// mappings and waiting changes. `cloud.no_account`, `cloud.account_active`.
+/// Forget server: only while disconnected or `needs_reauth`. Rust asks in a native dialog that
+/// names the server and the waiting changes; once the user approves, the account goes with its
+/// mappings and waiting changes (`forgotten`). `declined` when the dialog is not approved or
+/// another native dialog is open: then nothing changed. `cloud.no_account`,
+/// `cloud.account_active`.
 #[tauri::command]
-pub(crate) async fn cloud_forget(core: State<'_, Core>) -> IpcResult<()> {
-    ipc(core.cloud().forget().await)
+pub(crate) async fn cloud_forget(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<ForgetOutcome> {
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.cloud().forget(&confirmer).await)
 }
 
-/// Change address: moves the account to a new `https` address once that address answers
-/// `server-info` and names this device in `GET /api/v1/devices/me` ([ADR 0044] § The scheme pin).
-/// `cloud.https_required`, `cloud.url_invalid`, `cloud.not_connected`, `cloud.device_mismatch`,
-/// and the `server-info` codes.
+/// Change address ([ADR 0044] § Change address): a new pairing with a new `https` address. Rust
+/// normalizes the text, checks `server-info` there (without a token), asks in a native dialog
+/// that names the old and the new server, and then pairs as `cloud_connect_begin` does, at the
+/// new address. The stored address changes only after the pairing succeeds. Returns the outcomes
+/// of `cloud_connect_begin` (`declined` also for the stored address). `cloud.https_required`,
+/// `cloud.url_invalid`, `cloud.no_account`, the `server-info` codes and the pairing codes.
 ///
 /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 #[tauri::command]
-pub(crate) async fn cloud_account_change_url(core: State<'_, Core>, url: String) -> IpcResult<()> {
-    ipc(core.cloud().change_url(&url).await)
+pub(crate) async fn cloud_account_change_url(
+    app: AppHandle<Wry>,
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    url: String,
+) -> IpcResult<ConnectOutcome> {
+    // The one native-dialog slot, before any request: busy means nothing happens.
+    let Some(slot) = crate::picker::begin() else {
+        return Ok(ConnectOutcome::Declined);
+    };
+    let ui = crate::cloud::NativeConnectUi::new(app, window, slot);
+    ipc(core.cloud().change_url(&url, &ui).await)
 }
 
 /// Sync now ([ADR 0047]): a sync run now, also after a version pause and without waiting for the
@@ -1131,6 +1168,16 @@ pub(crate) async fn cloud_game_map(
     choice: MapChoice,
 ) -> IpcResult<UserGame> {
     ipc(core.cloud().game_map(game_id, choice).await)
+}
+
+/// The game's mapping for the account: `{ user_game_id }`, or `null` without an account or a
+/// mapping. The desktop does not store the user game's name; `cloud_user_games` has it.
+#[tauri::command]
+pub(crate) async fn cloud_game_mapping(
+    core: State<'_, Core>,
+    game_id: GameId,
+) -> IpcResult<Option<GameCloudMapping>> {
+    ipc(core.cloud().game_mapping(game_id).await)
 }
 
 /// What the server refused (the newest 200), newest first, for the sync details.

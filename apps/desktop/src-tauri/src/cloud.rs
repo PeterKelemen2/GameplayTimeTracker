@@ -1,9 +1,10 @@
 //! The shell's part of connecting to a cloud server ([ADR 0044]): the native confirmation and
 //! the browser open, for the core's [`ConnectUi`].
 //!
-//! `cloud_connect_begin` claims the one native-dialog slot before anything else, and the slot is
-//! freed as soon as the confirmation step is over ([`ConnectUi::confirmation_done`]): the wait for
-//! the browser (up to 10 minutes) holds no dialog. The page never sends the authorize address;
+//! `cloud_connect_begin` and `cloud_account_change_url` (Change address, a new pairing) claim the
+//! one native-dialog slot before anything else, and the slot is freed as soon as the confirmation
+//! step is over ([`ConnectUi::confirmation_done`]): the wait for the browser (up to 10 minutes)
+//! holds no dialog. The page never sends the authorize address;
 //! the core builds it, and [`crate::links::open_pairing`] opens it from Rust within the rate limit
 //! of [ADR 0033].
 //!
@@ -19,7 +20,7 @@ use tauri::{AppHandle, WebviewWindow, Wry};
 
 use crate::picker::OpenGuard;
 
-/// The dialog and the browser of one `cloud_connect_begin`.
+/// The dialog and the browser of one `cloud_connect_begin` or `cloud_account_change_url`.
 pub(crate) struct NativeConnectUi {
     app: AppHandle<Wry>,
     window: WebviewWindow<Wry>,

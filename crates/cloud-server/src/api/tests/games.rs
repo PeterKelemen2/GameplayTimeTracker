@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -16,6 +16,7 @@ use super::{
     sgdb::{FakeSgdb, Mode, UNKNOWN_ID, server_with},
 };
 use crate::{
+    auth::limits::{NEW_GAMES_PER_USER_BURST, NEW_GAMES_PER_USER_PERIOD, SGDB_PER_USER_BURST},
     games::{self, CatalogGame, Lookup, VerifyReport},
     hardening::{BODY_LIMIT, LARGE_BODY_LIMIT},
     testing::db_test,
@@ -387,7 +388,7 @@ db_test! {
         let tasks: Vec<_> = (0..8)
             .map(|_| {
                 let pool = pool.clone();
-                tokio::spawn(async move { games::find_or_create_game(&pool, Lookup::Off, 31337, "X").await.unwrap() })
+                tokio::spawn(async move { games::find_or_create_game(&pool, Lookup::Off, None, 31337, "X").await.unwrap() })
             })
             .collect();
         let mut made = Vec::new();
@@ -516,7 +517,7 @@ db_test! {
         let server = server_with(pool.clone(), &fake, None);
         // Rows made without a key: unverified, with the sent names.
         for (sgdb, name) in [(5254, "Sent name"), (UNKNOWN_ID, "Made up")] {
-            assert!(matches!(games::find_or_create_game(&pool, Lookup::Off, sgdb, name).await.unwrap(), CatalogGame::Game(_)));
+            assert!(matches!(games::find_or_create_game(&pool, Lookup::Off, None, sgdb, name).await.unwrap(), CatalogGame::Game(_)));
         }
         let proxy = Arc::clone(server.state.sgdb().unwrap());
         assert_eq!(
@@ -530,15 +531,132 @@ db_test! {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(rows, [("Sent name".to_owned(), Some(2020), true), ("Made up".to_owned(), None, false)]);
+        // The verified row carries SGDB's name now; the unknown one keeps the sent name.
+        assert_eq!(rows, [("Hades".to_owned(), Some(2020), true), ("Made up".to_owned(), None, false)]);
 
         // The unknown one is checked again later (its not-found entry is cached a day, so it costs nothing).
         assert_eq!(games::verify_unverified(&pool, &proxy).await.unwrap(), VerifyReport { verified: 0, unknown: 1, stopped: false });
         // A proxy that cannot answer stops the run.
-        games::find_or_create_game(&pool, Lookup::Off, 42, "New").await.unwrap();
+        games::find_or_create_game(&pool, Lookup::Off, None, 42, "New").await.unwrap();
         fake.set(Mode::Fail);
         let report = games::verify_unverified(&pool, &proxy).await.unwrap();
         assert!(report.stopped, "{report:?}");
         assert_eq!(fake.calls(), 3);
+    }
+}
+
+db_test! {
+    async fn a_squatted_row_becomes_verified_with_sgdbs_name_and_the_user_keeps_theirs(pool: PgPool) {
+        let fake = FakeSgdb::new();
+        let server = server_with(pool.clone(), &fake, None);
+        let (alice, _, tokens) = server.alice_device().await;
+        // SGDB cannot answer when the first device sends the ID: the row is made from a made-up name.
+        fake.set(Mode::Fail);
+        let local = Uuid::now_v7();
+        let results = server.resolve_ok(&tokens.access, json!([item(local, "Totally Not Hades", Some(5254))])).await;
+        assert_eq!(results[0]["user_game"]["verified"], false);
+        let user_game = user_game_id(&results[0]);
+
+        fake.set(Mode::Ok);
+        let proxy = Arc::clone(server.state.sgdb().unwrap());
+        assert_eq!(games::verify_unverified(&pool, &proxy).await.unwrap().verified, 1);
+        let (name, year, verified): (String, Option<i32>, bool) =
+            sqlx::query_as("SELECT name, release_year, verified_at IS NOT NULL FROM games")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((name.as_str(), year, verified), ("Hades", Some(2020), true));
+        // The user's own name stays on their user game.
+        let display: String = sqlx::query_scalar("SELECT display_name FROM user_games WHERE id = $1 AND user_id = $2")
+            .bind(user_game)
+            .bind(alice)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(display, "Totally Not Hades");
+        let again = server.resolve_ok(&tokens.access, json!([item(local, "x", None)])).await;
+        assert_eq!(again[0]["user_game"]["verified"], true);
+        assert_eq!(again[0]["user_game"]["display_name"], "Totally Not Hades");
+    }
+}
+
+db_test! {
+    async fn sgdb_checks_of_new_ids_count_against_the_users_sgdb_limit(pool: PgPool) {
+        let fake = FakeSgdb::new();
+        let server = server_with(pool, &fake, None);
+        let (_, cookie, tokens) = server.alice_device().await;
+        let burst = u64::from(SGDB_PER_USER_BURST);
+        let items: Vec<Value> = (1..=burst + 2).map(|n| item(Uuid::now_v7(), &format!("Game {n}"), Some(1000 + n))).collect();
+        let results = server.resolve_ok(&tokens.access, json!(items)).await;
+        // The first ones are checked; once the budget is spent the rest are made unverified, never rejected.
+        let verified: Vec<bool> = results.iter().map(|r| r["user_game"]["verified"].as_bool().unwrap()).collect();
+        let mut expected = vec![true; usize::try_from(burst).unwrap()];
+        expected.extend([false, false]);
+        assert_eq!(verified, expected);
+        assert_eq!(fake.calls(), usize::try_from(burst).unwrap());
+        assert_eq!(server.count("SELECT count(*) FROM games").await, i64::try_from(burst).unwrap() + 2);
+
+        // `:map` takes the same path.
+        let reply = server.map(&tokens.access, Uuid::now_v7(), json!({ "sgdb_id": 2000, "name": "Mapped" })).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+        assert_eq!(reply.json["user_game"]["verified"], false);
+        // The proxy routes share the budget.
+        server.get("/api/v1/sgdb/games/5").session(&cookie).send().await
+            .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(fake.calls(), usize::try_from(burst).unwrap());
+    }
+}
+
+db_test! {
+    async fn new_catalog_rows_are_limited_per_user_and_a_retry_goes_on(pool: PgPool) {
+        let server = Server::with_manual_clock(pool);
+        let (alice, _, tokens) = server.alice_device().await;
+        let burst = i64::from(NEW_GAMES_PER_USER_BURST);
+        let new_items = |from: i64, n: i64| -> Vec<Value> {
+            (from..from + n).map(|id| item(Uuid::now_v7(), &format!("Game {id}"), Some(u64::try_from(id).unwrap()))).collect()
+        };
+        // The burst, in requests of at most 200 items.
+        let mut next = 1;
+        while next <= burst {
+            let n = (burst - next + 1).min(200);
+            server.resolve_ok(&tokens.access, json!(new_items(next, n))).await;
+            next += n;
+        }
+        assert_eq!(server.count("SELECT count(*) FROM games").await, burst);
+
+        // An ID the catalog has needs no new row and is done; the next new one stops the request.
+        let (known, first_new, second_new) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let batch = json!([
+            item(known, "Known", Some(1)),
+            item(first_new, "New", Some(90_001)),
+            item(second_new, "Newer", Some(90_002)),
+        ]);
+        let reply = server.resolve(&tokens.access, batch.clone()).await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(reply.headers.get(header::RETRY_AFTER).unwrap(), "18");
+        assert_eq!(server.count("SELECT count(*) FROM games").await, burst);
+        let mapped: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT m.local_game_id FROM device_game_mappings m JOIN user_games ug ON ug.id = m.user_game_id
+             WHERE ug.user_id = $1 AND m.local_game_id = ANY($2)",
+        )
+        .bind(alice)
+        .bind(vec![known, first_new, second_new])
+        .fetch_all(server.pool())
+        .await
+        .unwrap();
+        assert_eq!(mapped, [known]);
+        // `:map` with a new ID is refused the same way.
+        server.map(&tokens.access, Uuid::now_v7(), json!({ "sgdb_id": 90_003, "name": "Mapped" })).await
+            .assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+
+        // One period later there is room for one more row: the retry maps the known game again and adds one.
+        server.clock().advance(NEW_GAMES_PER_USER_PERIOD);
+        let reply = server.resolve(&tokens.access, batch.clone()).await;
+        reply.assert_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        assert_eq!(server.count("SELECT count(*) FROM games").await, burst + 1);
+        server.clock().advance(NEW_GAMES_PER_USER_PERIOD);
+        let results = server.resolve_ok(&tokens.access, batch).await;
+        assert!(results.iter().all(|r| r["status"] == "mapped"), "{results:?}");
+        assert_eq!(server.count("SELECT count(*) FROM games").await, burst + 2);
     }
 }

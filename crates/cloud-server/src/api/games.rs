@@ -15,7 +15,12 @@
 //!
 //! The SGDB checks of one resolve call stop after [`LOOKUP_BUDGET`]: the global upstream limit (2 a second) would
 //! otherwise make a first sync of 200 identified games outlast the request timeout. Later new IDs are made unverified,
-//! as when the proxy cannot answer, and the hourly job checks them.
+//! as when the proxy cannot answer, and the hourly job checks them. Each SGDB check of a new ID also counts against
+//! the user's SGDB limit (ADR 0046); when that is spent, the ID is made unverified the same way.
+//!
+//! **New catalog rows** count against the user's limit (200 an hour, burst 400, ADR 0045). When it is spent, the call
+//! stops at that item and answers `429 rate_limited` with `Retry-After`: the earlier items stay done, and resolve is
+//! idempotent, so the desktop's retry goes on from there. `:map` answers the same `429`.
 //!
 //! **Map** with `unidentified` is idempotent: when this device already maps the local game to an unidentified user
 //! game, that mapping is kept and returned. Map errors are request errors: another user's or a deleted user game is `404`; an unknown SGDB ID is
@@ -42,7 +47,7 @@ use crate::{
     api::ApiJson,
     auth::{AuthAny, AuthDevice, bearer::DeviceUser, validate},
     error::{ApiError, FieldError},
-    games::{self, CatalogGame, Lookup},
+    games::{self, CatalogGame, Lookup, Requester},
 };
 
 /// How long one resolve call may spend on SGDB checks of new IDs.
@@ -137,8 +142,18 @@ impl Resolver<'_> {
                 candidates,
             });
         };
-        let game = match games::find_or_create_game(self.state.db(), self.lookup(), sgdb_id, &name)
-            .await?
+        let requester = Requester {
+            limits: self.state.limits(),
+            user_id,
+        };
+        let game = match games::find_or_create_game(
+            self.state.db(),
+            self.lookup(),
+            Some(requester),
+            sgdb_id,
+            &name,
+        )
+        .await?
         {
             CatalogGame::Game(game) => game,
             CatalogGame::Unknown => return Ok(rejected(codes::GAMES_SGDB_UNKNOWN)),
@@ -221,7 +236,13 @@ pub async fn map(
             let lookup = state
                 .sgdb()
                 .map_or(Lookup::Off, |proxy| Lookup::Proxy(proxy));
-            match games::find_or_create_game(state.db(), lookup, sgdb_id, &name).await? {
+            let requester = Requester {
+                limits: state.limits(),
+                user_id,
+            };
+            match games::find_or_create_game(state.db(), lookup, Some(requester), sgdb_id, &name)
+                .await?
+            {
                 CatalogGame::Game(game) => Some(game),
                 CatalogGame::Unknown => return Err(ApiError::GamesSgdbUnknown),
             }

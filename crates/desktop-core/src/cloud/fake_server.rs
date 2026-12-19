@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use super::pkce::challenge;
 use super::service::{BrowserOpen, ConnectUi};
-use crate::backups::BackupConfirmRequest;
+use crate::backups::{BackupConfirmRequest, BackupConfirmer};
 use crate::launcher::Confirmation;
 
 /// How the server answers a refresh.
@@ -113,6 +113,8 @@ pub(crate) struct FakeState {
     pub(crate) sgdb_games: Vec<SgdbGame>,
     /// Every token the server issued.
     pub(crate) issued: Vec<String>,
+    /// Every request on this server's state: its path and its `Authorization` header.
+    pub(crate) seen: Vec<(String, Option<String>)>,
 }
 
 impl FakeState {
@@ -296,6 +298,7 @@ impl FakeServer {
             max_in_flight: 0,
             sgdb_games: Vec::new(),
             issued: Vec::new(),
+            seen: Vec::new(),
         }));
         let app = router(Arc::clone(&state));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -310,26 +313,6 @@ impl FakeServer {
         });
         Self {
             state,
-            url,
-            task: Arc::new(task),
-        }
-    }
-
-    /// A second address for the same server: the same state behind another port.
-    pub(crate) async fn second_address(&self) -> Self {
-        let app = router(Arc::clone(&self.state));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let url = format!(
-            "http://127.0.0.1:{}",
-            listener.local_addr().expect("addr").port()
-        );
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Self {
-            state: Arc::clone(&self.state),
             url,
             task: Arc::new(task),
         }
@@ -364,7 +347,30 @@ fn router(state: Arc<Mutex<FakeState>>) -> axum::Router {
         .route("/api/v1/sessions:delete", post(tombstones))
         .route("/api/v1/sgdb/search", get(sgdb_search))
         .route("/api/v1/sgdb/games/{id}", get(sgdb_game))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            record,
+        ))
         .with_state(state)
+}
+
+/// Records every request's path and `Authorization` header in [`FakeState::seen`].
+async fn record(
+    State(state): Shared,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    state
+        .lock()
+        .expect("lock")
+        .seen
+        .push((request.uri().path().to_owned(), authorization));
+    next.run(request).await
 }
 
 fn error(status: StatusCode, code: &str) -> Response {
@@ -542,14 +548,27 @@ impl FakeUi {
     }
 }
 
-impl ConnectUi for FakeUi {
-    async fn confirm(&self, request: &BackupConfirmRequest) -> Confirmation {
+impl FakeUi {
+    fn answer(&self, request: &BackupConfirmRequest) -> Confirmation {
         self.asked.lock().expect("lock").push(request.clone());
         if self.approve_dialog {
             Confirmation::Approved
         } else {
             Confirmation::Declined
         }
+    }
+}
+
+/// The dialogs of Forget server and of `connect_replace(true)`.
+impl BackupConfirmer for FakeUi {
+    async fn confirm(&self, request: &BackupConfirmRequest) -> Confirmation {
+        self.answer(request)
+    }
+}
+
+impl ConnectUi for FakeUi {
+    async fn confirm(&self, request: &BackupConfirmRequest) -> Confirmation {
+        self.answer(request)
     }
 
     fn confirmation_done(&self) {

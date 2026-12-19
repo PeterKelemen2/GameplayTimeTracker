@@ -12,7 +12,10 @@
 //!   `code`, the pairing goes on; with `error=access_denied`, it is cancelled.
 //! - Any other request gets a static `404` and the listener keeps listening: a browser's favicon
 //!   request or a local scan must not end the pairing.
-//! - At most [`LoopbackLimits::max_connections`] connections are handled; then the pairing fails.
+//! - At most [`LoopbackLimits::max_concurrent`] connections are handled at the same time; a
+//!   connection over the cap is closed at once, without an answer. The cap never ends the
+//!   pairing: a web page that probes `127.0.0.1` ports can only take a slot for up to
+//!   [`LoopbackLimits::read_timeout`], and the listener keeps listening.
 //! - After [`LoopbackLimits::lifetime`] (10 minutes) it closes: `cloud.pairing_timeout`.
 //! - Every answer is a static page with `Connection: close`. No page echoes the request.
 //!
@@ -37,8 +40,8 @@ pub(crate) struct LoopbackLimits {
     pub(crate) read_timeout: Duration,
     /// How long the listener waits for the callback.
     pub(crate) lifetime: Duration,
-    /// The most connections it handles.
-    pub(crate) max_connections: usize,
+    /// The most connections it handles at the same time.
+    pub(crate) max_concurrent: usize,
 }
 
 impl Default for LoopbackLimits {
@@ -47,7 +50,7 @@ impl Default for LoopbackLimits {
             max_head: 8 * 1024,
             read_timeout: Duration::from_secs(5),
             lifetime: Duration::from_secs(10 * 60),
-            max_connections: 64,
+            max_concurrent: 16,
         }
     }
 }
@@ -69,8 +72,6 @@ pub(crate) enum Callback {
 pub(crate) enum LoopbackError {
     /// No callback within the lifetime.
     Timeout,
-    /// The connection cap was reached without a callback.
-    TooManyConnections,
 }
 
 /// A bound listener.
@@ -108,7 +109,7 @@ impl Loopback {
         let state: Arc<[u8]> = Arc::from(state.expose().as_bytes());
         let deadline = tokio::time::sleep(limits.lifetime);
         tokio::pin!(deadline);
-        let mut handled = 0_usize;
+        let mut refused = 0_u64;
         let mut connections: JoinSet<Option<Callback>> = JoinSet::new();
         loop {
             tokio::select! {
@@ -116,10 +117,17 @@ impl Loopback {
                     tracing::info!("no pairing callback within the time limit");
                     return Err(LoopbackError::Timeout);
                 }
-                accepted = self.listener.accept(), if handled < limits.max_connections => {
+                accepted = self.listener.accept() => {
                     match accepted {
+                        Ok((stream, _)) if connections.len() >= limits.max_concurrent => {
+                            // Over the cap: closed at once. The pairing goes on.
+                            drop(stream);
+                            refused += 1;
+                            if refused.is_power_of_two() {
+                                tracing::debug!(refused, "loopback connections over the cap closed");
+                            }
+                        }
                         Ok((stream, _)) => {
-                            handled += 1;
                             connections.spawn(handle(stream, Arc::clone(&state), limits));
                         }
                         Err(error) => {
@@ -132,10 +140,6 @@ impl Loopback {
                 Some(joined) = connections.join_next() => {
                     if let Ok(Some(callback)) = joined {
                         return Ok(callback);
-                    }
-                    if handled >= limits.max_connections && connections.is_empty() {
-                        tracing::warn!(handled, "the loopback listener reached its connection cap");
-                        return Err(LoopbackError::TooManyConnections);
                     }
                 }
             }
@@ -317,7 +321,7 @@ mod tests {
             max_head: 8 * 1024,
             read_timeout: Duration::from_millis(300),
             lifetime: Duration::from_secs(20),
-            max_connections: 64,
+            max_concurrent: 16,
         }
     }
 
@@ -481,18 +485,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_connection_cap_ends_the_pairing() {
+    async fn many_connections_one_after_another_never_end_the_pairing() {
         let limits = LoopbackLimits {
-            max_connections: 3,
+            max_concurrent: 3,
             ..fast()
         };
         let (port, task) = start(limits).await;
-        for _ in 0..3 {
-            send(port, &get("/x")).await;
+        // Far more than the cap over the listener's life, as a page probing ports would make.
+        for _ in 0..100 {
+            let answer = send(port, &get("/x")).await;
+            assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
         }
+        assert!(!task.is_finished());
+        send(port, &get(&format!("/cb?code=ok&state={STATE}"))).await;
         assert_eq!(
             task.await.expect("join"),
-            Err(LoopbackError::TooManyConnections)
+            Ok(Callback::Code(SecretToken::new("ok")))
+        );
+    }
+
+    #[tokio::test]
+    async fn connections_over_the_concurrent_cap_are_closed_at_once() {
+        let limits = LoopbackLimits {
+            max_concurrent: 2,
+            read_timeout: Duration::from_secs(2),
+            ..fast()
+        };
+        let (port, task) = start(limits).await;
+        // Two slow clients hold both slots.
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut slow = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            slow.write_all(b"GET /cb?code=x").await.expect("write");
+            held.push(slow);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A third one is closed without an answer, long before the read timeout.
+        let started = std::time::Instant::now();
+        let answer = send(port, &get(&format!("/cb?code=early&state={STATE}"))).await;
+        assert!(answer.is_empty(), "{answer}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!task.is_finished(), "the cap ends nothing");
+        // Once a slot is free, the real callback gets through.
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send(port, &get(&format!("/cb?code=ok&state={STATE}"))).await;
+        assert_eq!(
+            task.await.expect("join"),
+            Ok(Callback::Code(SecretToken::new("ok")))
         );
     }
 

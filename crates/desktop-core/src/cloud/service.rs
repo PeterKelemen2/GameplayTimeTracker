@@ -9,7 +9,15 @@
 //! **Connecting** ([`Cloud::connect_begin`]): normalize the address, check `server-info`, ask in
 //! a native dialog that names the origin (the shell shows it through [`ConnectUi`]), then build
 //! the authorize address here, have the shell open it, wait on the loopback listener, and
-//! exchange the code. One pairing runs at a time: a new one cancels the one that waits.
+//! exchange the code. One pairing runs at a time: a new one cancels the one that waits, and
+//! [`Cloud::connect_cancel`] cancels it too.
+//!
+//! **Change address** ([`Cloud::change_url`]) is a new pairing with the new address: no token or
+//! secret ever goes to an address other than the stored one. The stored address changes only
+//! after the token exchange with the new address succeeds.
+//!
+//! **Dropping waiting changes** ([`Cloud::forget`], [`Cloud::connect_replace`] with `true`) asks
+//! first in a native dialog that names the server and the number of waiting changes.
 //!
 //! **Refresh** ([`Cloud::refresh`], [ADR 0047] § The worker): one at a time; a caller that waited
 //! while another refresh finished uses its result. A network error retries with the same refresh
@@ -25,7 +33,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use protocol::{Device, SecretToken, TokenRequest, TokenResponse};
+use protocol::{SecretToken, TokenRequest, TokenResponse};
 use reqwest::Method;
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -37,15 +45,16 @@ use super::accounts::{
 };
 use super::http::{ClientLimits, CloudClient, DESKTOP_VERSION, HttpError, check_server_info};
 use super::loopback::{Callback, Loopback, LoopbackError, LoopbackLimits};
+use super::mapping;
 use super::outbox::{self, Jitter, SystemJitter};
 use super::pkce::{PairingSecrets, authorize_url};
 use super::sync::{SyncShared, SyncTiming};
 use super::url::{ServerUrl, normalize};
-use crate::backups::BackupConfirmRequest;
+use crate::backups::{BackupConfirmRequest, BackupConfirmer};
 use crate::db;
 use crate::error::{CloudFailure, CoreError, CoreResult};
 use crate::events::{CloudSyncChanged, EventBus};
-use crate::ids::{CloudAccountId, LocalUserId};
+use crate::ids::{CloudAccountId, GameId, LocalUserId};
 use crate::launcher::Confirmation;
 use crate::model::Timestamp;
 use crate::secrets::{SecretKey, SecretName, Secrets, Storage};
@@ -121,17 +130,37 @@ pub enum ConnectOutcome {
     /// Paired: the account is `active`.
     Connected,
     /// The user did not confirm the native dialog (or another dialog was open, or the browser
-    /// open was rate limited), or answered `cloud_connect_replace(false)`. Nothing changed.
+    /// open was rate limited), or `cloud_connect_replace` was answered with `false` or its
+    /// native dialog was not confirmed. Nothing changed.
     Declined,
-    /// The user chose Deny in the browser, or a newer `cloud_connect_begin` replaced this one.
+    /// The user chose Deny in the browser, a newer pairing replaced this one, or the page called
+    /// `cloud_connect_cancel`.
     Cancelled,
-    /// The new pairing is for another remote user than the stored account. The page asks, naming
-    /// the waiting changes that would be dropped, and answers with `cloud_connect_replace`.
+    /// The new pairing is for another remote user than the stored account. The page answers
+    /// with `cloud_connect_replace`; with `true`, a native dialog names the waiting changes that
+    /// would be dropped.
     OtherUser {
         pending_changes: u32,
         username: String,
         display_name: Option<String>,
     },
+}
+
+/// What `cloud_forget` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgetOutcome {
+    /// The account is gone, with its mappings and waiting changes.
+    Forgotten,
+    /// The user did not confirm the native dialog, or another dialog was open. Nothing changed.
+    Declined,
+}
+
+/// A game's mapping for the account (`cloud_game_mapping`). The desktop stores only the user
+/// game's ID; the page gets its name from `cloud_user_games`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+pub struct GameCloudMapping {
+    pub user_game_id: uuid::Uuid,
 }
 
 /// The account as Settings → Cloud shows it. Never a token.
@@ -179,6 +208,8 @@ struct Session {
 /// A pairing for another remote user, waiting for `cloud_connect_replace`.
 struct PendingPairing {
     old_account: CloudAccountId,
+    /// The stored address of the old account, for the dialog.
+    old_server: String,
     server: ServerUrl,
     account: NewCloudAccount,
     tokens: TokenResponse,
@@ -448,7 +479,24 @@ impl Cloud {
         if !approved {
             return Ok(ConnectOutcome::Declined);
         }
+        self.pair(prepared, ui).await
+    }
 
+    /// Cancels the pairing that waits for the browser: its listener stops, and its
+    /// `cloud_connect_begin` (or `cloud_account_change_url`) returns `cancelled`. Nothing
+    /// happens when no pairing waits.
+    pub fn connect_cancel(&self) {
+        if let Some(cancel) = self.pairing().cancel.take() {
+            // The receiver is gone when that pairing has ended already.
+            if cancel.send(()).is_ok() {
+                tracing::info!("the pairing was cancelled");
+            }
+        }
+    }
+
+    /// The pairing after its dialog: the loopback listener, the browser, the wait and the
+    /// exchange.
+    async fn pair<U: ConnectUi>(&self, prepared: Prepared, ui: &U) -> CoreResult<ConnectOutcome> {
         // A new pairing replaces the one that waits, and any answer that waits for replace.
         let (cancel_tx, cancel_rx) = oneshot::channel();
         {
@@ -477,13 +525,12 @@ impl Cloud {
         let callback = tokio::select! {
             callback = loopback.wait(&secrets.state, self.inner.timing.loopback) => callback,
             _ = cancel_rx => {
-                tracing::info!("a newer pairing replaced this one");
+                tracing::info!("the pairing was cancelled, or a newer one replaced it");
                 return Ok(ConnectOutcome::Cancelled);
             }
         };
         match callback {
             Err(LoopbackError::Timeout) => Err(CloudFailure::PairingTimeout.into()),
-            Err(LoopbackError::TooManyConnections) => Err(CloudFailure::PairingFailed.into()),
             Ok(Callback::Denied) => {
                 tracing::info!("the pairing was denied in the browser");
                 Ok(ConnectOutcome::Cancelled)
@@ -591,6 +638,7 @@ impl Cloud {
                 tracing::info!("the new pairing is for another remote user; asking");
                 self.pairing().pending = Some(PendingPairing {
                     old_account: existing.id,
+                    old_server: existing.server_url,
                     server: prepared.server,
                     account,
                     tokens,
@@ -606,22 +654,33 @@ impl Cloud {
         }
     }
 
-    /// Answers [`ConnectOutcome::OtherUser`]. With `confirm`, the old account goes with its
-    /// mappings and outbox, and the new pairing is stored. Without, the new device is revoked
-    /// (best effort) and nothing changes.
+    /// Answers [`ConnectOutcome::OtherUser`]. With `confirm`, `confirmer`'s native dialog names
+    /// the old server, the new account and the waiting changes that would be dropped; once the
+    /// user approves, the old account goes with its mappings and outbox, and the new pairing is
+    /// stored. Without `confirm`, or when the dialog is not approved, the new device is revoked
+    /// (best effort) and nothing changes here.
     ///
     /// # Errors
     ///
     /// `cloud.no_pending_pairing` when nothing waits (or it waited over 10 minutes); the secrets
     /// errors when the token cannot be stored.
-    pub async fn connect_replace(&self, confirm: bool) -> CoreResult<ConnectOutcome> {
+    pub async fn connect_replace<C: BackupConfirmer>(
+        &self,
+        confirm: bool,
+        confirmer: &C,
+    ) -> CoreResult<ConnectOutcome> {
         let pending = self
             .pairing()
             .pending
             .take()
             .filter(|p| p.created.elapsed() < self.inner.timing.pending_lifetime)
             .ok_or_else(|| CoreError::from(CloudFailure::NoPendingPairing))?;
-        if !confirm {
+        let approved = confirm && {
+            let waiting = self.pending_count(pending.old_account).await?;
+            let request = replace_confirm_request(&pending, waiting);
+            confirmer.confirm(&request).await == Confirmation::Approved
+        };
+        if !approved {
             self.revoke_quietly(&pending.server, &pending.tokens.access_token)
                 .await;
             return Ok(ConnectOutcome::Declined);
@@ -646,6 +705,10 @@ impl Cloud {
         tokens: TokenResponse,
     ) -> CoreResult<ConnectOutcome> {
         let refresh = SecretKey::cloud_token(tokens.refresh_token.expose())?;
+        // No refresh of the old pairing runs meanwhile: one that the server refuses (the device
+        // succession revoked its token) must not mark the new pairing `needs_reauth` and delete
+        // its token. A refresh that waits for this lock sees the new generation and stops.
+        let _no_refresh = self.inner.refresh_lock.lock().await;
         let now = db::now();
         let local_user_id = self.inner.local_user_id;
         let stored = crate::games::write_tx(&self.inner.pool, async |conn| {
@@ -741,6 +804,13 @@ impl Cloud {
         }
     }
 
+    /// The account's waiting changes, for a dialog.
+    async fn pending_count(&self, account: CloudAccountId) -> CoreResult<u32> {
+        let mut conn = self.inner.pool.acquire().await?;
+        let pending = outbox::count_pending(&mut conn, account).await?;
+        Ok(u32::try_from(pending).unwrap_or(u32::MAX))
+    }
+
     // Disconnect, Forget, Change address.
 
     /// **Disconnect** ([ADR 0044]): revokes the device on the server (best effort, 10 s), deletes
@@ -783,18 +853,34 @@ impl Cloud {
         cleared
     }
 
-    /// **Forget server** ([ADR 0044]): only while disconnected or `needs_reauth`. Deletes the
-    /// account with its mappings and outbox, and its stored token.
+    /// **Forget server** ([ADR 0044]): only while disconnected or `needs_reauth`, and after the
+    /// user approves `confirmer`'s native dialog, which names the server and the waiting
+    /// changes. Deletes the account with its mappings and outbox, and its stored token.
     ///
     /// # Errors
     ///
-    /// `cloud.no_account`, `cloud.account_active`; the secrets errors (the row is gone all the
-    /// same).
+    /// `cloud.no_account`, `cloud.account_active` (both before the dialog); the secrets errors
+    /// (the row is gone all the same).
     ///
     /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
-    pub async fn forget(&self) -> CoreResult<()> {
+    pub async fn forget<C: BackupConfirmer>(&self, confirmer: &C) -> CoreResult<ForgetOutcome> {
         let account = self.require_account().await?;
         if account.status == AccountStatus::Active {
+            return Err(CloudFailure::AccountActive.into());
+        }
+        let waiting = self.pending_count(account.id).await?;
+        let request = forget_confirm_request(&account.server_url, waiting);
+        if confirmer.confirm(&request).await != Confirmation::Approved {
+            return Ok(ForgetOutcome::Declined);
+        }
+        // The account may have changed while the dialog was open.
+        let Some(current) = self.current().await? else {
+            return Err(CloudFailure::NoAccount.into());
+        };
+        if current.id != account.id {
+            return Ok(ForgetOutcome::Declined);
+        }
+        if current.status == AccountStatus::Active {
             return Err(CloudFailure::AccountActive.into());
         }
         crate::games::write_tx(&self.inner.pool, async |conn| {
@@ -810,72 +896,101 @@ impl Cloud {
             .await;
         tracing::info!(id = %account.id, "forgot the server");
         self.emit_changed().await;
-        cleared
+        cleared.map(|()| ForgetOutcome::Forgotten)
     }
 
-    /// **Change address** ([ADR 0044] § The scheme pin): moves the account to an `https`
-    /// address after `server-info` and `GET /api/v1/devices/me` there name the same device. The
-    /// access token goes to the new address; the refresh token never does (a refresh before uses
-    /// the stored address).
+    /// **Change address** ([ADR 0044] § Change address): a new pairing with an `https` address.
+    /// `server-info` is checked there without a token, a native dialog names the old and the new
+    /// origin, and on confirm the pairing runs as [`connect_begin`](Self::connect_begin) does,
+    /// at the new address and with `previous_device_id`, so that the device succession keeps the
+    /// history when it is the same server and user. The stored address and the refresh token
+    /// change only after the token exchange succeeds. A pairing for another remote user answers
+    /// [`ConnectOutcome::OtherUser`], as a connect does. No token or secret goes to the new
+    /// address.
     ///
     /// # Errors
     ///
-    /// `cloud.url_invalid`, `cloud.https_required`, `cloud.no_account`, `cloud.not_connected`,
-    /// the `server-info` errors, `cloud.device_mismatch`, and the refresh errors.
+    /// `cloud.url_invalid`, `cloud.https_required`, `cloud.no_account`, the `server-info`
+    /// errors, and the errors of a pairing (`cloud.open_failed`, `cloud.pairing_timeout`,
+    /// `cloud.pairing_failed`, the secrets errors).
     ///
     /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
-    pub async fn change_url(&self, input: &str) -> CoreResult<()> {
-        let server = normalize(input)?;
-        if server.is_http() {
-            return Err(CloudFailure::HttpsRequired.into());
-        }
-        self.change_url_checked(server).await
+    pub async fn change_url<U: ConnectUi>(
+        &self,
+        input: &str,
+        ui: &U,
+    ) -> CoreResult<ConnectOutcome> {
+        let server = match normalize(input).and_then(|server| {
+            if server.is_http() {
+                Err(CloudFailure::HttpsRequired.into())
+            } else {
+                Ok(server)
+            }
+        }) {
+            Ok(server) => server,
+            Err(error) => {
+                ui.confirmation_done();
+                return Err(error);
+            }
+        };
+        self.change_url_checked(server, ui).await
     }
 
     /// [`change_url`](Self::change_url) after the `https` check. Tests call it with a plain
     /// `http` fake server.
-    pub(crate) async fn change_url_checked(&self, server: ServerUrl) -> CoreResult<()> {
-        let account = self.require_account().await?;
-        if account.status != AccountStatus::Active {
-            return Err(CloudFailure::NotConnected.into());
+    pub(crate) async fn change_url_checked<U: ConnectUi>(
+        &self,
+        server: ServerUrl,
+        ui: &U,
+    ) -> CoreResult<ConnectOutcome> {
+        let prepared = async {
+            let account = self.require_account().await?;
+            if account.server_url == server.as_str() {
+                return Ok(None);
+            }
+            self.check_server(&server).await?;
+            Ok::<_, CoreError>(Some(Prepared {
+                server,
+                device_name: checked_device_name("")?,
+                existing: Some(account),
+                skip_dialog: false,
+            }))
+        };
+        let prepared = match prepared.await {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                ui.confirmation_done();
+                return Ok(ConnectOutcome::Declined);
+            }
+            Err(error) => {
+                ui.confirmation_done();
+                return Err(error);
+            }
+        };
+        let approved =
+            ui.confirm(&change_url_confirm_request(&prepared)).await == Confirmation::Approved;
+        ui.confirmation_done();
+        if !approved {
+            return Ok(ConnectOutcome::Declined);
         }
-        if account.server_url == server.as_str() {
-            return Ok(());
-        }
-        self.check_server(&server).await?;
-        let (_, token) = self.access_token().await?;
-        let device: Device = self
-            .inner
-            .client
-            .call(
-                Method::GET,
-                &server,
-                "/api/v1/devices/me",
-                Some(&token),
-                None::<&()>,
-            )
-            .await
-            .map_err(|error| match error {
-                HttpError::Status {
-                    status: 401 | 403 | 404,
-                    ..
-                } => CoreError::from(CloudFailure::DeviceMismatch),
-                other => other.into(),
-            })?;
-        if device.id != account.remote_device_id {
-            tracing::warn!("the new address answered for another device");
-            return Err(CloudFailure::DeviceMismatch.into());
-        }
-        let moved = crate::games::write_tx(&self.inner.pool, async |conn| {
-            accounts::set_server_url(conn, account.id, server.as_str(), db::now()).await
-        })
-        .await?;
-        if !moved {
-            return Err(CloudFailure::NoAccount.into());
-        }
-        tracing::info!(server = %server, "the server address changed");
-        self.emit_changed().await;
-        Ok(())
+        self.pair(prepared, ui).await
+    }
+
+    /// A game's mapping for the account, or `None` (no account, or no mapping).
+    ///
+    /// # Errors
+    ///
+    /// `internal.database`.
+    pub async fn game_mapping(&self, game: GameId) -> CoreResult<Option<GameCloudMapping>> {
+        let mut conn = self.inner.pool.acquire().await?;
+        let Some(account) = accounts::current(&mut conn).await? else {
+            return Ok(None);
+        };
+        Ok(mapping::get(&mut conn, account.id, game)
+            .await?
+            .map(|row| GameCloudMapping {
+                user_game_id: row.remote_user_game_id,
+            }))
     }
 
     // Tokens.
@@ -1080,6 +1195,97 @@ fn connect_confirm_request(prepared: &Prepared) -> BackupConfirmRequest {
         title: "Connect to this server?".to_owned(),
         message: lines.join("\n"),
         approve: "Connect".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}
+
+/// The native confirmation of **Change address**: the old and the new origin, and that the
+/// browser opens to sign in again.
+fn change_url_confirm_request(prepared: &Prepared) -> BackupConfirmRequest {
+    let old = prepared
+        .existing
+        .as_ref()
+        .map_or("", |account| account.server_url.as_str());
+    let lines = [
+        "Gameplay Time Tracker will open the sign-in page of the new address in your web \
+         browser. Sign in again and approve this PC. The address changes only after that."
+            .to_owned(),
+        "If the new address is the same server and account, this PC keeps its synced history. \
+         Continue only if you know the new server."
+            .to_owned(),
+        String::new(),
+        format!("Old server: {}", crate::backups::confirm::shown_name(old)),
+        format!("New server: {}", prepared.server),
+        format!(
+            "Device name: {}",
+            crate::backups::confirm::shown_name(&prepared.device_name)
+        ),
+    ];
+    BackupConfirmRequest {
+        title: "Change the server address?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Sign in again".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}
+
+/// `n change(s)`.
+fn changes(n: u32) -> String {
+    format!("{n} {}", if n == 1 { "change" } else { "changes" })
+}
+
+/// The native confirmation of **Forget server**: the server and the waiting changes.
+fn forget_confirm_request(server: &str, waiting: u32) -> BackupConfirmRequest {
+    let lines = [
+        "Gameplay Time Tracker removes the server account from this PC, with its game mappings \
+         and the changes that still wait for upload. The waiting changes are lost. Nothing is \
+         deleted on the server."
+            .to_owned(),
+        String::new(),
+        format!("Waiting changes: {}", changes(waiting)),
+        format!("Server: {}", crate::backups::confirm::shown_name(server)),
+    ];
+    BackupConfirmRequest {
+        title: "Forget this server?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Forget server".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}
+
+/// The native confirmation of `cloud_connect_replace(true)`: the old server, the new account and
+/// the waiting changes that would be dropped.
+fn replace_confirm_request(pending: &PendingPairing, waiting: u32) -> BackupConfirmRequest {
+    let user = &pending.tokens.user;
+    let account = match user
+        .display_name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+    {
+        Some(name) => format!("{name} ({})", user.username),
+        None => user.username.clone(),
+    };
+    let lines = [
+        "You signed in as another account than the one this PC is paired with. If you replace \
+         it, the old account is removed from this PC, with its game mappings and the changes \
+         that still wait for upload. The waiting changes are lost."
+            .to_owned(),
+        String::new(),
+        format!("Waiting changes: {}", changes(waiting)),
+        format!(
+            "Old server: {}",
+            crate::backups::confirm::shown_name(&pending.old_server)
+        ),
+        format!("New server: {}", pending.server),
+        format!(
+            "New account: {}",
+            crate::backups::confirm::shown_name(&account)
+        ),
+    ];
+    BackupConfirmRequest {
+        title: "Replace the server account?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Replace account".to_owned(),
         cancel: "Cancel".to_owned(),
     }
 }

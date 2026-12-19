@@ -58,12 +58,19 @@ describe('connecting', () => {
     expect(section()).toContain('Which sessions should GTT upload?')
   })
 
-  it('says so when the user cancels the wait', async () => {
-    commands.cloudConnectBegin.mockReturnValue(new Promise(() => {}))
+  it('cancels the pairing in the core when the user cancels the wait', async () => {
+    const pending = deferred<ReturnType<typeof ok>>()
+    commands.cloudConnectBegin.mockReturnValue(pending.promise)
     await open()
     await typeAndConnect()
     await button('Cancel').trigger('click')
+    expect(commands.cloudConnectCancel).toHaveBeenCalledTimes(1)
     expect(section()).toContain('Connection cancelled')
+    expect(hasButton('Connect')).toBe(true)
+    // The begin that the cancel ended answers `cancelled`; the page has moved on already.
+    pending.resolve(ok({ outcome: 'cancelled' }))
+    await flushPromises()
+    expect(alerts()).toEqual([])
     expect(hasButton('Connect')).toBe(true)
   })
 
@@ -78,24 +85,33 @@ describe('connecting', () => {
     expect(alerts()).toEqual([])
   })
 
-  it('asks in the page for another account, naming the waiting changes, and answers', async () => {
+  it('leaves the question about another account to the native dialog', async () => {
     commands.cloudConnectBegin.mockResolvedValue(
       ok({ outcome: 'other_user', pending_changes: 3, username: 'bob', display_name: 'Bob' }),
     )
-    commands.cloudConnectReplace.mockResolvedValue(ok({ outcome: 'declined' }))
+    const answer = deferred<ReturnType<typeof ok>>()
+    commands.cloudConnectReplace.mockReturnValue(answer.promise)
     await open()
     await typeAndConnect()
+    // No page buttons: Rust asks, naming the waiting changes.
+    expect(commands.cloudConnectReplace).toHaveBeenCalledWith(true)
     expect(section()).toContain('Bob (bob)')
-    expect(section()).toContain('3 changes')
-    await button('Keep the old account').trigger('click')
-    await flushPromises()
-    expect(commands.cloudConnectReplace).toHaveBeenCalledWith(false)
+    expect(section()).toContain('Answer the dialog')
+    expect(hasButton('Replace the account')).toBe(false)
+    expect(hasButton('Keep the old account')).toBe(false)
 
-    await typeAndConnect()
-    commands.cloudConnectReplace.mockResolvedValue(ok({ outcome: 'connected' }))
-    await button('Replace the account').trigger('click')
+    // Declined in the dialog: nothing changed.
+    answer.resolve(ok({ outcome: 'declined' }))
     await flushPromises()
-    expect(commands.cloudConnectReplace).toHaveBeenLastCalledWith(true)
+    expect(section()).toContain('Nothing was changed.')
+    expect(hasButton('Connect')).toBe(true)
+
+    // Approved: connected.
+    commands.cloudConnectReplace.mockResolvedValue(ok({ outcome: 'connected' }))
+    commands.cloudStatus.mockResolvedValue(ok(cloudStatus()))
+    await typeAndConnect()
+    expect(commands.cloudConnectReplace).toHaveBeenCalledTimes(2)
+    expect(section()).toContain('Ada')
   })
 
   it.each([
@@ -119,6 +135,13 @@ describe('connecting', () => {
 async function show(overrides = {}): Promise<void> {
   commands.cloudStatus.mockResolvedValue(ok(cloudStatus(overrides)))
   await open()
+}
+
+async function changeAddressTo(url: string): Promise<void> {
+  await button('Change address').trigger('click')
+  await field('New server address').setValue(url)
+  await button('Sign in at the new address').trigger('click')
+  await flushPromises()
 }
 
 describe('the account', () => {
@@ -180,23 +203,37 @@ describe('the account', () => {
     expect(alerts().join(' ')).toContain('cannot reach the server')
   })
 
-  it('changes the address', async () => {
-    commands.cloudAccountChangeUrl.mockResolvedValue(ok(null))
+  it('changes the address with a new pairing, and can cancel the wait', async () => {
+    const pending = deferred<ReturnType<typeof ok>>()
+    commands.cloudAccountChangeUrl.mockReturnValue(pending.promise)
     await show()
-    await button('Change address').trigger('click')
-    await field('New server address').setValue('https://new.example.com')
-    await button('Save address').trigger('click')
-    await flushPromises()
+    await changeAddressTo('https://new.example.com')
     expect(commands.cloudAccountChangeUrl).toHaveBeenCalledWith('https://new.example.com')
+    expect(section()).toContain('Finish in your browser…')
+    await button('Cancel').trigger('click')
+    expect(commands.cloudConnectCancel).toHaveBeenCalledTimes(1)
+    pending.resolve(ok({ outcome: 'cancelled' }))
+    await flushPromises()
+
+    commands.cloudAccountChangeUrl.mockResolvedValue(ok({ outcome: 'connected' }))
+    await button('Sign in at the new address').trigger('click')
+    await flushPromises()
+    expect(section()).toContain('The server address was changed.')
+    expect(hasButton('Sign in at the new address')).toBe(false)
+  })
+
+  it('says nothing changed when the change dialog is declined', async () => {
+    commands.cloudAccountChangeUrl.mockResolvedValue(ok({ outcome: 'declined' }))
+    await show()
+    await changeAddressTo('https://new.example.com')
+    expect(section()).toContain('Nothing was changed.')
+    expect(section()).not.toContain('The server address was changed.')
   })
 
   it('refuses a plain http address with its own text', async () => {
     commands.cloudAccountChangeUrl.mockResolvedValue(fail('cloud.https_required'))
     await show()
-    await button('Change address').trigger('click')
-    await field('New server address').setValue('http://x')
-    await button('Save address').trigger('click')
-    await flushPromises()
+    await changeAddressTo('http://x')
     expect(alerts().join(' ')).toContain('must use https')
   })
 
@@ -215,17 +252,22 @@ describe('the account', () => {
     expect(commands.cloudDisconnect).toHaveBeenCalled()
   })
 
-  it('asks before it forgets, naming the waiting changes', async () => {
-    commands.cloudForget.mockResolvedValue(ok(null))
+  it('leaves the Forget server question to the native dialog', async () => {
+    commands.cloudForget.mockResolvedValue(ok('declined'))
     await show({ status: 'disconnected', pending_changes: 5 })
     expect(section()).toContain('Disconnected')
     await button('Forget server').trigger('click')
-    expect(section()).toContain('5 changes waiting')
-    expect(commands.cloudForget).not.toHaveBeenCalled()
-    const confirm = document.querySelector('.confirm .btn--negative') as HTMLButtonElement
-    confirm.click()
     await flushPromises()
-    expect(commands.cloudForget).toHaveBeenCalled()
+    // No page confirmation: Rust asks, naming the server and the waiting changes.
+    expect(commands.cloudForget).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.confirm')).toBeNull()
+    expect(section()).toContain('Nothing was changed.')
+
+    commands.cloudForget.mockResolvedValue(ok('forgotten'))
+    commands.cloudStatus.mockResolvedValue(ok(null))
+    await button('Forget server').trigger('click')
+    await flushPromises()
+    expect(hasButton('Connect')).toBe(true)
   })
 
   it('reloads on cloud-sync-changed', async () => {

@@ -42,8 +42,10 @@ server needs **Forget server** first (`cloud.account_exists`).
    ([§ Sessions](#sessions)). Snapshots follow in M7.
 
 - **The scheme is pinned to the account.** If an account was paired over HTTPS, the desktop refuses to talk to it over
-  HTTP later (`cloud.scheme_downgrade`). Moving a server from HTTP to HTTPS uses **Change address**: the new `https`
-  address must answer `GET /api/v1/devices/me` with the same device ID. The other direction needs a new pairing.
+  HTTP later (`cloud.scheme_downgrade`). Moving a server from HTTP to HTTPS, or to another host name, uses **Change
+  address**, which is a new pairing with the new `https` address: a native dialog names the old and the new origin,
+  the user signs in again in the browser, and the token request sends `previous_device_id`. The stored address
+  changes only after the exchange succeeds, and no token is ever sent to the new address before that ([ADR 0044]).
 - **Pairing again.** A new pairing after `needs_reauth` uses the stored URL, and skips the dialog only when the scheme
   and origin are unchanged. A new pairing sends `previous_device_id`, so the server moves the old device's mappings,
   sessions and offsets to the new device (device succession, [ADR 0043]). Without it, the next backfill would store
@@ -53,10 +55,10 @@ server needs **Forget server** first (`cloud.account_exists`).
 and sets `status = disconnected`. The mappings and the outbox stay. While disconnected, nothing new is written to the
 outbox except tombstones ([§ Sessions](#sessions)). Connecting again to the same server keeps the mappings. If the
 new pairing is for a different remote user, the desktop first deletes the old account row, with its mappings and its
-outbox, after a confirmation that names the number of waiting changes.
+outbox, after a native confirmation that names the number of waiting changes.
 
 **Forget server** (only while disconnected or `needs_reauth`) deletes the account row with its mappings and its
-outbox. Synced data stays on the server until the user deletes it there.
+outbox, after a native confirmation that names the server and the number of waiting changes. Synced data stays on the server until the user deletes it there.
 
 ## Game mapping
 

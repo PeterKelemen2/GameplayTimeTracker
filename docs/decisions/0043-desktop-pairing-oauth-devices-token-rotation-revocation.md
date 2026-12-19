@@ -1,6 +1,6 @@
 # 0043: Desktop pairing on the server: the OAuth endpoints, devices, refresh rotation with an encrypted retry grace, bearer auth and revocation
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
 
 ## Context
 
@@ -74,6 +74,10 @@ sequenceDiagram
   `/oauth/authorize` with the stored query. A user with `must_change_password` changes the password first, then
   returns. (lead) There is no `next=` parameter. Reason: a return address in the URL is the classic open redirect;
   `sessionStorage` stays in the one tab and the one origin.
+  - (lead) The stored query carries the time it was saved. A stored request older than 10 minutes, or one without a
+    valid save time, is dropped, and a logout drops it too. Reason: the desktop's loopback listener waits 10 minutes,
+    so an older request can only fail; and a request must not survive a logout and wait for the next person who logs
+    in on the same tab.
 - **The code** is 32 random bytes, base64url. `oauth_authorization_codes` stores its SHA-256 as hex (`code_hash`), with
   `user_id`, `device_name`, `redirect_uri`, `code_challenge`, `expires_at` (60 s), `used_at` and `session_id`.
 
@@ -187,6 +191,11 @@ because both devices belong to the same user.
 
 - **CSRF** (the promise of [ADR 0038]): a request with an `Authorization: Bearer` header and no `Cookie` header skips
   the CSRF check. With both headers, the check applies.
+  - (lead) The exemption applies only on the routes that accept a bearer token (`AuthDevice` or `AuthAny`). On every
+    other route, login, register, setup and logout included, the check applies whatever the request's headers. The API
+    router keeps the bearer routes in their own group, with their own CSRF middleware. Reason: a page reached through
+    DNS rebinding ([ADR 0042] L3) can send a made-up bearer header without a cookie; on a route that ignores the
+    header, the exemption would only skip the `Origin` check.
 - **Rate limits** (the promise of [ADR 0039]):
   - (lead) `/oauth/token`: 30 requests per client IP in 5 minutes. Reason: a desktop refreshes about every 15 minutes,
     so 30 leaves room for many desktops behind one NAT, and still stops a code or token guessing run.

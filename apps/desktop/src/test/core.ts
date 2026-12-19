@@ -119,6 +119,7 @@ const COMMAND_NAMES = [
   'cloudStatus',
   'cloudConnectBegin',
   'cloudConnectReplace',
+  'cloudConnectCancel',
   'cloudDisconnect',
   'cloudForget',
   'cloudAccountChangeUrl',
@@ -130,6 +131,7 @@ const COMMAND_NAMES = [
   'cloudGameCandidates',
   'cloudUserGames',
   'cloudGameMap',
+  'cloudGameMapping',
   'cloudRejections',
 ] as const
 
@@ -188,6 +190,8 @@ export function resetCore(): void {
   commands.cloudStatus.mockResolvedValue(ok(null))
   commands.cloudGamesUnidentified.mockResolvedValue(ok([]))
   commands.cloudRejections.mockResolvedValue(ok([]))
+  commands.cloudGameMapping.mockResolvedValue(ok(null))
+  commands.cloudConnectCancel.mockResolvedValue(undefined)
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   commands.themesList.mockResolvedValue(ok(builtinThemes()))

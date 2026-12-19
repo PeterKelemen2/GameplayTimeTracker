@@ -1,10 +1,10 @@
 // ADR 0043, ADR 0048: the consent page of desktop pairing.
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { leave, PENDING_KEY } from '../oauth'
+import { leave, PENDING_KEY, PENDING_MAX_AGE_MS } from '../oauth'
 import { mountApp, setupApp, where } from '../test/app'
 import { alerts, button, fill, field, hasButton, settle, statuses, text } from '../test/dom'
-import { apiError, json, mockApi } from '../test/fetch'
+import { apiError, json, mockApi, noContent } from '../test/fetch'
 import { serverInfo, user } from '../test/fixtures'
 
 setupApp()
@@ -74,6 +74,9 @@ describe('the consent page', () => {
     await mountApp(`/oauth/authorize${search()}`)
     expect(where()).toBe('/login')
     const stored = new URLSearchParams(window.sessionStorage.getItem(PENDING_KEY) ?? '')
+    const savedAt = Number(stored.get('saved_at'))
+    expect(Math.abs(Date.now() - savedAt)).toBeLessThan(60_000)
+    stored.delete('saved_at')
     expect(Object.fromEntries(stored)).toEqual(QUERY)
     expect(window.location.href).not.toContain(STATE)
     expect(api.to('POST /api/v1/oauth/authorize')).toHaveLength(0)
@@ -91,7 +94,7 @@ describe('the consent page', () => {
     // Someone tampered with the stored text: an extra key, and a value that looks like a path.
     window.sessionStorage.setItem(
       PENDING_KEY,
-      `${search().slice(1)}&next=//evil.example&redirect=https://evil.example/`,
+      `${search().slice(1)}&next=//evil.example&redirect=https://evil.example/&saved_at=${Date.now()}`,
     )
     await signIn()
 
@@ -117,6 +120,56 @@ describe('the consent page', () => {
     expect(where()).toBe('/profile')
     expect(leaveTo).not.toHaveBeenCalled()
     expect(api.to('POST /api/v1/oauth/authorize')).toHaveLength(0)
+  })
+
+  it('drops a stored request older than 10 minutes, the lifetime of the desktop listener', async () => {
+    const leaveTo = spyLeave()
+    const api = mockApi({ ...loggedOut, 'POST /api/v1/auth/login': json(user()) })
+    const start = Date.now()
+    await mountApp(`/oauth/authorize${search()}`)
+    expect(where()).toBe('/login')
+    expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull()
+    vi.spyOn(Date, 'now').mockReturnValue(start + PENDING_MAX_AGE_MS + 60_000)
+    await signIn()
+    expect(where()).toBe('/profile')
+    expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(leaveTo).not.toHaveBeenCalled()
+    expect(api.to('POST /api/v1/oauth/authorize')).toHaveLength(0)
+  })
+
+  it('keeps a stored request younger than 10 minutes', async () => {
+    mockApi({ ...loggedOut, 'POST /api/v1/auth/login': json(user()) })
+    const start = Date.now()
+    await mountApp(`/oauth/authorize${search()}`)
+    vi.spyOn(Date, 'now').mockReturnValue(start + PENDING_MAX_AGE_MS - 60_000)
+    await signIn()
+    expect(where()).toBe('/oauth/authorize')
+    expect(text()).toContain('Connect Desk PC?')
+  })
+
+  const undated: [string, string][] = [
+    ['no save time', ''],
+    ['two save times', '&saved_at=1&saved_at=2'],
+    ['a save time that is no number', '&saved_at=soon'],
+    ['a save time in the future', `&saved_at=${Date.now() + 3_600_000}`],
+  ]
+  it.each(undated)('drops a stored request with %s', async (_, extra) => {
+    mockApi(loggedIn)
+    window.sessionStorage.setItem(PENDING_KEY, `${search().slice(1)}${extra}`)
+    await mountApp('/oauth/authorize')
+    expect(alerts()[0]).toContain('This connection request is not valid')
+    expect(document.querySelectorAll('main button')).toHaveLength(0)
+    expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull()
+  })
+
+  it('drops the stored request at logout', async () => {
+    mockApi({ ...loggedIn, 'POST /api/v1/auth/logout': noContent() })
+    await mountApp(`/oauth/authorize${search()}`)
+    expect(window.sessionStorage.getItem(PENDING_KEY)).not.toBeNull()
+    await button('Log out').trigger('click')
+    await settle()
+    expect(where()).toBe('/login')
+    expect(window.sessionStorage.getItem(PENDING_KEY)).toBeNull()
   })
 
   it('removes the query from the address on load', async () => {

@@ -443,31 +443,63 @@ async fn a_pairing_for_another_user_asks_first() {
     );
     assert_eq!(stored_token(&core, ada.id).await, ada_token);
 
-    // No: the new device is revoked, and nothing changes.
+    // No: no dialog, the new device is revoked, and nothing changes.
+    let dialog = FakeUi::new(&server, true, Browser::Ignore);
     assert_eq!(
-        cloud.connect_replace(false).await.expect("no"),
+        cloud.connect_replace(false, &dialog).await.expect("no"),
         ConnectOutcome::Declined
     );
+    assert!(dialog.asked().is_empty());
     assert_eq!(server.with(|s| s.deletes), 1);
     assert_eq!(account(&core).await.expect("account").id, ada.id);
     assert_eq!(
         cloud
-            .connect_replace(true)
+            .connect_replace(true, &dialog)
             .await
             .expect_err("nothing waits")
             .code(),
         "cloud.no_pending_pairing"
     );
 
-    // Yes: the old row goes with its mappings and outbox, and the new one is stored.
+    // Yes, but the native dialog is declined: the same as no.
+    cloud
+        .connect_begin(&server.url, "PC", &ui)
+        .await
+        .expect("pair again");
+    let declined = FakeUi::new(&server, false, Browser::Ignore);
+    assert_eq!(
+        cloud
+            .connect_replace(true, &declined)
+            .await
+            .expect("declined"),
+        ConnectOutcome::Declined
+    );
+    let asked = declined.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].approve, "Replace account");
+    assert!(asked[0].message.contains("Waiting changes: 1 change\n"));
+    assert!(
+        asked[0]
+            .message
+            .contains(&format!("Old server: {}", server.url))
+    );
+    assert!(asked[0].message.contains("New account: bob Lovelace (bob)"));
+    assert_eq!(server.with(|s| s.deletes), 2, "the new device was revoked");
+    assert_eq!(account(&core).await.expect("account").id, ada.id);
+    assert_eq!(mapping_count(&core).await, 1);
+    assert_eq!(stored_token(&core, ada.id).await, ada_token);
+
+    // Yes, and approved: the old row goes with its mappings and outbox, and the new one is
+    // stored.
     cloud
         .connect_begin(&server.url, "PC", &ui)
         .await
         .expect("pair again");
     assert_eq!(
-        cloud.connect_replace(true).await.expect("yes"),
+        cloud.connect_replace(true, &dialog).await.expect("yes"),
         ConnectOutcome::Connected
     );
+    assert_eq!(dialog.asked().len(), 1);
     let row = account(&core).await.expect("account");
     assert_ne!(row.id, ada.id);
     assert_eq!(row.remote_user_id, bob.id);
@@ -527,74 +559,228 @@ async fn another_server_or_a_downgrade_is_refused() {
     assert!(server.with(|s| s.token_requests.is_empty()));
 }
 
+/// The paths that `server` saw with an `Authorization` header.
+fn authorized_requests(server: &FakeServer) -> Vec<String> {
+    server.with(|s| {
+        s.seen
+            .iter()
+            .filter(|(_, authorization)| authorization.is_some())
+            .map(|(path, _)| path.clone())
+            .collect()
+    })
+}
+
 #[tokio::test]
-async fn change_address_needs_https_and_the_same_device() {
+async fn change_address_needs_https_and_an_account() {
+    let (core, cloud, server) = setup().await;
+    let ui = FakeUi::new(&server, true, Browser::Approve);
+    assert_eq!(
+        cloud
+            .change_url("https://gtt.example", &ui)
+            .await
+            .expect_err("no account")
+            .code(),
+        "cloud.no_account"
+    );
+    connect(&cloud, &server).await;
+    for (typed, code) in [
+        ("http://gtt.example", "cloud.https_required"),
+        ("https://gtt.example/sub", "cloud.url_invalid"),
+    ] {
+        assert_eq!(
+            cloud.change_url(typed, &ui).await.expect_err(typed).code(),
+            code
+        );
+    }
+    // The stored address: nothing to do.
+    let same = super::url::normalize(&server.url).expect("url");
+    assert_eq!(
+        cloud.change_url_checked(same, &ui).await.expect("same"),
+        ConnectOutcome::Declined
+    );
+    assert!(ui.asked().is_empty());
+    assert!(ui.opened().is_empty());
+    assert_eq!(
+        ui.done.load(Ordering::SeqCst),
+        4,
+        "the slot is freed each time"
+    );
+    assert!(account(&core).await.is_some());
+}
+
+#[tokio::test]
+async fn change_address_never_sends_a_token_to_the_new_address() {
     let (core, cloud, server) = setup().await;
     connect(&cloud, &server).await;
     let before = account(&core).await.expect("account");
+    let old_tokens = server.with(|s| s.issued.clone());
+    // Any address: a separate server with its own state, as an attacker's would be. It names
+    // the same user, as the same server at a new address would.
+    let new = FakeServer::start().await;
+    let ada = server.with(|s| s.user.clone());
+    new.with(|s| s.user = ada);
+    let new_url = super::url::normalize(&new.url).expect("url");
 
+    // Declined: the new address saw only `server-info`, and nothing changed.
+    let declined = FakeUi::new(&new, false, Browser::Approve);
     assert_eq!(
         cloud
-            .change_url("http://gtt.example")
+            .change_url_checked(new_url.clone(), &declined)
             .await
-            .expect_err("http")
-            .code(),
-        "cloud.https_required"
+            .expect("declined"),
+        ConnectOutcome::Declined
     );
+    let asked = declined.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0]
+            .message
+            .contains(&format!("Old server: {}\n", server.url))
+    );
+    assert!(
+        asked[0]
+            .message
+            .contains(&format!("New server: {}\n", new.url))
+    );
+    assert!(asked[0].message.contains("sign-in page"));
+    assert!(declined.opened().is_empty());
+    assert_eq!(declined.done.load(Ordering::SeqCst), 1);
     assert_eq!(
-        cloud
-            .change_url("https://gtt.example/sub")
-            .await
-            .expect_err("path")
-            .code(),
-        "cloud.url_invalid"
+        new.with(|s| s.seen.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
+        vec!["/api/v1/server-info".to_owned()]
     );
+    assert_eq!(account(&core).await.expect("account"), before);
 
-    // Another server that does not know the token.
-    let other = FakeServer::start().await;
-    let error = cloud
-        .change_url_checked(super::url::normalize(&other.url).expect("url"))
-        .await
-        .expect_err("another server");
-    assert_eq!(error.code(), "cloud.device_mismatch");
-
-    // The same token, but another device.
-    let second = server.second_address().await;
-    server.with(|s| s.devices_me_override = Some(Uuid::new_v4()));
-    let error = cloud
-        .change_url_checked(super::url::normalize(&second.url).expect("url"))
-        .await
-        .expect_err("another device");
-    assert_eq!(error.code(), "cloud.device_mismatch");
+    // Approved: a new pairing at the new address.
+    let ui = FakeUi::new(&new, true, Browser::Approve);
     assert_eq!(
-        account(&core).await.expect("account").server_url,
-        before.server_url
+        cloud.change_url_checked(new_url, &ui).await.expect("moved"),
+        ConnectOutcome::Connected
+    );
+    let opened = ui.opened();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].starts_with(&format!("{}/oauth/authorize?", new.url)));
+    assert!(
+        authorized_requests(&new).is_empty(),
+        "no Authorization header"
+    );
+    let sent = new.with(|s| format!("{:?} {:?}", s.seen, s.token_requests));
+    for token in &old_tokens {
+        assert!(
+            !sent.contains(token.as_str()),
+            "a token of the old pairing reached it"
+        );
+    }
+    let request = new.with(|s| s.token_requests.clone());
+    assert_eq!(request.len(), 1);
+    assert_eq!(request[0]["grant_type"], "authorization_code");
+    assert_eq!(
+        request[0]["previous_device_id"],
+        before.remote_device_id.to_string()
     );
 
-    // The same server at a new address.
-    server.with(|s| s.devices_me_override = None);
-    cloud
-        .change_url_checked(super::url::normalize(&second.url).expect("url"))
-        .await
-        .expect("moved");
+    // Only now the address and the token changed; the row and its mappings stay.
     let after = account(&core).await.expect("account");
-    assert_eq!(after.server_url, second.url);
-    assert_eq!(after.remote_device_id, before.remote_device_id);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.server_url, new.url);
+    assert_eq!(after.status, AccountStatus::Active);
+    assert_ne!(after.remote_device_id, before.remote_device_id);
     assert_eq!(
-        server.with(|s| s.refresh_calls),
-        0,
-        "no refresh token travelled"
+        stored_token(&core, after.id).await,
+        new.with(|s| s.current_refresh())
     );
+    // The old address never heard of the change.
+    assert_eq!(server.with(|s| s.token_requests.len()), 1);
+    // The new access token is used with the new address only.
+    let (address, _) = cloud.access_token().await.expect("token");
+    assert_eq!(address.as_str(), new.url);
+}
 
-    // Not while disconnected.
-    set_status(&core, after.id, AccountStatus::Disconnected).await;
+#[tokio::test]
+async fn change_address_for_another_user_asks_as_a_connect_does() {
+    let (core, cloud, server) = setup().await;
+    let game = insert_game(&core, "Game").await;
+    connect(&cloud, &server).await;
+    let ada = account(&core).await.expect("account");
+    map(&core, ada.id, game).await;
+    let new = FakeServer::start().await;
+    new.with(|s| s.user = user("bob"));
+
+    let ui = FakeUi::new(&new, true, Browser::Approve);
+    let outcome = cloud
+        .change_url_checked(super::url::normalize(&new.url).expect("url"), &ui)
+        .await
+        .expect("pair");
+    assert!(
+        matches!(outcome, ConnectOutcome::OtherUser { .. }),
+        "{outcome:?}"
+    );
+    let unchanged = account(&core).await.expect("account");
+    assert_eq!(unchanged.server_url, server.url, "nothing changed yet");
+    assert_eq!(unchanged.id, ada.id);
+
     assert_eq!(
-        cloud
-            .change_url("https://gtt.example")
+        cloud.connect_replace(true, &ui).await.expect("replace"),
+        ConnectOutcome::Connected
+    );
+    let row = account(&core).await.expect("account");
+    assert_ne!(row.id, ada.id);
+    assert_eq!(row.server_url, new.url);
+    assert_eq!(mapping_count(&core).await, 0);
+    assert!(
+        authorized_requests(&new)
+            .iter()
+            .all(|path| path != "/api/v1/devices/me")
+    );
+}
+
+#[tokio::test]
+async fn cancel_ends_a_pairing_that_waits_for_the_browser() {
+    let (core, cloud, server) = setup().await;
+    // Nothing waits: nothing happens.
+    cloud.connect_cancel();
+    let waiting = {
+        let cloud = cloud.clone();
+        let server = server.clone();
+        tokio::spawn(async move {
+            let ui = FakeUi::new(&server, true, Browser::Ignore);
+            cloud.connect_begin(&server.url, "PC", &ui).await
+        })
+    };
+    while !cloud.has_waiting_pairing() {
+        assert!(!waiting.is_finished());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cloud.connect_cancel();
+    assert_eq!(
+        waiting.await.expect("join").expect("begin"),
+        ConnectOutcome::Cancelled
+    );
+    assert!(!cloud.has_waiting_pairing());
+    assert!(account(&core).await.is_none());
+    assert!(server.with(|s| s.token_requests.is_empty()));
+}
+
+#[tokio::test]
+async fn game_mapping_returns_the_mapped_user_game() {
+    let (core, cloud, server) = setup().await;
+    let game = insert_game(&core, "Game").await;
+    assert_eq!(cloud.game_mapping(game).await.expect("none"), None);
+    connect(&cloud, &server).await;
+    assert_eq!(cloud.game_mapping(game).await.expect("unmapped"), None);
+    let row = account(&core).await.expect("account");
+    let user_game = Uuid::now_v7();
+    {
+        let mut conn = core.pool().acquire().await.expect("acquire");
+        mapping::set(&mut conn, row.id, game, user_game, 1)
             .await
-            .expect_err("disconnected")
-            .code(),
-        "cloud.not_connected"
+            .expect("map");
+    }
+    assert_eq!(
+        cloud.game_mapping(game).await.expect("mapped"),
+        Some(super::GameCloudMapping {
+            user_game_id: user_game
+        })
     );
 }
 
@@ -638,19 +824,50 @@ async fn disconnect_keeps_mappings_and_outbox() {
 async fn forget_needs_a_disconnected_account_and_deletes_it() {
     let (core, cloud, server) = setup().await;
     let game = insert_game(&core, "Game").await;
+    let yes = FakeUi::new(&server, true, Browser::Ignore);
     assert_eq!(
-        cloud.forget().await.expect_err("none").code(),
+        cloud.forget(&yes).await.expect_err("none").code(),
         "cloud.no_account"
     );
     connect(&cloud, &server).await;
     let row = account(&core).await.expect("account");
     map(&core, row.id, game).await;
     assert_eq!(
-        cloud.forget().await.expect_err("active").code(),
+        cloud.forget(&yes).await.expect_err("active").code(),
         "cloud.account_active"
     );
+    assert!(yes.asked().is_empty(), "no dialog before the checks pass");
     cloud.disconnect().await.expect("disconnect");
-    cloud.forget().await.expect("forget");
+    let waiting = outbox_rows(&core).await.len();
+    assert!(waiting > 0);
+
+    // A declined dialog changes nothing.
+    let no = FakeUi::new(&server, false, Browser::Ignore);
+    assert_eq!(
+        cloud.forget(&no).await.expect("declined"),
+        super::ForgetOutcome::Declined
+    );
+    let asked = no.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].approve, "Forget server");
+    assert!(
+        asked[0]
+            .message
+            .contains(&format!("Server: {}", server.url))
+    );
+    assert!(
+        asked[0]
+            .message
+            .contains(&format!("Waiting changes: {waiting} change"))
+    );
+    assert!(account(&core).await.is_some());
+    assert_eq!(mapping_count(&core).await, 1);
+    assert_eq!(outbox_rows(&core).await.len(), waiting);
+
+    assert_eq!(
+        cloud.forget(&yes).await.expect("forget"),
+        super::ForgetOutcome::Forgotten
+    );
     assert!(account(&core).await.is_none());
     assert_eq!(mapping_count(&core).await, 0);
     assert!(outbox_rows(&core).await.is_empty());
@@ -661,7 +878,7 @@ async fn forget_needs_a_disconnected_account_and_deletes_it() {
     connect(&cloud, &server).await;
     let row = account(&core).await.expect("account");
     set_status(&core, row.id, AccountStatus::NeedsReauth).await;
-    cloud.forget().await.expect("forget");
+    cloud.forget(&yes).await.expect("forget");
     assert_eq!(stored_token(&core, row.id).await, None);
 }
 

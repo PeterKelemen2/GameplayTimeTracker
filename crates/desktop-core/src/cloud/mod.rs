@@ -54,7 +54,9 @@ pub use self::mapping::GameMapping;
 pub use self::outbox::{Jitter, OutboxEntry, OutboxKind, SystemJitter};
 pub use self::proxy::CloudSgdb;
 pub use self::rejections::{MAX_REJECTIONS_PER_ACCOUNT, Rejection};
-pub use self::service::{BrowserOpen, Cloud, CloudStatus, ConnectOutcome, ConnectUi};
+pub use self::service::{
+    BrowserOpen, Cloud, CloudStatus, ConnectOutcome, ConnectUi, ForgetOutcome, GameCloudMapping,
+};
 pub use self::sync::CloudRejection;
 pub use self::url::{ServerUrl, normalize};
 /// One of the user's games on the server, as the identify commands return it.

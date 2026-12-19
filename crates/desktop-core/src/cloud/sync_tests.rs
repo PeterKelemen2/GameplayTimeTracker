@@ -291,12 +291,19 @@ async fn the_started_worker_coalesces_writes_and_emits_pending_counts() {
     connect(&cloud, &server).await;
     let mut events = core.events().subscribe();
     cloud.start_sync();
-    // The start run maps the game.
-    for _ in 0..50 {
-        if mapped(&core, g).await.is_some() {
+    // The start run maps the game. Wait for the event that ends it (nothing pending, a sync
+    // time), so that it cannot land among the events of the writes below.
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("the start run ends")
+            .expect("recv");
+        if let CoreEvent::CloudSyncChanged(changed) = event
+            && changed.pending == 0
+            && changed.last_synced_at.is_some()
+        {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(mapped(&core, g).await.is_some());
     while events.try_recv().is_ok() {}
@@ -315,6 +322,11 @@ async fn the_started_worker_coalesces_writes_and_emits_pending_counts() {
             .expect("recv");
         if let CoreEvent::CloudSyncChanged(changed) = event {
             if changed.pending == 0 {
+                // A late event of the start run says the same; only the run that sends the
+                // writes ends the wait.
+                if pendings.is_empty() {
+                    continue;
+                }
                 break changed;
             }
             pendings.push(changed.pending);

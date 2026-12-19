@@ -6,6 +6,7 @@ import { isApiError } from '../api/client'
 import { logout } from '../api/endpoints'
 import { describeError } from '../messages'
 import { adminHome } from '../guard'
+import { clearPending } from '../oauth'
 import type { routes } from '../routes'
 import { clearSession, sessionState } from '../stores/session'
 
@@ -31,6 +32,8 @@ async function logOut(): Promise<void> {
     }
   }
   clearSession()
+  // A pairing request that waited for this session must not wait for the next login (ADR 0043).
+  clearPending()
   busy.value = false
   await router.replace('login')
 }

@@ -1,11 +1,17 @@
 // The authorize request of the consent page (ADR 0043, ADR 0048). The page reads the query of
 // `/oauth/authorize?…` once, checks its shape (the server checks every field again), and keeps it in
 // `sessionStorage` while the visitor logs in. The stored text is only ever parsed with `URLSearchParams`, and only the
-// seven known keys are read from it: it never becomes a URL or a path. The router navigates by route name only.
+// seven known keys and the time it was saved are read from it: it never becomes a URL or a path. The router navigates
+// by route name only. A stored request expires after `PENDING_MAX_AGE_MS`, the lifetime of the desktop's loopback
+// listener, and a logout drops it: a later login on the same tab never finds an old request.
 import type { FieldError } from './api/bindings'
 
 /** The `sessionStorage` key of the request that waits for a login (ADR 0043). */
 export const PENDING_KEY = 'gtt.oauth.pending'
+/** The stored key that holds the time the request was saved, in milliseconds since the epoch. */
+const SAVED_AT_KEY = 'saved_at'
+/** How long a stored request is kept: 10 minutes, as long as the desktop's loopback listener waits. */
+export const PENDING_MAX_AGE_MS = 10 * 60 * 1000
 
 export const CLIENT_ID = 'gtt-desktop'
 export const CODE_CHALLENGE_METHOD = 'S256'
@@ -75,6 +81,24 @@ export function parseAuthorizeQuery(search: string): AuthorizeQuery | null {
 export const serializeAuthorizeQuery = (query: AuthorizeQuery): string =>
   new URLSearchParams(KEYS.map((key) => [key, query[key]])).toString()
 
+/** The stored text: the seven keys, then the time it was saved. */
+const serializePending = (query: AuthorizeQuery, savedAt: number): string =>
+  `${serializeAuthorizeQuery(query)}&${SAVED_AT_KEY}=${savedAt}`
+
+/** `true` when the stored text has exactly one save time, and it is no older than `PENDING_MAX_AGE_MS`. */
+function isFresh(stored: string, now: number): boolean {
+  let values: string[]
+  try {
+    values = new URLSearchParams(stored).getAll(SAVED_AT_KEY)
+  } catch {
+    return false
+  }
+  if (values.length !== 1 || !/^[0-9]{1,16}$/.test(values[0] as string)) return false
+  const age = now - Number(values[0])
+  // A time in the future (a clock that moved back) counts as not fresh too.
+  return age >= 0 && age <= PENDING_MAX_AGE_MS
+}
+
 /** Characters that a name cannot have: control characters, and format characters but the zero-width joiner. */
 const FORBIDDEN = /\p{Cc}|(?!\u200d)\p{Cf}/u
 
@@ -101,9 +125,23 @@ function storage(): Storage | null {
   }
 }
 
-/** The stored request, read again with the same checks; `null` when there is none or it is not valid. */
-export function readPending(): AuthorizeQuery | null {
+/**
+ * The stored text, or `null` when there is none. An expired request (or one without a valid save time) is removed
+ * and is `null`.
+ */
+function readStored(): string | null {
   const stored = storage()?.getItem(PENDING_KEY) ?? null
+  if (stored === null) return null
+  if (!isFresh(stored, Date.now())) {
+    clearPending()
+    return null
+  }
+  return stored
+}
+
+/** The stored request, read again with the same checks; `null` when there is none, it expired, or it is not valid. */
+export function readPending(): AuthorizeQuery | null {
+  const stored = readStored()
   return stored === null ? null : parseAuthorizeQuery(stored)
 }
 
@@ -111,20 +149,25 @@ export const hasPending = (): boolean => readPending() !== null
 
 export function savePending(query: AuthorizeQuery): void {
   try {
-    storage()?.setItem(PENDING_KEY, serializeAuthorizeQuery(query))
+    storage()?.setItem(PENDING_KEY, serializePending(query, Date.now()))
   } catch {
     // A full or blocked storage: the user opens the link from the desktop again after the login.
   }
 }
 
+/** Drops the stored request: after the decision, for a bad request, and at logout. */
 export function clearPending(): void {
-  storage()?.removeItem(PENDING_KEY)
+  try {
+    storage()?.removeItem(PENDING_KEY)
+  } catch {
+    // A blocked storage holds nothing.
+  }
 }
 
 /**
  * Takes the authorize request: from the address when it has a query (which is then removed from the address with
  * `history.replaceState`, so `state` and `code_challenge` stay out of the history), else from `sessionStorage`.
- * `found` is `false` when there was no request at all.
+ * `found` is `false` when there was no request at all, or only an expired one.
  */
 export function takeAuthorizeRequest(): { found: boolean; query: AuthorizeQuery | null } {
   const url = new URL(window.location.href)
@@ -134,7 +177,7 @@ export function takeAuthorizeRequest(): { found: boolean; query: AuthorizeQuery 
     window.history.replaceState(window.history.state, '', url.pathname + url.hash)
     return { found: true, query }
   }
-  const stored = storage()?.getItem(PENDING_KEY) ?? null
+  const stored = readStored()
   if (stored === null) return { found: false, query: null }
   return { found: true, query: parseAuthorizeQuery(stored) }
 }

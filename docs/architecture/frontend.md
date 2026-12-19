@@ -159,15 +159,19 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   64 characters), and **Connect**. The page sends the typed text once to `cloud_connect_begin`. Rust normalizes it,
   checks the server, and asks in a native dialog that names the server; the page shows no confirmation of its own and
   never builds an address. `declined` and `cancelled` show a short status. A refused address, a version mismatch or
-  "the server has no admin yet" show plain sentences. `other_user` shows a confirmation in the page that names the
-  number of waiting changes, and answers with `cloud_connect_replace`.
+  "the server has no admin yet" show plain sentences. While the browser is open, **Cancel** calls
+  `cloud_connect_cancel`. For `other_user` the page says which account signed in and calls
+  `cloud_connect_replace(true)`; Rust asks in a native dialog that names the waiting changes, so the page shows no
+  confirmation of its own ([ADR 0044]).
 - **After the first connect**, the backfill question: **All sessions**, **From now on** or **None**
   (`cloud_backfill`).
 - **Connected.** The server address, the display name, the status, "N changes waiting" and the last sync, **Sync
-  now**, a toggle for session sync, **Upload all history**, **Change address** (only for an `http` account; `https`
-  only), and **Disconnect**. A refresh token in the fallback file shows the same warning as the SGDB key.
+  now**, a toggle for session sync, **Upload all history**, **Change address** (`https` only; a new pairing, so the
+  user signs in again in the browser, with a native dialog that names the old and the new server), and
+  **Disconnect**, with a confirmation in the page. A refresh token in the fallback file shows the same warning as the SGDB key.
 - **`needs_reauth`.** A banner with **Re-pair**, also shown in the app header. **Forget server** shows only while
-  disconnected or `needs_reauth`, with a confirmation in the page.
+  disconnected or `needs_reauth`; Rust asks in a native dialog that names the server and the waiting changes, and a
+  declined dialog shows "Nothing was changed".
 - **Games that need identifying** (`cloud_games_unidentified`): each opens the Identify game dialog.
 - **Sync details** (`cloud_rejections`): the rows the server refused, with their code in words and the time.
 
@@ -280,8 +284,10 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     start or change something are disabled: **Back up now**, **Restore…**, **Delete…**, **Change folder…**, **Stop
     backing up**, **Save settings**. **Files** only reads, so it stays on. `core-resync` clears the state, in case the
     last event was missed.
-- **Cloud** (only while an account exists). One line: "Cloud: not identified", or the user game the server mapped it
-  to, with **Change…**, which opens the Identify game dialog ([§ Cloud section](#cloud-section-desktop)).
+- **Cloud** (only while an account exists). One line: "Cloud: not identified", "waiting for the server" (a resolve
+  is queued), or the user game the server mapped it to (`cloud_game_mapping` gives its ID, `cloud_user_games` its
+  name, looked up again only when the mapping changes), with **Change…**, which opens the Identify game dialog
+  ([§ Cloud section](#cloud-section-desktop)).
 - **Process matchers**, and then **Launch configs**.
 
 The menu (`AssetMenu`) follows the WAI-ARIA menu button pattern: Enter, Space or the arrow keys open it, the arrow
@@ -460,7 +466,9 @@ links Games, Sessions, Stats and Devices, and `/` goes to `/games`.
 - **The consent page** ([ADR 0043]):
   - It reads the authorize query from `location.search`. A visitor who is not logged in: it stores the whole query in
     `sessionStorage` under `gtt.oauth.pending`, goes to `/login`, and after the login (and a forced password change)
-    comes back to `/oauth/authorize` with the stored query. There is no `next=` parameter.
+    comes back to `/oauth/authorize` with the stored query. There is no `next=` parameter. The stored query holds the
+    time it was saved (`saved_at`); one older than 10 minutes (the desktop listener's lifetime) is dropped, and a
+    logout drops it.
   - It checks `response_type = code` itself. It shows the device name in an editable field, and the redirect host as
     "this computer", never the raw address.
   - **Approve** and **Deny** send `POST /api/v1/oauth/authorize` with `fetch`, the CSRF header and the decision. The

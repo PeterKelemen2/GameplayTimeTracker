@@ -12,6 +12,8 @@
 //! | `/oauth/token`           | client IP              | GCRA: 30 at once, then one more every 10 s (30 in 5 minutes)      |
 //! | `POST /api/v1/oauth/authorize` | user ID          | GCRA: 10 at once, then one more every 6 s (10 a minute)           |
 //! | SGDB proxy routes        | user ID                | GCRA: 10 at once, then one more every 2 s (30 a minute), ADR 0046 |
+//! | SGDB checks of new IDs (`games:resolve`, `:map`) | user ID | The SGDB proxy limit's budget and map; spent → unverified (ADR 0046) |
+//! | New catalog rows (`games:resolve`, `:map`) | user ID | GCRA: 400 at once, then one more every 18 s (200 an hour), ADR 0045 |
 //!
 //! The general limits run as a middleware on every route ([`general`]), keyed by the client IP that
 //! [`crate::request_context`] resolved, so a forged `X-Forwarded-For` from an untrusted peer changes nothing. The
@@ -87,6 +89,11 @@ pub const AUTHORIZE_PER_USER_PERIOD: Duration = Duration::from_secs(6);
 pub const SGDB_PER_USER_BURST: u32 = 10;
 /// … then one more each period: 30 a minute.
 pub const SGDB_PER_USER_PERIOD: Duration = Duration::from_secs(2);
+
+/// New catalog rows (`games`) per user: a burst of this many …
+pub const NEW_GAMES_PER_USER_BURST: u32 = 400;
+/// … then one more each period: 200 an hour.
+pub const NEW_GAMES_PER_USER_PERIOD: Duration = Duration::from_secs(18);
 
 /// Failures of one (email, IP) pair before the backoff starts.
 pub const PAIR_FREE_FAILURES: u32 = 5;
@@ -245,6 +252,7 @@ pub struct Limits {
     token_per_ip: KeyedLimiter,
     authorize_per_user: Limiter<Uuid>,
     sgdb_per_user: Limiter<Uuid>,
+    new_games_per_user: Limiter<Uuid>,
     failures: Mutex<Failures>,
 }
 
@@ -259,6 +267,7 @@ impl std::fmt::Debug for Limits {
             .field("token_per_ip_keys", &self.token_per_ip.len())
             .field("authorize_per_user_keys", &self.authorize_per_user.len())
             .field("sgdb_per_user_keys", &self.sgdb_per_user.len())
+            .field("new_games_per_user_keys", &self.new_games_per_user.len())
             .finish_non_exhaustive()
     }
 }
@@ -304,6 +313,10 @@ impl Limits {
             ),
             sgdb_per_user: RateLimiter::hashmap_with_clock(
                 quota(SGDB_PER_USER_BURST, SGDB_PER_USER_PERIOD),
+                clock.clone(),
+            ),
+            new_games_per_user: RateLimiter::hashmap_with_clock(
+                quota(NEW_GAMES_PER_USER_BURST, NEW_GAMES_PER_USER_PERIOD),
                 clock.clone(),
             ),
             clock,
@@ -358,9 +371,14 @@ impl Limits {
         check(&self.authorize_per_user, &self.clock, user_id)
     }
 
-    /// The per-user limit of the SGDB proxy routes.
+    /// The per-user limit of the SGDB proxy routes, which the catalog's SGDB checks of new IDs share.
     pub fn check_sgdb(&self, user_id: Uuid) -> Result<(), ApiError> {
         check(&self.sgdb_per_user, &self.clock, user_id)
+    }
+
+    /// The per-user limit on new catalog rows ([`crate::games::find_or_create_game`]).
+    pub fn check_new_game(&self, user_id: Uuid) -> Result<(), ApiError> {
+        check(&self.new_games_per_user, &self.clock, user_id)
     }
 
     /// The checks of a login attempt, without the delay: the per-IP limit, then the (email, IP) backoff. Returns the
@@ -437,7 +455,11 @@ impl Limits {
             limiter.retain_recent();
             limiter.shrink_to_fit();
         }
-        for limiter in [&self.authorize_per_user, &self.sgdb_per_user] {
+        for limiter in [
+            &self.authorize_per_user,
+            &self.sgdb_per_user,
+            &self.new_games_per_user,
+        ] {
             limiter.retain_recent();
             limiter.shrink_to_fit();
         }
